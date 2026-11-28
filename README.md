@@ -132,7 +132,7 @@ Kiem tra cookies.txt:
 
 ### Cau truc Code
 
-Project dang duoc refactor tu monolithic (2358 lines) sang modular structure:
+Project da duoc refactor sang modular structure (xem CHANGELOG.md, v2.6):
 
 - `src/modules/downloader/` - Video download
 - `src/modules/transcription/` - Whisper + translation
@@ -161,29 +161,11 @@ venv\Scripts\python.exe -m pytest tests/
 
 MIT License
 
-## Changelog
+## Phien ban
 
-### v2.4 (2026-04-22)
+Ban hien tai: **v2.6** (Tkinter desktop). Lich su thay doi day du: [CHANGELOG.md](CHANGELOG.md).
 
-- Refactored to modular structure
-- Added GPU optimization (NVENC)
-- Added virtual environment support
-- Improved configuration management
-- Updated documentation
-
-### v2.5 (2026-04-22)
-
-- Added VieNeu-TTS integration for Vietnamese dubbing
-- Added preset voice and clone-from-audio workflow
-- Added TTS preview controls in UI
-- Blur timing now follows subtitle timing after translation
-- Preview now reads render metadata to better match output subtitle position
-
-### v2.3
-
-- Removed TTS features
-- Added smart subtitle covering
-- Improved UI
+Ban web (React + FastAPI) dang o nhanh `web-v3`, chua hoan thien.
 
 ---
 
