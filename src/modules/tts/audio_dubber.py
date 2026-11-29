@@ -103,7 +103,7 @@ def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: fl
             script.write(";".join(filters))
             filter_script = Path(script.name)
         cmd.extend([
-            "-filter_complex_script", filter_script.name,
+            "-/filter_complex", filter_script.name,
             "-map", "[aout]",
             "-ar", "24000",
             "-ac", "1",

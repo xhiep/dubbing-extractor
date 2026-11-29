@@ -19,7 +19,7 @@ class AudioDubberTests(unittest.TestCase):
             observed = {}
 
             def fake_run(command, log_cb=None, cwd=None):
-                script = Path(cwd) / command[command.index("-filter_complex_script") + 1]
+                script = Path(cwd) / command[command.index("-/filter_complex") + 1]
                 observed["command"] = command
                 observed["cwd"] = cwd
                 observed["script"] = script
@@ -30,7 +30,7 @@ class AudioDubberTests(unittest.TestCase):
 
             command = observed["command"]
             self.assertEqual(observed["cwd"], dub_dir)
-            self.assertIn("-filter_complex_script", command)
+            self.assertIn("-/filter_complex", command)
             self.assertNotIn("-filter_complex", command)
             self.assertLess(len(" ".join(command)), 10_000)
             self.assertIn("[354:a]adelay=441250|441250[seg354]", observed["graph"])
