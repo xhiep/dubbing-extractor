@@ -73,6 +73,7 @@ class DubView:
         enable_dub_check = Checkbox(dub_container, text="Bat long tieng tieng Viet",
                                     default=self.state['enable_dub_state'].get())
         enable_dub_check.var = self.state['enable_dub_state'].var
+        enable_dub_check.widget.config(variable=enable_dub_check.var)
         enable_dub_check.pack(anchor=tk.W, pady=(0, 8))
 
         dub_mode_row = tk.Frame(dub_container, bg=T.BG_LIGHT)

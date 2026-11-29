@@ -69,6 +69,8 @@ from src.views import LogView, DubView, SourceView, AdjustView
 from src.utils.file_utils import is_local_file
 from src.utils.runtime_env import ensure_local_runtime_env
 from src.utils.ui_helpers import expand_band_from_center, shift_band
+from src.utils.output_folder import resolve_output_folder
+from src.utils.render_preview import resolve_render_preview
 
 ensure_local_runtime_env()
 
@@ -364,6 +366,13 @@ def launch_gui():
     clear_btn.pack(side=tk.LEFT)
     HoverEffect(clear_btn, "#3a3a3c", T.SURFACE_DARK_2)
 
+    open_folder_btn = Button(action_frame, text="Mo Thu Muc Video",
+                             command=None,
+                             bg=T.SURFACE_DARK_2, fg=T.BG_WHITE,
+                             width=20, height=2, font=T.FONT_BODY)
+    open_folder_btn.pack(side=tk.LEFT, padx=(8, 0))
+    HoverEffect(open_folder_btn, "#3a3a3c", T.SURFACE_DARK_2)
+
     workspace_frame = tk.Frame(main_frame, bg=T.BG_LIGHT)
     workspace_frame.pack(fill=tk.BOTH, expand=True)
 
@@ -418,6 +427,7 @@ def launch_gui():
         "video_rect": (0, 0, 0, 0),
         "subtitle_rect": (0, 0, 0, 0),
         "render_meta": {},
+        "srt_path": None,
     }
 
     # ── Helper functions (defined before views need them) ──────────────
@@ -942,17 +952,13 @@ def launch_gui():
             dub_ref_audio_state.set(filename)
 
     def open_render_folder():
-        render_dir = last_output_var.get().strip()
-        if not render_dir:
-            preview_status_var.set("Chưa có thư mục render để mở.")
-            return
-        render_path = Path(render_dir)
-        if not render_path.exists():
-            preview_status_var.set("Thư mục render hiện không tồn tại.")
-            return
+        render_path = resolve_output_folder(
+            last_output_var.get().strip(), config.get("output_base_dir", "output"), HERE,
+        )
+        render_path.mkdir(parents=True, exist_ok=True)
         try:
             subprocess.Popen(["explorer.exe", str(render_path)])
-            preview_status_var.set(f"Đã mở thư mục render: {render_path.name}")
+            preview_status_var.set(f"Đã mở thư mục video: {render_path.name}")
         except Exception as exc:
             preview_status_var.set(f"Mở thư mục render thất bại: {exc}")
 
@@ -1230,7 +1236,7 @@ def launch_gui():
             font_size_override=int(font_size_state.get()),
             margin_offset=int(margin_state.get()),
         )
-        srt_path = _write_preview_srt(_current_preview_text())
+        srt_path = preview_guard.get("srt_path") or _write_preview_srt(_current_preview_text())
         style = (
             f"FontName=Arial,"
             f"FontSize={layout['font_size']},"
@@ -1441,6 +1447,14 @@ def launch_gui():
         preview_guard["segments"] = _parse_srt_segments(srt_path)
         preview_guard["selected_segment"] = None
         preview_guard["render_meta"] = _load_render_meta(resolved_output_dir)
+        preview_video, preview_srt = resolve_render_preview(resolved_output_dir) if resolved_output_dir else (None, None)
+        preview_guard["srt_path"] = preview_srt
+        if preview_video:
+            preview_guard["kind"] = "local"
+            preview_guard["path"] = str(preview_video)
+            preview_guard["duration"] = probe_duration(preview_video)
+            preview_seek.config(state=tk.NORMAL, from_=0, to=max(preview_guard["duration"], 0.1))
+            _render_local_preview_frame(min(float(preview_time_state.get()), preview_guard["duration"]))
         if resolved_output_dir:
             last_output_var.set(resolved_output_dir)
         if preview_guard["segments"]:
@@ -1996,6 +2010,7 @@ def launch_gui():
     preview_reset_pos_btn.config(command=reset_preview_position)
     preview_reset_style_btn.config(command=reset_preview_style)
     open_output_btn.config(command=open_render_folder)
+    open_folder_btn.config(command=open_render_folder)
     dub_refresh_voice_btn.config(command=refresh_voice_list)
     dub_browse_ref_btn.config(command=browse_ref_audio)
     dub_preview_btn.config(command=play_tts_preview)
