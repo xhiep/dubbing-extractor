@@ -9,13 +9,26 @@ from unittest.mock import patch
 import requests
 
 from src.modules.tts.audio_dubber import (
-    _build_dub_track, _group_dub_segments, _group_dub_segments_with_ai,
+    _build_dub_track, _fit_segment_duration, _group_dub_segments, _group_dub_segments_with_ai,
     _natural_read_duration, _remove_overlapping_duplicate_segments,
     _scene_speech_slot, _validated_breaks,
 )
 
 
 class AudioDubberTests(unittest.TestCase):
+    def test_long_speech_is_never_trimmed_to_fit_a_short_slot(self):
+        observed = {}
+
+        def fake_run(command, *_args, **_kwargs):
+            observed["filters"] = command[command.index("-filter:a") + 1]
+
+        with patch("src.modules.tts.audio_dubber.probe_duration", return_value=2.0), \
+                patch("src.modules.tts.audio_dubber._run", side_effect=fake_run):
+            _fit_segment_duration(Path("raw.wav"), Path("fit.wav"), 0.5)
+
+        self.assertNotIn("atrim", observed["filters"])
+        self.assertIn("atempo=1.12000", observed["filters"])
+
     def test_removes_only_overlapping_duplicate_whisper_segments(self):
         segments = [
             {"start": 0.0, "end": 1.0, "text": "Xin chao"},
