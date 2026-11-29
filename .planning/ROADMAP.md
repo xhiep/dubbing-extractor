@@ -1,7 +1,7 @@
 ---
 project: Dubbing Extractor - Code Cleanup & Refactoring
 created: 2026-04-23
-status: draft
+status: complete
 ---
 
 # Roadmap - Dọn Dẹp & Tái Cấu Trúc
@@ -10,7 +10,7 @@ status: draft
 
 Roadmap gồm 5 phases, thực hiện tuần tự từ low-risk đến higher-risk. Mỗi phase kết thúc với manual testing để đảm bảo không có regression.
 
-**Total Estimate**: 11-16 giờ làm việc tập trung (Phases 1-4 hoàn thành, Phase 5 còn lại)
+**Status**: Complete. All five phases finished; see CHANGELOG.md for results.
 
 ## Phase 1: Code Cleanup (Low Risk)
 
@@ -203,9 +203,9 @@ Roadmap gồm 5 phases, thực hiện tuần tự từ low-risk đến higher-ri
 **Plans**: 3 plans in 3 waves
 
 Plans:
-- [ ] 03-01-PLAN.md — Extract pure helper functions to ui_helpers.py
-- [ ] 03-02-PLAN.md — Organize imports and add section markers
-- [ ] 03-03-PLAN.md — Final verification and documentation update
+- [x] 03-01-PLAN.md — Extract pure helper functions to ui_helpers.py
+- [x] 03-02-PLAN.md — Organize imports and add section markers
+- [x] 03-03-PLAN.md — Final verification and documentation update
 
 ### Wave Structure
 
@@ -234,7 +234,7 @@ Plans:
 - Testing report: "Phase 3 complete, all features working"
 ---
 
-## Phase 4: Quality Improvements (Ongoing)
+## Phase 4: Quality Improvements (Complete)
 
 **Goal**: Improve error handling, logging, type hints, and documentation
 
@@ -245,10 +245,10 @@ Plans:
 **Plans:** 4 plans
 
 Plans:
-- [ ] 04-01-PLAN.md — Structured logging and error handling improvements
-- [ ] 04-02-PLAN.md — Add type hints to all public APIs
-- [ ] 04-03-PLAN.md — Add docstrings and improve resource cleanup
-- [ ] 04-04-PLAN.md — Update documentation and create CHANGELOG
+- [x] 04-01-PLAN.md — Structured logging and error handling improvements
+- [x] 04-02-PLAN.md — Add type hints to all public APIs
+- [x] 04-03-PLAN.md — Add docstrings and improve resource cleanup
+- [x] 04-04-PLAN.md — Update documentation and create CHANGELOG
 
 ### Wave Structure
 
@@ -299,11 +299,11 @@ Plans:
 **Plans:** 5 plans
 
 Plans:
-- [ ] 05-01-PLAN.md — Create views module and extract Log tab (simplest)
-- [ ] 05-02-PLAN.md — Extract Dub tab to DubView
-- [ ] 05-03-PLAN.md — Extract Source tab to SourceView
-- [ ] 05-04-PLAN.md — Extract Adjust tab to AdjustView (most complex, includes scroll setup)
-- [ ] 05-05-PLAN.md — Integration testing and documentation update
+- [x] 05-01-PLAN.md — Create views module and extract Log tab (simplest)
+- [x] 05-02-PLAN.md — Extract Dub tab to DubView
+- [x] 05-03-PLAN.md — Extract Source tab to SourceView
+- [x] 05-04-PLAN.md — Extract Adjust tab to AdjustView (most complex, includes scroll setup)
+- [x] 05-05-PLAN.md — Integration testing and documentation update
 
 ### Wave Structure
 
@@ -351,16 +351,16 @@ Plans:
 - Documentation: Accurate and complete
 - Structure: Clear separation (controllers, modules, components)
 
-### After Phase 5 (Target)
-- main.py: ~400 lines (84% reduction from original)
+### After Phase 5
+- main.py: ~2,043 lines (views extracted; actual result per CHANGELOG)
 - Views: 4 separate view files in src/views/
 - Structure: Complete MVC separation (views, controllers, modules)
 
 ### Metrics
 
-| Metric | Before | After Phase 4 | After Phase 5 (Target) | Total Improvement |
+| Metric | Before | After Phase 4 | After Phase 5 | Total Improvement |
 |--------|--------|---------------|------------------------|-------------------|
-| main.py lines | ~3,000 | ~2,527 | ~400 | 87% reduction |
+| main.py lines | ~3,000 | ~2,527 | ~2,043 | 32% reduction |
 | Dead code | Yes | None | None | 100% removed |
 | Type hints | Partial | 100% public | 100% public | Full coverage |
 | Error handling | Inconsistent | Consistent | Consistent | Standardized |
@@ -389,13 +389,7 @@ Plans:
 
 ## Next Steps
 
-**After Roadmap Approval**:
-1. Review and approve this roadmap
-2. Create backup before starting
-3. Run `/gsd-plan-phase 1` to start Phase 1
-4. Execute phases sequentially
-5. Test thoroughly after each phase
-6. Document any deviations or issues
+All roadmap phases are complete. Future changes should use a separate feature plan.
 
 **Future Work** (Out of Scope):
 - Add threading/async for long operations
