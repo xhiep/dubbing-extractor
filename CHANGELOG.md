@@ -147,6 +147,30 @@ Major codebase cleanup and quality improvements across 4 phases.
 - Total lines extracted: ~980 lines to src/views/
 - Code organization: Complete MVC separation
 
+## Previous versions (moved from README)
+
+### v2.4 (2026-04-22)
+
+- Refactored to modular structure
+- Added GPU optimization (NVENC)
+- Added virtual environment support
+- Improved configuration management
+- Updated documentation
+
+### v2.5 (2026-04-22)
+
+- Added VieNeu-TTS integration for Vietnamese dubbing
+- Added preset voice and clone-from-audio workflow
+- Added TTS preview controls in UI
+- Blur timing now follows subtitle timing after translation
+- Preview now reads render metadata to better match output subtitle position
+
+### v2.3
+
+- Removed TTS features
+- Added smart subtitle covering
+- Improved UI
+
 ## Summary of Refactoring
 
 ### Before Refactoring

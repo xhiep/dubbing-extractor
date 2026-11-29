@@ -35,3 +35,9 @@ bin/
 # Backups
 *.tar.gz
 *backup*
+
+# Secrets / local env
+.env
+
+# Temp
+.tmp/

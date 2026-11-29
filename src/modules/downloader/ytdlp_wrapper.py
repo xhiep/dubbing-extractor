@@ -43,6 +43,11 @@ def resolve_short_douyin_url(url: str, log_cb=None) -> str:
         return url
 
 
+def normalize_bilibili_url(url: str) -> str:
+    """Remove locale prefixes unsupported by yt-dlp's Bilibili extractor."""
+    return re.sub(r"(bilibili\.com)/[a-z]{2}/video/", r"\1/video/", url, flags=re.IGNORECASE)
+
+
 def normalize_douyin_url(url: str) -> str:
     """Normalize common Douyin variants; keep other platforms unchanged."""
     if "douyin.com" not in url and "iesdouyin.com" not in url:
@@ -108,12 +113,24 @@ def _cookies_have_domain(cookies_file: Path, domain_markers: tuple[str, ...]) ->
     return any(any(marker in line for marker in domain_markers) for line in lines)
 
 
+def _is_netscape_cookies_file(cookies_file: Path) -> bool:
+    """Return whether yt-dlp can consume this cookie export."""
+    try:
+        first_line = cookies_file.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+    except (OSError, IndexError):
+        return False
+    return "Netscape HTTP Cookie File" in first_line or "HTTP Cookie File" in first_line
+
+
 def _bilibili_cookiefile(log_cb=None) -> dict:
     """Return Bilibili cookiefile option when cookies.txt contains Bilibili session."""
     def _log(m): log_cb and log_cb(m)
 
     cookies_file = HERE / "cookies.txt"
     if not cookies_file.exists():
+        return {}
+    if not _is_netscape_cookies_file(cookies_file):
+        _log("⚠  Bo qua cookies.txt: yt-dlp chi nhan Netscape cookie export.")
         return {}
     if _cookies_have_domain(cookies_file, ("SESSDATA", "bili_jct", "DedeUserID")):
         _log("->  Tim thay cookie session Bilibili trong cookies.txt")
@@ -302,6 +319,7 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
     url        = resolve_short_douyin_url(url, log_cb)
     # Bước 2: normalize URL (lesdouyin.com / modal_id → douyin.com/video/<id>)
     url        = normalize_douyin_url(url)
+    url        = normalize_bilibili_url(url)
     if url != orig_url:
         _log(f"-> Douyin: chuyen ve URL video chuan")
         _log(f"   {url}")

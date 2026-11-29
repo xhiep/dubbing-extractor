@@ -469,7 +469,7 @@ def step7_dub(
     dub_segments: list,
     out_dir: str,
     dub_mode: str = "preset",
-    dub_backend_mode: str = "turbo",
+    dub_backend_mode: str = "v3turbo",
     dub_remote_api_base: str = "http://localhost:23333/v1",
     dub_preset_voice: str = "",
     dub_ref_audio: str = "",
@@ -490,7 +490,7 @@ def step7_dub(
         dub_segments: List of subtitle segments to synthesize
         out_dir: Output directory path
         dub_mode: Voice mode (preset or clone)
-        dub_backend_mode: TTS backend (turbo, turbo_gpu, fast, remote)
+        dub_backend_mode: TTS backend (v3turbo, turbo, turbo_gpu, fast, remote)
         dub_remote_api_base: API base URL for remote mode
         dub_preset_voice: Preset voice name
         dub_ref_audio: Reference audio path for voice cloning
@@ -555,7 +555,7 @@ def process_video(
     blur_power: int = 4,
     enable_dub: bool = False,
     dub_mode: str = "preset",
-    dub_backend_mode: str = "turbo",
+    dub_backend_mode: str = "v3turbo",
     dub_remote_api_base: str = "http://localhost:23333/v1",
     dub_preset_voice: str = "",
     dub_ref_audio: str = "",

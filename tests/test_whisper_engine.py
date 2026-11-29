@@ -17,18 +17,29 @@ class _DummyModel:
         return self.result
 
 
+def _patch_cuda(available, name="Fake GPU", capability=(8, 6)):
+    """Mock every torch.cuda call the engine makes so tests never touch real hardware."""
+    cuda = whisper_engine.torch.cuda
+    return (
+        patch.object(cuda, "is_available", return_value=available),
+        patch.object(cuda, "get_device_name", return_value=name),
+        patch.object(cuda, "get_device_capability", return_value=capability),
+        patch.object(cuda, "empty_cache", return_value=None),
+    )
+
+
 class WhisperEngineTests(unittest.TestCase):
+    def _run(self, available, fake_load_model, **cuda_kwargs):
+        p_avail, p_name, p_cap, p_cache = _patch_cuda(available, **cuda_kwargs)
+        with patch.object(whisper_engine, "LOCAL_FFMPEG", Path("C:/ffmpeg/ffmpeg.exe")), \
+                p_avail, p_name, p_cap, p_cache, \
+                patch.object(whisper_engine.whisper, "load_model", side_effect=fake_load_model):
+            return whisper_engine.transcribe(Path("audio.mp3"))
+
     def test_transcribe_releases_model_after_success(self):
         dummy = _DummyModel({"segments": [{"start": 0.0, "end": 1.0, "text": "ok"}], "language": "zh"})
 
-        def fake_load_model(*_args, **_kwargs):
-            whisper_engine._active_model = dummy
-            return dummy
-
-        with patch.object(whisper_engine, "LOCAL_FFMPEG", Path("C:/ffmpeg/ffmpeg.exe")):
-            with patch.object(whisper_engine.torch.cuda, "is_available", return_value=False):
-                with patch.object(whisper_engine, "_load_model", side_effect=fake_load_model):
-                    segments = whisper_engine.transcribe(Path("audio.mp3"))
+        segments = self._run(False, lambda *_a, **_k: dummy)
 
         self.assertEqual(len(segments), 1)
         self.assertIsNone(whisper_engine._active_model)
@@ -43,21 +54,29 @@ class WhisperEngineTests(unittest.TestCase):
             if device == "cuda":
                 raise RuntimeError("CUDA out of memory")
             model = _DummyModel({"segments": [{"start": 0.0, "end": 0.5, "text": "cpu"}], "language": "zh"})
-            whisper_engine._active_model = model
             models.append(model)
             return model
 
-        with patch.object(whisper_engine, "LOCAL_FFMPEG", Path("C:/ffmpeg/ffmpeg.exe")):
-            with patch.object(whisper_engine.torch.cuda, "is_available", return_value=True):
-                with patch.object(whisper_engine.torch.cuda, "get_device_name", return_value="Fake GPU"):
-                    with patch.object(whisper_engine.torch.cuda, "empty_cache", return_value=None):
-                        with patch.object(whisper_engine, "_load_model", side_effect=fake_load_model):
-                            segments = whisper_engine.transcribe(Path("audio.mp3"))
+        segments = self._run(True, fake_load_model)
 
         self.assertEqual(calls, ["cuda", "cpu"])
         self.assertEqual(segments[0]["text"], "cpu")
         self.assertIsNone(whisper_engine._active_model)
         self.assertTrue(models[0].moved_to_cpu)
+
+    def test_rtx_50_series_skips_cuda(self):
+        p_avail, p_name, p_cap, p_cache = _patch_cuda(True, name="NVIDIA GeForce RTX 5060", capability=(12, 0))
+        with p_avail, p_name, p_cap, p_cache:
+            device, use_fp16, reason = whisper_engine._get_device()
+
+        self.assertEqual(device, "cpu")
+        self.assertFalse(use_fp16)
+        self.assertIsNotNone(reason)
+
+    def test_is_oom_error_matches_known_messages(self):
+        self.assertTrue(whisper_engine._is_oom_error(RuntimeError("CUDA out of memory")))
+        self.assertTrue(whisper_engine._is_oom_error(RuntimeError("DefaultCPUAllocator: not enough memory")))
+        self.assertFalse(whisper_engine._is_oom_error(RuntimeError("file not found")))
 
 
 if __name__ == "__main__":

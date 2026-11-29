@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Optional, Callable, Dict, List
 
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
-from .vieneu_engine import synthesize_speech
+from .vieneu_engine import synthesize_speech as synthesize_vieneu_speech
+from .voicestudio_engine import synthesize_speech as synthesize_voicestudio_speech
 
 
 def _log(log_cb, msg: str):
@@ -168,7 +169,7 @@ def render_dubbed_outputs(
         segments: List of subtitle segments with text and timing
         out_dir: Output directory for dubbed files
         mode: Voice mode (preset or clone)
-        engine_mode: TTS backend mode (turbo, turbo_gpu, fast, remote)
+        engine_mode: TTS backend mode (v3turbo, turbo, turbo_gpu, fast, remote)
         remote_api_base: API base URL for remote mode
         preset_voice: Name of preset voice
         ref_audio: Path to reference audio for voice cloning
@@ -207,12 +208,13 @@ def render_dubbed_outputs(
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         _log(log_cb, f"->  TTS cau {index}/{len(segments)}")
-        synthesize_speech(
+        synthesize = synthesize_voicestudio_speech if engine_mode == "voicestudio" else synthesize_vieneu_speech
+        synthesize(
             text=text,
             out_path=raw_wav,
             mode=mode,
             engine_mode=engine_mode,
-            remote_api_base=remote_api_base,
+            remote_api_base="http://127.0.0.1:3900" if engine_mode == "voicestudio" else remote_api_base,
             preset_voice=preset_voice,
             ref_audio=ref_audio,
             ref_text=ref_text,
@@ -222,7 +224,7 @@ def render_dubbed_outputs(
         placements.append((fit_wav, start))
 
     if not placements:
-        raise RuntimeError("VieNeu khong tao duoc doan audio nao.")
+        raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
 
     total_duration = max(probe_duration(video_path), max(start + probe_duration(path) for path, start in placements))
     dub_track = out_dir / "audio_long_tieng.wav"

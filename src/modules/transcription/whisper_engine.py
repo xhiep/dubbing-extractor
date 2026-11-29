@@ -89,14 +89,6 @@ def _get_device() -> tuple[str, bool, str | None]:
     return "cpu", False
 
 
-def _load_model(model_name: str, device: str):
-    """Load a Whisper model after dropping any stale instance first."""
-    global _active_model
-    _unload_model()
-    _active_model = whisper.load_model(model_name, device=device)
-    return _active_model
-
-
 def _unload_model():
     """Explicitly free the active Whisper model from RAM/VRAM."""
     global _active_model

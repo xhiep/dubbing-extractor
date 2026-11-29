@@ -17,7 +17,7 @@ _TTS_CACHE: dict[tuple[str, str], object] = {}
 _VOICE_CACHE: dict[tuple[str, str], object] = {}
 _IMPORT_ERROR: Optional[str] = None
 
-DEFAULT_ENGINE_MODE = "turbo"
+DEFAULT_ENGINE_MODE = "v3turbo"
 DEFAULT_BACKBONE_REPO = ""
 DEFAULT_BACKBONE_DEVICE = ""
 DEFAULT_REMOTE_API_BASE = "http://localhost:23333/v1"
@@ -183,7 +183,7 @@ def synthesize_speech(
         ref_audio: Path to reference audio for voice cloning
         ref_text: Reference text for voice cloning
         prepared_voice: Pre-encoded voice object (optional)
-        engine_mode: TTS backend mode (turbo, turbo_gpu, fast, remote)
+        engine_mode: TTS backend mode (v3turbo, turbo, turbo_gpu, fast, remote)
         backbone_repo: Custom model repository path
         backbone_device: Device for model (cpu, cuda)
         remote_api_base: API base URL for remote mode

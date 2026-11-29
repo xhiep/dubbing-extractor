@@ -1,6 +1,6 @@
 # ================================================================
 # Dubbing Extractor - Requirements
-# Python 3.11+ required
+# Python 3.11 required (tested on 3.11.9)
 #
 # PyTorch CUDA (RTX 5060 / Blackwell sm_120) di cai rieng
 # qua installer.py voi index: nightly/cu128
@@ -8,7 +8,7 @@
 
 # --- Core AI / Speech ---
 openai-whisper==20250625
-vieneu==2.4.3
+vieneu==3.8.5
 
 # --- Video / Audio download ---
 yt-dlp==2026.3.17
@@ -40,10 +40,8 @@ datasets==4.8.4
 sentencepiece==0.2.1
 tiktoken==0.12.0
 
-# --- TTS engine dependencies (VieNeu) ---
-llama_cpp_python==0.3.16
+# --- TTS engine dependencies (VieNeu legacy modes) ---
 lmdeploy==0.12.3
-vieneu==2.4.3
 neucodec==0.0.5
 fla-core==0.5.0
 flash-linear-attention==0.5.0
