@@ -14,6 +14,7 @@ echo     - Windows 10/11 (64-bit)
 echo     - Python 3.11 (tested: 3.11.9)  (https://www.python.org/downloads/)
 echo     - NVIDIA GPU co CUDA (RTX series khuyen nghi)
 echo     - Internet de tai FFmpeg + PyTorch CUDA (~3 GB)
+echo     - VoiceStudio (tuy chon, cai rieng neu can long tieng)
 echo.
 echo   Se cai:
 echo     [0] Virtual environment (venv\)
@@ -65,7 +66,8 @@ echo   CAI DAT HOAN TAT!
 echo.
 echo   Cac buoc tiep theo:
 echo     1. (Neu can) Copy cookies.txt vao thu muc goc (cho Bilibili)
-echo     2. Double-click  run.bat  de khoi dong ung dung
+echo     2. (Neu long tieng) Mo VoiceStudio va cai voice profile truoc
+echo     3. Double-click  run.bat  de khoi dong ung dung
 echo ================================================================
 echo.
 pause

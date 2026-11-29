@@ -181,10 +181,14 @@ def create_venv():
 
     if VENV_PYTHON.exists():
         info("venv da ton tai — kiem tra Python...")
-        r = run([str(VENV_PYTHON), "--version"], capture_output=True)
-        if r.returncode == 0:
+        r = run([str(VENV_PYTHON), "-c", "import sys; print(f'{sys.version_info.major}.{sys.version_info.minor}')"], capture_output=True)
+        if r.returncode == 0 and r.stdout.strip() == "3.11":
             ok(f"venv Python: {r.stdout.strip()}")
             return True
+        if r.returncode == 0:
+            err(f"venv dang dung Python {r.stdout.strip()}, can Python 3.11.")
+            warn("Xoa thu muc venv roi chay lai: rmdir /s /q venv && py -3.11 scripts\\installer.py")
+            return False
         warn("venv hong — se tao lai...")
         shutil.rmtree(VENV_DIR, ignore_errors=True)
 
