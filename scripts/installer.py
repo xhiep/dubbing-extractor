@@ -304,6 +304,7 @@ def _install_fallback(env):
         "openai-whisper",
         "requests",
         "psutil",
+        "PySide6==6.8.3",
         "librosa",
         "soundfile",
         "pydub",

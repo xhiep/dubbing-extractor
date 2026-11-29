@@ -71,6 +71,7 @@ from src.utils.runtime_env import ensure_local_runtime_env
 from src.utils.ui_helpers import expand_band_from_center, shift_band
 from src.utils.output_folder import resolve_output_folder
 from src.utils.render_preview import resolve_render_preview
+from src.qt_app import launch_qt
 
 ensure_local_runtime_env()
 
@@ -2263,4 +2264,4 @@ if __name__ == "__main__":
     logger = setup_logging()
     logger.info("Application started")
 
-    launch_gui()
+    raise SystemExit(launch_qt())
