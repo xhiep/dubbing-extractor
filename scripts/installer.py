@@ -44,8 +44,7 @@ COOKIES_FILE = PROJECT_ROOT / "cookies.txt"
 TORCH_INDEX_URL = "https://download.pytorch.org/whl/nightly/cu128"
 TORCH_PACKAGES  = ["torch", "torchvision", "torchaudio"]
 
-# VieNeu extra index (llama_cpp_python prebuilt)
-VIENEU_EXTRA_INDEX = "https://pnnbao97.github.io/llama-cpp-python-v0.3.16/cpu/"
+VIENEU_PACKAGE = "vieneu==3.8.5"
 
 # FFmpeg download URLs (thu lan luot)
 FFMPEG_URLS = [
@@ -281,7 +280,6 @@ def install_packages():
         r = run(
             [str(VENV_PYTHON), "-m", "pip", "install",
              "-r", str(REQ_FILE),
-             "--extra-index-url", VIENEU_EXTRA_INDEX,
              "-q", "--no-warn-script-location"],
             env=env,
             text=True
@@ -289,7 +287,8 @@ def install_packages():
         if r.returncode == 0:
             ok("Tat ca packages trong requirements.txt da cai xong")
         else:
-            warn("Mot so package trong requirements.txt that bai, thu cai tung cai...")
+            warn("requirements.txt that bai; thu cai tung package mot...")
+            warn("VieNeu 3.8.5 dung v3turbo mac dinh; legacy turbo can them extras.")
             all_ok = _install_fallback(env)
     else:
         warn("Khong tim thay requirements.txt — cai tung package mot...")
@@ -326,15 +325,15 @@ def _install_fallback(env):
             warn(f"{pkg}: {(r.stderr or '').strip()[:100]}")
             all_ok = False
 
-    # vieneu rieng (can extra-index-url)
-    info("Cai: vieneu")
-    cmd = [str(VENV_PYTHON), "-m", "pip", "install", "vieneu",
-           "--extra-index-url", VIENEU_EXTRA_INDEX, "-q", "--no-warn-script-location"]
+    info(f"Cai: {VIENEU_PACKAGE}")
+    cmd = [str(VENV_PYTHON), "-m", "pip", "install", VIENEU_PACKAGE,
+           "-q", "--no-warn-script-location"]
     r = run(cmd, capture_output=True, env=env)
     if r.returncode == 0:
-        ok("vieneu OK")
+        ok("VieNeu 3.8.5 OK (v3turbo default)")
     else:
-        warn(f"vieneu: {(r.stderr or '').strip()[:100]}")
+        warn(f"VieNeu 3.8.5: {(r.stderr or '').strip()[:160]}")
+        warn("Kiem tra ket noi PyPI; khong dung index llama-cpp-python 0.3.16 cu.")
         all_ok = False
 
     return all_ok

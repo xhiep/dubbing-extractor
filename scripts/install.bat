@@ -11,7 +11,7 @@ echo   DUBBING EXTRACTOR -- CAI DAT TU DONG
 echo.
 echo   Yeu cau he thong:
 echo     - Windows 10/11 (64-bit)
-echo     - Python 3.11+  (https://www.python.org/downloads/)
+echo     - Python 3.11 (tested: 3.11.9)  (https://www.python.org/downloads/)
 echo     - NVIDIA GPU co CUDA (RTX series khuyen nghi)
 echo     - Internet de tai FFmpeg + PyTorch CUDA (~3 GB)
 echo.
@@ -24,24 +24,24 @@ echo ================================================================
 echo.
 
 :: ── Kiem tra Python ────────────────────────────────────────────────
-python --version >nul 2>&1
+py -3.11 --version >nul 2>&1
 if errorlevel 1 (
     echo [LOI] Khong tim thay Python!
     echo.
-    echo   Hay tai Python 3.11+ tai: https://www.python.org/downloads/
-    echo   Nho tick "Add Python to PATH" khi cai.
+    echo   Hay cai Python 3.11 tai: https://www.python.org/downloads/
+    echo   Sau do chay: py -3.11 scripts\installer.py
     echo.
     pause
     exit /b 1
 )
-for /f "tokens=*" %%v in ('python --version 2^>^&1') do set PYVER=%%v
+for /f "tokens=*" %%v in ('py -3.11 --version 2^>^&1') do set PYVER=%%v
 echo [OK] %PYVER%
 echo.
 
 :: ── Chay installer.py ──────────────────────────────────────────────
 echo [1/2] Chay bo cai dat chinh (installer.py)...
 echo.
-python "%SCRIPT_DIR%installer.py"
+py -3.11 "%SCRIPT_DIR%installer.py"
 
 if errorlevel 1 (
     echo.

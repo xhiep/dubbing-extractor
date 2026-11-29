@@ -168,7 +168,7 @@ def render_dubbed_outputs(
         segments: List of subtitle segments with text and timing
         out_dir: Output directory for dubbed files
         mode: Voice mode (preset or clone)
-        engine_mode: TTS backend mode (turbo, turbo_gpu, fast, remote)
+        engine_mode: TTS backend mode (v3turbo, turbo, turbo_gpu, fast, remote)
         remote_api_base: API base URL for remote mode
         preset_voice: Name of preset voice
         ref_audio: Path to reference audio for voice cloning

@@ -92,11 +92,11 @@ class DubView:
         _lbl(dub_backend_row, "Backend VieNeu:").pack(side=tk.LEFT)
         dub_backend_combo = ttk.Combobox(
             dub_backend_row, textvariable=self.state['dub_backend_mode_state'].var,
-            values=["turbo", "turbo_gpu", "standard", "fast", "remote", "xpu"],
+            values=["v3turbo", "v3nano", "turbo", "turbo_gpu", "standard", "fast", "remote", "xpu"],
             width=18, state="readonly",
         )
         dub_backend_combo.pack(side=tk.LEFT)
-        _hint(dub_backend_row, "turbo=CPU nhanh | turbo_gpu/fast=GPU | remote=server").pack(side=tk.LEFT, padx=8)
+        _hint(dub_backend_row, "v3turbo=CPU mac dinh | legacy turbo=GGUF | remote=server").pack(side=tk.LEFT, padx=8)
 
         dub_remote_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
         dub_remote_row.pack(fill=tk.X, pady=4)
@@ -197,7 +197,7 @@ class DubView:
             text=(
                 "Giong mau: dung nhanh, khong can file mau.\n"
                 "Clone giong: nen dung file 3-5 giay, 1 nguoi noi ro, it nhac nen, it vang.\n"
-                "Mode VieNeu: turbo=CPU GGUF, turbo_gpu=GPU, standard=CPU/GPU, "
+                "Mode VieNeu: v3turbo=CPU mac dinh, v3nano=CPU nhe, turbo=GGUF, turbo_gpu=GPU, standard=CPU/GPU, "
                 "fast=LMDeploy, remote=server API, xpu=Intel GPU."
             ),
             anchor="w",

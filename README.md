@@ -18,15 +18,15 @@ Tu dong tai video, transcribe, dich, che sub cu, ghi phu de va long tieng tieng 
 ### Yeu cau
 
 - Windows 10/11
-- Python 3.11+
+- Python 3.11 (tested on 3.11.9)
 - NVIDIA GPU (optional, cho NVENC encoding)
 - 8GB RAM (16GB recommended cho Whisper large)
 
 ### Cai dat nhanh
 
 ```bash
-# Chay installer
-scripts\install.bat
+# Chay installer bang Python 3.11
+py -3.11 scripts\installer.py
 ```
 
 Installer se:
