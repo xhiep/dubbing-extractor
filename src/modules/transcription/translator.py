@@ -27,6 +27,8 @@ class RateLimitError(Exception):
 
 def _ai_settings() -> tuple[str, str, str] | None:
     """Return explicitly configured OpenAI-compatible translation settings."""
+    if os.getenv("AI_TRANSLATION_ENABLED", "true").lower() in ("0", "false", "no"):
+        return None
     base_url = os.getenv("AI_TRANSLATION_BASE_URL", "").strip().rstrip("/")
     api_key = os.getenv("AI_TRANSLATION_API_KEY", "").strip()
     model = os.getenv("AI_TRANSLATION_MODEL", "").strip()

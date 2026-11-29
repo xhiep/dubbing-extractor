@@ -52,6 +52,22 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def configure_ai_translation(enabled: bool, base_url: str, api_key: str, model: str) -> str | None:
+    """Apply AI translation credentials to this process only; never persist secrets."""
+    os.environ["AI_TRANSLATION_ENABLED"] = "true" if enabled else "false"
+    if not enabled:
+        return None
+    values = {
+        "AI_TRANSLATION_BASE_URL": base_url.strip() or os.getenv("AI_TRANSLATION_BASE_URL", "").strip(),
+        "AI_TRANSLATION_API_KEY": api_key.strip() or os.getenv("AI_TRANSLATION_API_KEY", "").strip(),
+        "AI_TRANSLATION_MODEL": model.strip() or os.getenv("AI_TRANSLATION_MODEL", "").strip(),
+    }
+    if not all(values.values()):
+        return "Bật dịch AI cần Endpoint, API key và Model."
+    os.environ.update(values)
+    return None
+
+
 def subtitle_at(segments: list[dict], timestamp: float) -> str:
     """Return the subtitle visible at timestamp, matching the SRT timeline."""
     for segment in segments:
@@ -275,6 +291,29 @@ class StudioWindow(QMainWindow):
         output.clicked.connect(self._open_output)
         action_layout.addWidget(output)
         grid.addWidget(action, 1, 1)
+        ai = GlassPanel()
+        ai_layout = QVBoxLayout(ai)
+        ai_layout.setContentsMargins(22, 18, 22, 18)
+        ai_layout.addWidget(self._title("Dịch AI", "Tùy chọn: nhanh hơn, theo ngữ cảnh. API key chỉ dùng phiên này, không được lưu."))
+        self.ai_enabled = QCheckBox("Dùng API AI tương thích OpenAI")
+        self.ai_enabled.setChecked(os.getenv("AI_TRANSLATION_ENABLED", "true").lower() not in ("0", "false", "no"))
+        ai_layout.addWidget(self.ai_enabled)
+        ai_form = QGridLayout()
+        self.ai_base_url = QLineEdit(os.getenv("AI_TRANSLATION_BASE_URL", "http://localhost:20128/v1"))
+        self.ai_base_url.setPlaceholderText("http://localhost:20128/v1")
+        self.ai_model = QLineEdit(os.getenv("AI_TRANSLATION_MODEL", ""))
+        self.ai_model.setPlaceholderText("Tên model trên server")
+        self.ai_api_key = QLineEdit()
+        self.ai_api_key.setEchoMode(QLineEdit.Password)
+        self.ai_api_key.setPlaceholderText("Chỉ dùng trong phiên này; để trống nếu đã đặt trong .env")
+        ai_form.addWidget(QLabel("Endpoint"), 0, 0)
+        ai_form.addWidget(QLabel("Model"), 0, 1)
+        ai_form.addWidget(self.ai_base_url, 1, 0)
+        ai_form.addWidget(self.ai_model, 1, 1)
+        ai_form.addWidget(QLabel("API key"), 2, 0, 1, 2)
+        ai_form.addWidget(self.ai_api_key, 3, 0, 1, 2)
+        ai_layout.addLayout(ai_form)
+        grid.addWidget(ai, 2, 0, 1, 2)
         outer.addWidget(canvas, 0, Qt.AlignTop)
         outer.addStretch(1)
         return page
@@ -475,6 +514,13 @@ class StudioWindow(QMainWindow):
         self.voice_preview.setEnabled(True)
 
     def _start(self):
+        ai_error = configure_ai_translation(
+            self.ai_enabled.isChecked(), self.ai_base_url.text(),
+            self.ai_api_key.text(), self.ai_model.text(),
+        )
+        if ai_error:
+            self.status.setText(ai_error)
+            return
         values = {
             "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "blur_padding_px": self.preview_padding.value(), "cover_offset_px": self.preview_cover_offset.value(), "blur_power": self.preview_power.value(),
@@ -508,7 +554,14 @@ class StudioWindow(QMainWindow):
         self.log.append(f"[ERROR] {message}")
 
     def _open_output(self):
-        os.startfile(resolve_output_folder(None))
+        project_dir = Path(__file__).resolve().parent.parent
+        output_dir = resolve_output_folder(
+            self.config.get("last_render_dir", ""),
+            config["output_base_dir"],
+            project_dir,
+        )
+        output_dir.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(output_dir))
 
     def _load_preview(self):
         output_root = Path(__file__).resolve().parent.parent / "output"

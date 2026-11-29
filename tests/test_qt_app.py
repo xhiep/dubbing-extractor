@@ -1,6 +1,8 @@
 import unittest
+from unittest.mock import patch
+from pathlib import Path
 
-from src.qt_app import build_options
+from src.qt_app import build_options, configure_ai_translation
 from src.helpers.preview_helpers import resolve_latest_srt_output
 
 
@@ -28,6 +30,34 @@ class QtAppTests(unittest.TestCase):
             render.mkdir()
             (render / "file_sub_viet.srt").write_text("1\n", encoding="utf-8")
             self.assertEqual(resolve_latest_srt_output("", root), str(render))
+
+    def test_ai_translation_key_stays_in_process_environment(self):
+        with patch.dict("os.environ", {}, clear=True):
+            error = configure_ai_translation(True, "http://localhost:20128/v1", "session-key", "model-a")
+            self.assertIsNone(error)
+            self.assertEqual(__import__("os").environ["AI_TRANSLATION_API_KEY"], "session-key")
+            self.assertEqual(__import__("os").environ["AI_TRANSLATION_ENABLED"], "true")
+
+    def test_ai_translation_requires_complete_settings_when_enabled(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(
+                configure_ai_translation(True, "http://localhost:20128/v1", "", ""),
+                "Bật dịch AI cần Endpoint, API key và Model.",
+            )
+
+    def test_open_output_passes_runtime_paths_to_resolver(self):
+        from src.qt_app import StudioWindow
+
+        window = StudioWindow.__new__(StudioWindow)
+        window.config = {"last_render_dir": "latest-render"}
+        with patch("src.qt_app.resolve_output_folder", return_value=Path("C:/temp/output")) as resolve, \
+                patch("src.qt_app.os.startfile", create=True) as startfile, \
+                patch.object(Path, "mkdir"):
+            StudioWindow._open_output(window)
+
+        self.assertEqual(resolve.call_args.args[0], "latest-render")
+        self.assertEqual(resolve.call_args.args[1], "output")
+        startfile.assert_called_once_with("C:\\temp\\output")
 
 
 if __name__ == "__main__":
