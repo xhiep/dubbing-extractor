@@ -10,6 +10,7 @@ Tu dong tai video, transcribe, dich, che sub cu, ghi phu de va long tieng tieng 
 - Phat hien va che sub cu
 - Ghi sub moi vao video
 - Long tieng tieng Viet bang VieNeu-TTS
+- Long tieng qua VoiceStudio local API (`http://127.0.0.1:3900`), dung voice profile da cai
 - Clone giong tu file audio mau va nghe thu truc tiep trong UI
 - GPU acceleration (NVENC encoding)
 
@@ -35,6 +36,10 @@ Installer se:
 3. Cai cac package Python (yt-dlp, whisper, deep-translator, vieneu)
 4. Cai PyTorch voi CUDA support (~2.5GB)
 5. Giu pip cache, HuggingFace cache, torch cache va temp trong ngay thu muc project
+
+### VoiceStudio (tuy chon)
+
+Chon `voicestudio` trong Backend TTS, mo VoiceStudio local truoc khi long tieng, sau do chon voice profile. Backend dung OmniVoice qua CUDA neu co san. OmniVoice default weights la CC-BY-NC, chi phu hop muc dich phi thuong mai.
 
 ## Su dung
 

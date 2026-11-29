@@ -89,14 +89,14 @@ class DubView:
 
         dub_backend_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
         dub_backend_row.pack(fill=tk.X, pady=4)
-        _lbl(dub_backend_row, "Backend VieNeu:").pack(side=tk.LEFT)
+        _lbl(dub_backend_row, "Backend TTS:").pack(side=tk.LEFT)
         dub_backend_combo = ttk.Combobox(
             dub_backend_row, textvariable=self.state['dub_backend_mode_state'].var,
-            values=["v3turbo", "v3nano", "turbo", "turbo_gpu", "standard", "fast", "remote", "xpu"],
+            values=["v3turbo", "voicestudio", "v3nano", "turbo", "turbo_gpu", "standard", "fast", "remote", "xpu"],
             width=18, state="readonly",
         )
         dub_backend_combo.pack(side=tk.LEFT)
-        _hint(dub_backend_row, "v3turbo=CPU mac dinh | legacy turbo=GGUF | remote=server").pack(side=tk.LEFT, padx=8)
+        _hint(dub_backend_row, "VoiceStudio=local CUDA | v3turbo=CPU | legacy turbo=GGUF").pack(side=tk.LEFT, padx=8)
 
         dub_remote_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
         dub_remote_row.pack(fill=tk.X, pady=4)
@@ -197,7 +197,8 @@ class DubView:
             text=(
                 "Giong mau: dung nhanh, khong can file mau.\n"
                 "Clone giong: nen dung file 3-5 giay, 1 nguoi noi ro, it nhac nen, it vang.\n"
-                "Mode VieNeu: v3turbo=CPU mac dinh, v3nano=CPU nhe, turbo=GGUF, turbo_gpu=GPU, standard=CPU/GPU, "
+                "VoiceStudio: local API, dung voice profile va OmniVoice (CC-BY-NC weights).\n"
+                "VieNeu: v3turbo=CPU mac dinh, v3nano=CPU nhe, turbo=GGUF, turbo_gpu=GPU, standard=CPU/GPU, "
                 "fast=LMDeploy, remote=server API, xpu=Intel GPU."
             ),
             anchor="w",
