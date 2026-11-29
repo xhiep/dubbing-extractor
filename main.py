@@ -956,6 +956,7 @@ def launch_gui():
         root.update()
 
     processing_events: queue.Queue[tuple[str, object]] = queue.Queue()
+    processing_guard = {"running": False}
 
     def _drain_processing_events():
         """Apply worker output on Tk's event loop; Tk widgets stay main-thread only."""
@@ -965,6 +966,7 @@ def launch_gui():
                 if event == "log":
                     log(payload)
                 elif event == "complete":
+                    processing_guard["running"] = False
                     result = payload
                     if result:
                         save_app_config({"last_render_dir": result})
@@ -977,13 +979,14 @@ def launch_gui():
                         log("[ERROR] Processing failed")
                     start_btn.config(state=tk.NORMAL)
                 elif event == "error":
+                    processing_guard["running"] = False
                     log(f"[ERROR] {payload}")
                     toast.error("Xu ly that bai")
                     start_btn.config(state=tk.NORMAL)
         except queue.Empty:
             pass
         finally:
-            if start_btn.cget("state") == tk.DISABLED:
+            if processing_guard["running"]:
                 root.after(50, _drain_processing_events)
 
     _write_app_log_line("=" * 72)
@@ -2183,6 +2186,7 @@ def launch_gui():
                 processing_events.put(("error", str(exc)))
 
         # Keep the log visible instead of covering it with the modal overlay.
+        processing_guard["running"] = True
         start_btn.config(state=tk.DISABLED)
         notebook.select(log_tab)
         threading.Thread(target=process_worker, name="video-processing", daemon=True).start()
