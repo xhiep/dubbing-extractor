@@ -14,6 +14,9 @@ _REQUEST_INTERVAL_SECONDS = 0.26
 _MAX_RATE_LIMIT_RETRIES = 3
 _REQUEST_TIMEOUT_SECONDS = 15
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+_PACKED_BATCH_MAX_ITEMS = 25
+_PACKED_BATCH_MAX_CHARS = 4_500
+_SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 
 
 class RateLimitError(Exception):
@@ -34,31 +37,66 @@ def _translate_text(text: str, target_lang: str) -> str:
     return "".join(part[0] for part in payload[0] if part and part[0]) or text
 
 
+def _packed_batches(texts: list[str]) -> list[list[str]]:
+    """Group subtitle text below Google's undocumented request size limit."""
+    batches: list[list[str]] = []
+    current: list[str] = []
+    current_size = 0
+    for text in texts:
+        separator_size = len(_SEGMENT_SEPARATOR) if current else 0
+        if current and (
+            len(current) >= _PACKED_BATCH_MAX_ITEMS
+            or current_size + separator_size + len(text) > _PACKED_BATCH_MAX_CHARS
+        ):
+            batches.append(current)
+            current, current_size = [], 0
+        current.append(text)
+        current_size += separator_size + len(text)
+    if current:
+        batches.append(current)
+    return batches
+
+
+def _translate_with_retry(text: str, target_lang: str) -> tuple[str, bool]:
+    """Translate one request, returning its source text after bounded failures."""
+    for attempt in range(_MAX_RATE_LIMIT_RETRIES + 1):
+        try:
+            return _translate_text(text, target_lang), False
+        except RateLimitError:
+            if attempt == _MAX_RATE_LIMIT_RETRIES:
+                return text, True
+            time.sleep(2 ** attempt)
+        except (requests.RequestException, ValueError, OSError) as exc:
+            logger.error(f"Translation request failed: {exc}")
+            return text, True
+    return text, True
+
+
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
                      log_cb: Optional[Callable[[str], None]]) -> tuple[list[str], int]:
-    """Translate sequentially, reporting liveness while honoring the free API limit."""
+    """Translate packed subtitle requests while preserving one result per segment."""
     results = []
     errors = 0
-    for index, text in enumerate(batch, start=1):
-        for attempt in range(_MAX_RATE_LIMIT_RETRIES + 1):
-            try:
-                results.append(_translate_text(text, target_lang))
-                break
-            except RateLimitError:
-                if attempt == _MAX_RATE_LIMIT_RETRIES:
-                    results.append(text)
-                    errors += 1
-                    break
-                time.sleep(2 ** attempt)
-            except (requests.RequestException, ValueError, OSError) as exc:
-                logger.error(f"Translation request failed: {exc}")
-                results.append(text)
-                errors += 1
-                break
-        # ponytail: capped at ~4 req/s; use an authenticated batch API for higher throughput.
+    translated_count = 0
+    for packed in _packed_batches(batch):
+        source = _SEGMENT_SEPARATOR.join(packed)
+        translated, failed = _translate_with_retry(source, target_lang)
+        split = translated.split(_SEGMENT_SEPARATOR)
+        if failed or len(split) != len(packed):
+            # ponytail: use an authenticated translation API if its batch contract is required.
+            split = []
+            for text in packed:
+                item, item_failed = _translate_with_retry(text, target_lang)
+                split.append(item)
+                errors += item_failed
+                time.sleep(_REQUEST_INTERVAL_SECONDS)
+        results.extend(split)
+        errors += failed
+        translated_count += len(packed)
+        # ponytail: capped at ~4 packed requests/s; use an authenticated API for higher throughput.
         time.sleep(_REQUEST_INTERVAL_SECONDS)
-        if log_cb and (index == 1 or index % 10 == 0 or index == len(batch)):
-            log_cb(f"-> Dich {done_before + index}/{total} cau...")
+        if log_cb:
+            log_cb(f"-> Dich {done_before + translated_count}/{total} cau...")
     return results, errors
 
 

@@ -39,6 +39,36 @@ class TranslatorTests(unittest.TestCase):
 
         self.assertEqual(get.call_args.kwargs["timeout"], translator._REQUEST_TIMEOUT_SECONDS)
 
+    def test_packs_subtitles_into_one_request_and_preserves_timing(self):
+        segments = [
+            {"start": 0.0, "end": 1.0, "text": "one"},
+            {"start": 1.0, "end": 2.0, "text": "two"},
+        ]
+        payload = [[[f"mot{translator._SEGMENT_SEPARATOR}hai"]]]
+        with patch.object(translator.requests, "get", return_value=_Response(payload=payload)) as get, \
+                patch.object(translator.time, "sleep"):
+            result = translator.translate(segments)
+
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+        self.assertEqual([segment["start"] for segment in result], [0.0, 1.0])
+
+    def test_falls_back_to_individual_requests_when_marker_is_missing(self):
+        responses = [
+            _Response(payload=[[["marker lost"]]]),
+            _Response(payload=[[["mot"]]]),
+            _Response(payload=[[["hai"]]]),
+        ]
+        with patch.object(translator.requests, "get", side_effect=responses) as get, \
+                patch.object(translator.time, "sleep"):
+            result = translator.translate([
+                {"start": 0.0, "end": 1.0, "text": "one"},
+                {"start": 1.0, "end": 2.0, "text": "two"},
+            ])
+
+        self.assertEqual(get.call_count, 3)
+        self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+
 
 if __name__ == "__main__":
     unittest.main()
