@@ -20,6 +20,35 @@ def strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
 
 
+def _make_progress_hook(log_cb: Optional[Callable[[str], None]], label: str):
+    """Return a human-readable yt-dlp hook without flooding the GUI log."""
+    last_percent = -1.0
+
+    def _hook(data: dict) -> None:
+        nonlocal last_percent
+        if not log_cb:
+            return
+        if data.get("status") == "finished":
+            percent = 100.0
+        elif data.get("status") == "downloading":
+            done = data.get("downloaded_bytes", 0)
+            total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+            percent = min(done / total * 100, 100) if total else 0.0
+        else:
+            return
+
+        if percent < 100 and percent - last_percent < 1:
+            return
+        last_percent = percent
+        done_mb = data.get("downloaded_bytes", 0) / 1024 / 1024
+        total = data.get("total_bytes") or data.get("total_bytes_estimate") or 0
+        total_mb = total / 1024 / 1024
+        speed_mb = (data.get("speed") or 0) / 1024 / 1024
+        log_cb(f"-> {label}: {percent:.1f}% [{done_mb:.1f}/{total_mb:.1f} MB] {speed_mb:.1f} MB/s")
+
+    return _hook
+
+
 def resolve_short_douyin_url(url: str, log_cb=None) -> str:
     """Resolve Douyin short links; keep non-Douyin URLs unchanged."""
     if "douyin.com" not in url and "iesdouyin.com" not in url:
@@ -369,33 +398,15 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
     video_path = work_dir / "raw_video.mp4"
     _log("->  Tai VIDEO chat luong cao nhat...")
 
-    def _hook(d):
-        if d["status"] == "downloading":
-            done  = d.get("downloaded_bytes", 0)
-            total = d.get("total_bytes") or d.get("total_bytes_estimate", 1)
-            speed = (d.get("speed") or 0) / 1024 / 1024
-            pct   = min(done / total * 100, 100) if total else 0
-            if log_cb:
-                try:
-                    log_cb(
-                        f"__PROGRESS__{pct:.1f}",
-                        f"  [{int(done/1024/1024)}MB / {int(total/1024/1024)}MB]  {speed:.1f} MB/s"
-                    )
-                except TypeError:
-                    log_cb(f"  [{int(done/1024/1024)}MB / {int(total/1024/1024)}MB]  {speed:.1f} MB/s")
-        elif d["status"] == "finished":
-            if log_cb:
-                try:
-                    log_cb("__PROGRESS__100.0")
-                except TypeError:
-                    pass
+    video_hook = _make_progress_hook(log_cb, "Tai video")
+    audio_hook = _make_progress_hook(log_cb, "Tai audio")
 
     try:
         with yt_dlp.YoutubeDL({
             "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "outtmpl": str(video_path),
             "merge_output_format": "mp4",
-            "progress_hooks": [_hook],
+            "progress_hooks": [video_hook],
             "quiet": True, "no_warnings": True,
             "http_headers": headers,
             "retries": 5,
@@ -433,7 +444,7 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
         "outtmpl": str(work_dir / "audio_raw.%(ext)s"),
         "postprocessors": [{"key": "FFmpegExtractAudio",
                             "preferredcodec": "mp3", "preferredquality": "192"}],
-        "progress_hooks": [_hook],
+        "progress_hooks": [audio_hook],
         "quiet": True, "no_warnings": True,
         "http_headers": headers,
         "ffmpeg_location": ff_loc,

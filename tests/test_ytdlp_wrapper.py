@@ -7,6 +7,18 @@ from src.modules.downloader import ytdlp_wrapper
 
 
 class CookieFormatTests(unittest.TestCase):
+    def test_progress_hook_formats_and_throttles_gui_log(self):
+        messages = []
+        hook = ytdlp_wrapper._make_progress_hook(messages.append, "Tai video")
+        hook({"status": "downloading", "downloaded_bytes": 10, "total_bytes": 100, "speed": 1024 * 1024})
+        hook({"status": "downloading", "downloaded_bytes": 10, "total_bytes": 100, "speed": 1024 * 1024})
+        hook({"status": "finished", "downloaded_bytes": 100, "total_bytes": 100})
+
+        self.assertEqual(len(messages), 2)
+        self.assertIn("Tai video: 10.0%", messages[0])
+        self.assertIn("Tai video: 100.0%", messages[1])
+        self.assertNotIn("__PROGRESS__", "\n".join(messages))
+
     def test_only_netscape_exports_are_passed_to_ytdlp(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             path = Path(temp_dir) / "cookies.txt"
