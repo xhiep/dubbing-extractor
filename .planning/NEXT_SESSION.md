@@ -1,5 +1,18 @@
 # Next Session - Phase 5: Extract Tab Views
 
+> **SUPERSEDED — read this section first.** The plan below describes the old Tkinter codebase and is historical only.
+
+## Current Session — 2026-11-29
+
+- Branch `main` is pushed to `origin/main`; runtime is `venv\\Scripts\\python.exe` on Python 3.11. Never use system Python 3.15.
+- `main.py` now launches the PySide6 shell in `src/qt_app.py`; VoiceStudio and real FFmpeg subtitle preview are integrated.
+- Recent UI commits: `aecd532`, `40715c0`, `cdf996d`, `45f600c`, `4c8809a`, `5c11b31` (latest: rounded processing dropdowns).
+- `agent-desktop` is globally installed, Windows accessibility is granted. Use it for real UI snapshots, not coordinate clicks.
+- Do not restart or kill the active Whisper `large` video job without user direction. RTX 5060 CUDA was verified near 100%, so apparent silence is missing UI progress, not a frozen job.
+- Known work: forward Whisper `tqdm` progress to the Qt log; then verify actual dropdown popups after app restart. Legacy individual-step UI, playback controls, and direct subtitle dragging remain unported.
+- Last tests from repo root: `venv\\Scripts\\python.exe -m unittest discover -s tests -v` — `Ran 22 tests ... OK`.
+- Safety: never read, print, stage, or commit `.env`, `config.json`, `cookies.txt`, `venv/`, `bin/`, or `output/`. Do not commit `ui-audit.png`.
+
 **Date**: 2026-04-24
 **Status**: Ready to start
 
