@@ -10,11 +10,17 @@ import requests
 
 from src.modules.tts.audio_dubber import (
     _build_dub_track, _group_dub_segments, _group_dub_segments_with_ai,
-    _validated_breaks,
+    _natural_read_duration, _scene_speech_slot, _validated_breaks,
 )
 
 
 class AudioDubberTests(unittest.TestCase):
+    def test_scene_slot_extends_speech_without_crossing_visual_cut(self):
+        preferred, hard_stop = _scene_speech_slot("mot hai", 0.0, 0.5, 1.6, 1.88)
+
+        self.assertEqual(hard_stop, 1.88)
+        self.assertAlmostEqual(preferred, 1.6 / 1.12)
+        self.assertEqual(_natural_read_duration("mot hai"), 0.8)
     def test_ai_grouping_uses_indexes_without_changing_subtitles(self):
         response = unittest.mock.Mock()
         response.json.return_value = {"choices": [{"message": {"content": '{"break_after":[1,2]}'}}]}

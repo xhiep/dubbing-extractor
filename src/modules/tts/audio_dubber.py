@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Optional, Callable, Dict, List
 
 import requests
+import cv2
+import numpy as np
 
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from .vieneu_engine import synthesize_speech as synthesize_vieneu_speech
@@ -20,6 +22,13 @@ _CLUSTER_MAX_DURATION_SECONDS = 14.0
 _CLUSTER_MAX_CHARS = 420
 _AI_CLUSTER_BATCH_SIZE = 40
 _AI_CLUSTER_TIMEOUT_SECONDS = 60
+_DUB_GAP_SECONDS = 0.12
+_NATURAL_MIN_TEMPO = 0.88
+_NATURAL_MAX_TEMPO = 1.12
+_MIN_NATURAL_CHARS_PER_SECOND = 7.5
+_SCENE_SAMPLE_SECONDS = 0.25
+_SCENE_CHANGE_THRESHOLD = 32.0
+_MAX_SCENE_EXTENSION_SECONDS = 5.0
 
 
 def _log(log_cb, msg: str):
@@ -56,15 +65,19 @@ def _atempo_chain(speed: float) -> str:
 
 
 def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=None) -> Path:
+    """Fit a WAV to its video slot without unnatural speech-rate changes."""
     if target_duration <= 0.05:
         shutil.copy2(src, dst)
         return dst
 
     current = max(0.01, probe_duration(src))
-    speed = current / target_duration
+    required_speed = current / target_duration
+    speed = max(_NATURAL_MIN_TEMPO, min(_NATURAL_MAX_TEMPO, required_speed))
     filters = []
-    if speed < 0.96 or speed > 1.04:
+    if abs(speed - 1.0) >= 0.04:
         filters.append(_atempo_chain(speed))
+    if required_speed > _NATURAL_MAX_TEMPO:
+        _log(log_cb, f"! Cum TTS can {required_speed:.2f}x de vua canh; gioi han { _NATURAL_MAX_TEMPO:.2f}x, phan du se bi cat.")
     filters.append("apad")
     filters.append(f"atrim=0:{target_duration:.3f}")
     cmd = [
@@ -77,6 +90,47 @@ def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=N
     ]
     _run(cmd, log_cb)
     return dst
+
+
+def _natural_read_duration(text: str) -> float:
+    """Estimate a comfortable minimum duration for Vietnamese speech."""
+    characters = len("".join(text.split()))
+    return max(0.45, characters / _MIN_NATURAL_CHARS_PER_SECOND)
+
+
+def _scene_safe_end(video_path: Path, start: float, desired_end: float, video_duration: float) -> float:
+    """Find the next visual cut, so speech never extends into another scene."""
+    cap = cv2.VideoCapture(str(video_path))
+    try:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0, start) * 1000)
+        ok, first = cap.read()
+        if not ok:
+            return min(desired_end, video_duration)
+        previous = cv2.resize(cv2.cvtColor(first, cv2.COLOR_BGR2GRAY), (96, 54))
+        timestamp = start + _SCENE_SAMPLE_SECONDS
+        limit = min(desired_end, video_duration)
+        while timestamp < limit:
+            cap.set(cv2.CAP_PROP_POS_MSEC, timestamp * 1000)
+            ok, frame = cap.read()
+            if not ok:
+                break
+            current = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (96, 54))
+            difference = float(np.mean(cv2.absdiff(previous, current)))
+            if difference >= _SCENE_CHANGE_THRESHOLD:
+                return max(start + 0.1, timestamp - _DUB_GAP_SECONDS)
+            previous = current
+            timestamp += _SCENE_SAMPLE_SECONDS
+        return limit
+    finally:
+        cap.release()
+
+
+def _scene_speech_slot(text: str, start: float, original_end: float, raw_duration: float, scene_end: float) -> tuple[float, float]:
+    """Allocate a natural speech slot entirely inside the confirmed visual scene."""
+    hard_stop = max(0.1, scene_end - start)
+    subtitle_window = max(0.1, original_end - start)
+    natural_duration = max(_natural_read_duration(text), raw_duration / _NATURAL_MAX_TEMPO)
+    return min(hard_stop, max(subtitle_window, natural_duration)), hard_stop
 
 
 def _group_dub_segments(segments: list[dict]) -> list[dict]:
@@ -172,6 +226,40 @@ def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]
             _log(log_cb, f"! AI khong gom duoc cum thoai ({exc}); dung timing mac dinh cho nhom nay.")
             clusters.extend(_group_dub_segments(batch))
     return clusters
+
+
+def _rewrite_for_speech_slot(text: str, target_duration: float) -> str:
+    """Ask the configured AI for concise spoken Vietnamese only when a slot is impossible."""
+    settings = _ai_cluster_settings()
+    if not settings:
+        return text
+    base_url, api_key, model = settings
+    max_chars = max(8, int(target_duration * _MIN_NATURAL_CHARS_PER_SECOND))
+    response = requests.post(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "model": model,
+            "temperature": 0.1,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        "Rewrite Vietnamese subtitle text as concise natural spoken Vietnamese. "
+                        f"Keep meaning, names, numbers, and intent. Maximum {max_chars} non-space characters. "
+                        "Return only the spoken wording."
+                    ),
+                },
+                {"role": "user", "content": text},
+            ],
+        },
+        timeout=_AI_CLUSTER_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    content = response.json()["choices"][0]["message"]["content"]
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("AI speech rewrite response has no text")
+    return " ".join(content.split())
 
 
 def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
@@ -321,11 +409,12 @@ def render_dubbed_outputs(
     clusters = _group_dub_segments_with_ai(segments, log_cb)
     grouping_engine = "AI" if _ai_cluster_settings() else "timing"
     _log(log_cb, f"->  Gom {len(segments)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
+    video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
+    cursor = 0.0
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
-        start = seg["start"]
-        end = seg["end"]
+        start = max(seg["start"], cursor)
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
@@ -341,13 +430,38 @@ def render_dubbed_outputs(
             ref_text=ref_text,
             log_cb=log_cb,
         )
-        _fit_segment_duration(raw_wav, fit_wav, end - start, log_cb)
+        raw_duration = probe_duration(raw_wav)
+        desired_end = min(video_duration, start + max(
+            _MAX_SCENE_EXTENSION_SECONDS,
+            raw_duration / _NATURAL_MIN_TEMPO,
+            seg["end"] - seg["start"],
+        ))
+        scene_end = _scene_safe_end(video_path, start, desired_end, video_duration)
+        target_duration, hard_stop = _scene_speech_slot(text, start, seg["end"], raw_duration, scene_end)
+        if raw_duration > hard_stop * _NATURAL_MAX_TEMPO:
+            try:
+                concise_text = _rewrite_for_speech_slot(text, hard_stop)
+                if concise_text != text:
+                    _log(log_cb, f"->  Rut gon cum {index} theo canh {hard_stop:.2f}s truoc khi doc lai...")
+                    text = concise_text
+                    synthesize(
+                        text=text, out_path=raw_wav, mode=mode, engine_mode=engine_mode,
+                        remote_api_base="http://127.0.0.1:3900" if engine_mode == "voicestudio" else remote_api_base,
+                        preset_voice=preset_voice, ref_audio=ref_audio, ref_text=ref_text, log_cb=log_cb,
+                    )
+                    raw_duration = probe_duration(raw_wav)
+                    target_duration, hard_stop = _scene_speech_slot(text, start, seg["end"], raw_duration, scene_end)
+            except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+                _log(log_cb, f"! Khong the rut gon cum {index}: {exc}")
+        _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | khung {target_duration:.2f}s | toi da {hard_stop:.2f}s")
+        _fit_segment_duration(raw_wav, fit_wav, target_duration, log_cb)
         placements.append((fit_wav, start))
+        cursor = start + target_duration + _DUB_GAP_SECONDS
 
     if not placements:
         raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
 
-    total_duration = max(probe_duration(video_path), max(start + probe_duration(path) for path, start in placements))
+    total_duration = max(video_duration, max(start + probe_duration(path) for path, start in placements))
     dub_track = out_dir / "audio_long_tieng.wav"
     dubbed_video = out_dir / output_video_name
     _log(log_cb, "->  Dang ghep track long tieng...")

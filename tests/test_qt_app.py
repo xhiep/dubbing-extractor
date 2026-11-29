@@ -13,6 +13,7 @@ class QtAppTests(unittest.TestCase):
         self.assertNotIn("whisper_model", options)
         self.assertEqual(options["dub_backend_mode"], "voicestudio")
         self.assertEqual(options["dub_preset_voice"], "youtube 2")
+        self.assertEqual(options["dub_mix_mode"], "tat_goc")
         self.assertEqual(options["blur_power"], 4)
 
     def test_subtitle_at_matches_current_timestamp(self):

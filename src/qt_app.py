@@ -47,8 +47,8 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "blur_power": values["blur_power"],
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "dub_backend_mode": "voicestudio", "dub_mode": "preset",
-        "dub_preset_voice": values["voice"], "dub_source_volume": 0.10,
-        "dub_mix_mode": "nen_nho",
+        "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
+        "dub_mix_mode": "tat_goc",
     }
 
 
