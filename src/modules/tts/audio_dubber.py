@@ -1,8 +1,10 @@
 """Audio dubbing helpers using FFmpeg + VieNeu-TTS."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Optional, Callable, Dict, List
 
@@ -16,9 +18,10 @@ def _log(log_cb, msg: str):
         log_cb(msg)
 
 
-def _run(cmd: list[str], log_cb=None):
+def _run(cmd: list[str], log_cb=None, cwd: Path | None = None):
     proc = subprocess.run(
         cmd,
+        cwd=cwd,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -69,6 +72,7 @@ def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=N
 
 def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
     ff = ffmpeg_cmd()
+    work_dir = segment_files[0][0].parent
     cmd = [
         ff,
         "-y",
@@ -76,7 +80,8 @@ def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: fl
         "-i", "anullsrc=r=24000:cl=mono",
     ]
     for path, _start in segment_files:
-        cmd.extend(["-i", str(path)])
+        # Run inside dub_segments so hundreds of inputs do not exceed Windows' command limit.
+        cmd.extend(["-i", os.path.relpath(path, work_dir)])
 
     mix_inputs = ["[0:a]"]
     filters = []
@@ -89,14 +94,25 @@ def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: fl
         f"amix=inputs={len(mix_inputs)}:duration=longest:dropout_transition=0:normalize=0,"
         f"atrim=0:{max(total_duration, 0.1):.3f}[aout]"
     )
-    cmd.extend([
-        "-filter_complex", ";".join(filters),
-        "-map", "[aout]",
-        "-ar", "24000",
-        "-ac", "1",
-        str(out_path),
-    ])
-    _run(cmd, log_cb)
+    filter_script = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", suffix=".txt", prefix="dub_filter_", dir=work_dir,
+            delete=False, encoding="utf-8",
+        ) as script:
+            script.write(";".join(filters))
+            filter_script = Path(script.name)
+        cmd.extend([
+            "-filter_complex_script", filter_script.name,
+            "-map", "[aout]",
+            "-ar", "24000",
+            "-ac", "1",
+            str(out_path.resolve()),
+        ])
+        _run(cmd, log_cb, cwd=work_dir)
+    finally:
+        if filter_script:
+            filter_script.unlink(missing_ok=True)
     return out_path
 
 
