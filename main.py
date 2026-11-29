@@ -62,6 +62,7 @@ from src.components.hooks import use_tk_state
 from src.components.toast import ToastManager
 from src.components.loading import LoadingSpinner, LoadingOverlay
 from src.components.enhanced_progress import EnhancedProgressBar
+from src.components.machine_status import MachineStatusPanel
 from src.components.animations import HoverEffect
 from src.controllers import SourceController, SubtitleController, TtsController, AppController
 from src.views import LogView, DubView, SourceView, AdjustView
@@ -157,14 +158,14 @@ def _apply_ttk_theme(style: ttk.Style) -> None:
 
     # ── Notebook (tabs) ──────────────────────────────────────────────────────
     style.configure("TNotebook",
-                    background=BG, borderwidth=0, tabmargins=[0, 0, 0, 0])
+                    background="#161617", borderwidth=0, tabmargins=[12, 10, 12, 0])
     style.configure("TNotebook.Tab",
-                    background=BG, foreground=T.TEXT_SECONDARY,
-                    font=FONT, padding=[16, 8],
+                    background="#161617", foreground="#a1a1a6",
+                    font=FONT, padding=[16, 10],
                     borderwidth=0)
     style.map("TNotebook.Tab",
-              background=[("selected", T.BG_WHITE), ("active", T.BG_WHITE)],
-              foreground=[("selected", FG), ("active", FG)])
+              background=[("selected", T.BG_WHITE), ("active", "#272729")],
+              foreground=[("selected", FG), ("active", T.TEXT_ON_DARK)])
 
     # ── Scrollbar ────────────────────────────────────────────────────────────
     style.configure("TScrollbar",
@@ -228,13 +229,13 @@ def launch_gui():
     # ═══════════════════════════════════════════════════════════
     root = tk.Tk()
     root.title("Dubbing Extractor v2.5")
-    root.geometry("1120x800")
-    root.minsize(1000, 720)
+    root.geometry("1280x860")
+    root.minsize(1080, 760)
 
     style = ttk.Style()
     _apply_ttk_theme(style)
 
-    root.configure(bg=T.BG_LIGHT)
+    root.configure(bg=T.BG_DARK)
 
     # Initialize ToastManager for notifications
     # DISABLED: Causing lag issues
@@ -323,7 +324,7 @@ def launch_gui():
     tts_preview_text_state = use_tk_state("string", app_config.get("tts_preview_text", "Xin chao, day la mau thu giong tieng Viet de kiem tra long tieng."))
 
     # Main container
-    main_frame = tk.Frame(root, padx=16, pady=16, bg=T.BG_LIGHT)
+    main_frame = tk.Frame(root, padx=16, pady=16, bg=T.BG_DARK)
     main_frame.pack(fill=tk.BOTH, expand=True)
 
     # Create loading overlay (hidden by default)
@@ -331,18 +332,23 @@ def launch_gui():
     loading_overlay.place_forget()  # Hide initially
 
     # ── Title bar ──────────────────────────────────────────────────────────
-    title_frame = tk.Frame(main_frame, bg=T.BG_LIGHT)
-    title_frame.pack(pady=(0, 16))
-    title = Label(title_frame, text="Dubbing Extractor", font=T.FONT_HERO,
-                  bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY)
-    title.pack()
-    subtitle = Label(title_frame, text="Tu dong dich, long tieng va them phu de cho video",
-                     font=T.FONT_SMALL, bg=T.BG_LIGHT, fg=T.TEXT_SECONDARY)
-    subtitle.pack()
+    title_frame = tk.Frame(main_frame, bg=T.BG_DARK)
+    title_frame.pack(fill=tk.X, pady=(2, 14))
+    title_copy = tk.Frame(title_frame, bg=T.BG_DARK)
+    title_copy.pack(side=tk.LEFT, fill=tk.X, expand=True)
+    title = Label(title_copy, text="DUBBING EXTRACTOR", font=("Segoe UI", 18, "bold"),
+                  bg=T.BG_DARK, fg=T.TEXT_ON_DARK)
+    title.pack(anchor=tk.W)
+    subtitle = Label(title_copy, text="Video localization studio  |  Download, transcribe, translate, render",
+                     font=T.FONT_SMALL, bg=T.BG_DARK, fg=T.TEXT_ON_DARK_SEC)
+    subtitle.pack(anchor=tk.W, pady=(2, 0))
+    machine_status = MachineStatusPanel(title_frame)
+    machine_status.pack(side=tk.RIGHT, pady=(8, 0))
+    machine_status.start()
 
     # ── Action bar ─────────────────────────────────────────────────────────
-    action_frame = tk.Frame(main_frame, bg=T.BG_LIGHT)
-    action_frame.pack(fill=tk.X, pady=(0, 16))
+    action_frame = tk.Frame(main_frame, bg=T.BG_DARK)
+    action_frame.pack(fill=tk.X, pady=(0, 14))
 
     start_btn = Button(action_frame, text="▶  Bat Dau Xu Ly",
                        command=None,  # Will be set after controller creation
@@ -358,10 +364,13 @@ def launch_gui():
     clear_btn.pack(side=tk.LEFT)
     HoverEffect(clear_btn, "#3a3a3c", T.SURFACE_DARK_2)
 
+    workspace_frame = tk.Frame(main_frame, bg=T.BG_LIGHT)
+    workspace_frame.pack(fill=tk.BOTH, expand=True)
+
     # ═══════════════════════════════════════════════════════════
     # SECTION 3: UI Layout - Notebook & Tabs
     # ═══════════════════════════════════════════════════════════
-    notebook = ttk.Notebook(main_frame)
+    notebook = ttk.Notebook(workspace_frame)
     notebook.pack(fill=tk.BOTH, expand=True)
 
     dub_tab = tk.Frame(notebook, padx=16, pady=16, bg=T.BG_WHITE)
