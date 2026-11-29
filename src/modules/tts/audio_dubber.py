@@ -12,6 +12,10 @@ from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from .vieneu_engine import synthesize_speech as synthesize_vieneu_speech
 from .voicestudio_engine import synthesize_speech as synthesize_voicestudio_speech
 
+_CLUSTER_MAX_GAP_SECONDS = 0.35
+_CLUSTER_MAX_DURATION_SECONDS = 14.0
+_CLUSTER_MAX_CHARS = 420
+
 
 def _log(log_cb, msg: str):
     if log_cb:
@@ -68,6 +72,29 @@ def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=N
     ]
     _run(cmd, log_cb)
     return dst
+
+
+def _group_dub_segments(segments: list[dict]) -> list[dict]:
+    """Combine adjacent subtitles into natural TTS phrases without changing their timeline."""
+    clusters: list[dict] = []
+    for segment in segments:
+        text = " ".join((segment.get("text") or "").split())
+        if not text:
+            continue
+        start = float(segment.get("start", 0.0) or 0.0)
+        end = max(start + 0.1, float(segment.get("end", 0.0) or 0.0))
+        current = clusters[-1] if clusters else None
+        can_join = current and (
+            start - current["end"] <= _CLUSTER_MAX_GAP_SECONDS
+            and end - current["start"] <= _CLUSTER_MAX_DURATION_SECONDS
+            and len(current["text"]) + len(text) + 1 <= _CLUSTER_MAX_CHARS
+        )
+        if can_join:
+            current["end"] = end
+            current["text"] = f"{current['text']} {text}"
+        else:
+            clusters.append({"start": start, "end": end, "text": text})
+    return clusters
 
 
 def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
@@ -214,16 +241,16 @@ def render_dubbed_outputs(
 
     dub_dir = out_dir / "dub_segments"
     dub_dir.mkdir(parents=True, exist_ok=True)
+    clusters = _group_dub_segments(segments)
+    _log(log_cb, f"->  Gom {len(segments)} phu de thanh {len(clusters)} cum thoai tu nhien...")
     placements: list[tuple[Path, float]] = []
-    for index, seg in enumerate(segments, start=1):
-        text = " ".join((seg.get("text") or "").split())
-        if not text:
-            continue
-        start = float(seg.get("start", 0.0) or 0.0)
-        end = max(start + 0.1, float(seg.get("end", 0.0) or 0.0))
+    for index, seg in enumerate(clusters, start=1):
+        text = seg["text"]
+        start = seg["start"]
+        end = seg["end"]
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
-        _log(log_cb, f"->  TTS cau {index}/{len(segments)}")
+        _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
         synthesize = synthesize_voicestudio_speech if engine_mode == "voicestudio" else synthesize_vieneu_speech
         synthesize(
             text=text,

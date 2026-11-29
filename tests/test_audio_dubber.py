@@ -6,10 +6,32 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.modules.tts.audio_dubber import _build_dub_track
+from src.modules.tts.audio_dubber import _build_dub_track, _group_dub_segments
 
 
 class AudioDubberTests(unittest.TestCase):
+    def test_groups_adjacent_subtitles_into_natural_phrases(self):
+        clusters = _group_dub_segments([
+            {"start": 0.0, "end": 1.0, "text": "Xin chao"},
+            {"start": 1.2, "end": 2.0, "text": "ban nhe"},
+            {"start": 3.0, "end": 4.0, "text": "Cau moi"},
+        ])
+
+        self.assertEqual(clusters, [
+            {"start": 0.0, "end": 2.0, "text": "Xin chao ban nhe"},
+            {"start": 3.0, "end": 4.0, "text": "Cau moi"},
+        ])
+
+    def test_keeps_cluster_under_duration_and_text_limits(self):
+        long_text = "a" * 420
+        clusters = _group_dub_segments([
+            {"start": 0.0, "end": 1.0, "text": long_text},
+            {"start": 1.1, "end": 2.0, "text": "next"},
+            {"start": 2.1, "end": 20.0, "text": "late"},
+        ])
+
+        self.assertEqual(len(clusters), 3)
+        self.assertEqual(clusters[1]["text"], "next")
     def test_large_dub_uses_short_paths_and_filter_script(self):
         with tempfile.TemporaryDirectory() as temp:
             dub_dir = Path(temp) / "dub_segments"
