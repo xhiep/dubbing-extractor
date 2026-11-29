@@ -4,21 +4,28 @@ from __future__ import annotations
 import os
 import sys
 import threading
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QObject, QTimer, Qt, Signal
-from PySide6.QtGui import QColor, QPalette
+from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QStackedWidget, QTextEdit, QVBoxLayout, QWidget,
+    QMainWindow, QPushButton, QSlider, QSpinBox, QStackedWidget, QTextEdit,
+    QVBoxLayout, QWidget,
 )
 
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices
 from .modules.workflow import process_video
+from .modules.video_processing.ffmpeg_wrapper import probe_duration
 from .utils.output_folder import resolve_output_folder
+from .utils.render_preview import resolve_render_preview
+from .helpers.preview_helpers import (
+    load_render_meta, render_local_preview_composite, resolve_latest_srt_output,
+)
 
 
 def build_options(values: dict[str, Any]) -> dict[str, Any]:
@@ -92,7 +99,7 @@ class StudioWindow(QMainWindow):
         side.addWidget(eyebrow)
         side.addSpacing(24)
         self.nav = QButtonGroup(self)
-        for index, label in enumerate(("Studio\nSource and render", "Voice\nVoiceStudio settings", "Activity\nLive pipeline log")):
+        for index, label in enumerate(("Studio\nSource and render", "Preview\nSubtitle placement", "Voice\nVoiceStudio settings", "Activity\nLive pipeline log")):
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -122,6 +129,7 @@ class StudioWindow(QMainWindow):
         content.addLayout(header)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._studio_page())
+        self.pages.addWidget(self._preview_page())
         self.pages.addWidget(self._voice_page())
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
@@ -243,6 +251,56 @@ class StudioWindow(QMainWindow):
         self._load_voices()
         return page
 
+    def _preview_page(self):
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        visual = GlassPanel(prominent=True)
+        visual_layout = QVBoxLayout(visual)
+        visual_layout.setContentsMargins(20, 20, 20, 20)
+        visual_layout.addWidget(self._title("Subtitle preview", "Exact FFmpeg frame with the subtitle, cover treatment, and placement."))
+        self.preview_image = QLabel("Load a completed render to preview subtitle placement.")
+        self.preview_image.setObjectName("previewImage")
+        self.preview_image.setAlignment(Qt.AlignCenter)
+        self.preview_image.setMinimumSize(520, 360)
+        visual_layout.addWidget(self.preview_image, 1)
+        self.preview_time = QSlider(Qt.Horizontal)
+        self.preview_time.setEnabled(False)
+        self.preview_time.valueChanged.connect(self._render_preview)
+        visual_layout.addWidget(self.preview_time)
+        self.preview_status = QLabel("No render loaded")
+        self.preview_status.setObjectName("muted")
+        visual_layout.addWidget(self.preview_status)
+        layout.addWidget(visual, 2)
+        controls = GlassPanel()
+        controls_layout = QVBoxLayout(controls)
+        controls_layout.setContentsMargins(20, 20, 20, 20)
+        controls_layout.addWidget(self._title("Placement", "Drag controls update a real rendered frame."))
+        self.preview_text = QTextEdit(self.config.get("preview_text", "Xem trước phụ đề"))
+        self.preview_text.setObjectName("previewText")
+        self.preview_text.setFixedHeight(96)
+        controls_layout.addWidget(QLabel("Preview subtitle"))
+        controls_layout.addWidget(self.preview_text)
+        controls_layout.addWidget(QLabel("Vertical offset"))
+        self.preview_margin = QSpinBox()
+        self.preview_margin.setRange(-240, 240)
+        self.preview_margin.setSingleStep(4)
+        self.preview_margin.setValue(int(self.config.get("subtitle_margin_px", 0)))
+        self.preview_margin.setSuffix(" px")
+        self.preview_margin.valueChanged.connect(self._render_preview)
+        controls_layout.addWidget(self.preview_margin)
+        refresh = QPushButton("Refresh preview")
+        refresh.setObjectName("primaryButton")
+        refresh.clicked.connect(self._load_preview)
+        controls_layout.addWidget(refresh)
+        controls_layout.addStretch()
+        layout.addWidget(controls, 1)
+        self.preview_video = None
+        self.preview_meta = {}
+        self.preview_duration = 0.0
+        return page
+
     def _activity_page(self):
         page = QWidget()
         layout = QVBoxLayout(page)
@@ -279,7 +337,7 @@ class StudioWindow(QMainWindow):
             return
         save_app_config({"source_input": values["source"], "cover_mode": values["cover_mode"], "whisper_model": values["whisper_model"], "video_speed": values["video_speed"], "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"], "dub_backend_mode": "voicestudio", "dub_preset_voice": values["voice"]})
         config["whisper_model"] = values["whisper_model"]
-        self.pages.setCurrentIndex(2)
+        self.pages.setCurrentIndex(3)
         self.status.setText("Processing · Activity is streaming live")
         self.start_button.setEnabled(False)
         self.log.clear()
@@ -293,6 +351,9 @@ class StudioWindow(QMainWindow):
         self.status.setText(f"Complete · {output or 'Output ready'}")
         self.start_button.setEnabled(True)
         self.log.append("[SUCCESS] Processing complete")
+        if output:
+            save_app_config({"last_render_dir": output})
+            self.config["last_render_dir"] = output
 
     def _failed(self, message):
         self.status.setText("Processing failed · see Activity")
@@ -301,6 +362,44 @@ class StudioWindow(QMainWindow):
 
     def _open_output(self):
         os.startfile(resolve_output_folder(None))
+
+    def _load_preview(self):
+        output_root = Path(__file__).resolve().parent.parent / "output"
+        output_dir = resolve_latest_srt_output(self.config.get("last_render_dir", ""), output_root)
+        video_path, _srt = resolve_render_preview(output_dir)
+        if not video_path:
+            self.preview_status.setText("No completed render found. Process a video first.")
+            return
+        self.preview_video = str(video_path)
+        self.preview_meta = load_render_meta(output_dir)
+        self.preview_duration = probe_duration(video_path)
+        self.preview_time.blockSignals(True)
+        self.preview_time.setRange(0, max(1, int(self.preview_duration * 10)))
+        self.preview_time.setValue(0)
+        self.preview_time.setEnabled(True)
+        self.preview_time.blockSignals(False)
+        self._render_preview()
+
+    def _render_preview(self):
+        if not self.preview_video:
+            return
+        try:
+            output_dir = Path(self.preview_video).parent
+            frame = render_local_preview_composite(
+                self.preview_video, self.preview_time.value() / 10, output_dir,
+                self.preview_meta, 1.0, 0, self.preview_margin.value(),
+                self.preview_text.toPlainText(), self.config.get("cover_mode", "blur"),
+                int(self.config.get("blur_padding_px", 12)),
+                int(self.config.get("cover_offset_px", 0)),
+                int(self.config.get("blur_power", 4)),
+            )
+            pixmap = QPixmap(str(frame))
+            self.preview_image.setPixmap(pixmap.scaled(
+                self.preview_image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+            ))
+            self.preview_status.setText(f"{self.preview_time.value() / 10:.1f}s / {self.preview_duration:.1f}s")
+        except Exception as exc:
+            self.preview_status.setText(f"Preview failed: {exc}")
 
     def _refresh_machine(self):
         try:
@@ -324,6 +423,7 @@ QLineEdit,QComboBox,QDoubleSpinBox { background:rgba(238,245,253,210); border:1p
 QCheckBox { spacing:8px; font-weight:500; } QCheckBox::indicator { width:19px; height:19px; border:1px solid #aebfd4; border-radius:6px; background:#f7fbff; } QCheckBox::indicator:checked { background:#1677ff; border-color:#1677ff; }
 QPushButton { border:0; border-radius:12px; padding:10px 15px; font-weight:650; } #primaryButton { color:white; background:#1376ef; min-height:24px; } #primaryButton:hover { background:#0569df; } #primaryButton:disabled { background:#9ebce0; } #secondaryButton { color:#174477; background:rgba(213,228,247,210); } #secondaryButton:hover { background:#c4dcf6; }
 #log { background:#111c2c; color:#d7e8ff; border:1px solid #2c4059; border-radius:15px; padding:12px; font-family:Consolas; font-size:12px; }
+#previewImage { background:#101b2b; color:#9fb6d4; border-radius:16px; padding:8px; } #previewText { background:#edf5ff; border:1px solid #c3d2e5; border-radius:12px; padding:8px; }
 """
 
 
