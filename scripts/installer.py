@@ -302,7 +302,8 @@ def _install_fallback(env):
     CORE_PKGS = [
         "yt-dlp",
         "openai-whisper",
-        "deep-translator",
+        "requests",
+        "psutil",
         "librosa",
         "soundfile",
         "pydub",

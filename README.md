@@ -33,7 +33,7 @@ py -3.11 scripts\installer.py
 Installer se:
 1. Tao virtual environment trong `venv/`
 2. Tai FFmpeg static build
-3. Cai cac package Python (yt-dlp, whisper, deep-translator, vieneu)
+3. Cai cac package Python (yt-dlp, whisper, requests, vieneu)
 4. Cai PyTorch voi CUDA support (~2.5GB)
 5. Giu pip cache, HuggingFace cache, torch cache va temp trong ngay thu muc project
 
@@ -159,7 +159,7 @@ venv\Scripts\python.exe -m pytest tests/
 - **Whisper**: OpenAI
 - **yt-dlp**: yt-dlp team
 - **FFmpeg**: FFmpeg team
-- **Deep Translator**: deep-translator
+- **Google Translate HTTP**: requests
 - **VieNeu-TTS**: pnnbao97 / VieNeu
 
 ## License

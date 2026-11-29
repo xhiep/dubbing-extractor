@@ -18,7 +18,7 @@ echo.
 echo   Se cai:
 echo     [0] Virtual environment (venv\)
 echo     [1] FFmpeg static (bin\ffmpeg\)
-echo     [2] Python packages: yt-dlp, openai-whisper, deep-translator, vieneu
+echo     [2] Python packages: yt-dlp, openai-whisper, requests, vieneu
 echo     [3] PyTorch Nightly CUDA 12.8 (ho tro RTX 5060 / Blackwell)
 echo ================================================================
 echo.
