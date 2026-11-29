@@ -6,7 +6,7 @@ from .vieneu_engine import (
     release_tts_resources,
     synthesize_speech,
 )
-from .audio_dubber import render_dubbed_outputs
+from .audio_dubber import render_dubbed_outputs, render_timeline_outputs
 from .voicestudio_engine import (
     get_voicestudio_error,
     is_voicestudio_available,
@@ -21,6 +21,7 @@ __all__ = [
     "release_tts_resources",
     "synthesize_speech",
     "render_dubbed_outputs",
+    "render_timeline_outputs",
     "get_voicestudio_error",
     "is_voicestudio_available",
     "list_voicestudio_voices",

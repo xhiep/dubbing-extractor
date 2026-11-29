@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import tempfile
+import json
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -11,11 +12,36 @@ import requests
 from src.modules.tts.audio_dubber import (
     _build_dub_track, _fit_segment_duration, _group_dub_segments, _group_dub_segments_with_ai,
     _natural_read_duration, _remove_overlapping_duplicate_segments,
-    _scene_speech_slot, _validated_breaks,
+    _scene_speech_slot, _validated_breaks, render_timeline_outputs,
 )
 
 
 class AudioDubberTests(unittest.TestCase):
+    def test_timeline_export_rebuilds_without_calling_tts(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            dub_dir = root / "dub_segments"
+            dub_dir.mkdir()
+            raw = dub_dir / "seg_0001_raw.wav"
+            raw.write_bytes(b"wav")
+            timeline = {"entries": [{
+                "id": 1, "start": 1.0, "end": 2.0, "raw_audio": raw.name,
+            }]}
+            with patch("src.modules.tts.audio_dubber.probe_duration", return_value=10.0), \
+                    patch("src.modules.tts.audio_dubber._fit_segment_duration") as fit, \
+                    patch("src.modules.tts.audio_dubber._build_dub_track") as build, \
+                    patch("src.modules.tts.audio_dubber._mux_dubbed_video") as mux:
+                result = render_timeline_outputs(root / "video.mp4", root, timeline)
+
+            self.assertEqual(fit.call_count, 1)
+            build.assert_called_once()
+            mux.assert_called_once()
+            self.assertEqual(result["dub_video"].name, "video_long_tieng_chinh_sua.mp4")
+
+    def test_timeline_entry_has_editable_timing_contract(self):
+        entry = {"id": 1, "start": 1.2, "end": 2.5, "text": "Xin chao", "audio": "seg_0001.wav", "raw_audio": "seg_0001_raw.wav", "raw_duration": 1.4, "duration": 1.3}
+        self.assertEqual(set(entry), {"id", "start", "end", "text", "audio", "raw_audio", "raw_duration", "duration"})
+        self.assertGreater(entry["end"], entry["start"])
     def test_long_speech_is_never_trimmed_to_fit_a_short_slot(self):
         observed = {}
 

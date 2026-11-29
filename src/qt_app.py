@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import winsound
+import json
 from pathlib import Path
 from typing import Any
 
@@ -13,21 +14,22 @@ from PySide6.QtGui import QColor, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QSlider, QSpinBox, QStackedWidget, QTextEdit,
+    QMainWindow, QPushButton, QSlider, QSpinBox, QStackedWidget, QTextEdit, QTableWidget,
+    QTableWidgetItem,
     QStyle,
     QVBoxLayout, QWidget,
 )
 
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
-from .modules.tts import list_voicestudio_voices, synthesize_voicestudio_speech
+from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
 from .modules.workflow import process_video
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
 from .helpers.preview_helpers import (
     load_render_meta, parse_srt_segments, render_local_preview_composite,
-    resolve_latest_srt_output, wrap_preview_text,
+    resolve_latest_srt_output, wrap_preview_text, extract_local_preview_frame,
 )
 
 
@@ -127,6 +129,28 @@ class VoicePreviewWorker(QObject):
             self.failed.emit(str(exc))
 
 
+class TimelineExportWorker(QObject):
+    done = Signal(str)
+    failed = Signal(str)
+    log = Signal(str)
+
+    def __init__(self, video_path: Path, out_dir: Path, timeline: dict):
+        super().__init__()
+        self.video_path = video_path
+        self.out_dir = out_dir
+        self.timeline = timeline
+
+    def start(self):
+        threading.Thread(target=self._run, name="timeline-export", daemon=True).start()
+
+    def _run(self):
+        try:
+            result = render_timeline_outputs(self.video_path, self.out_dir, self.timeline, log_cb=self.log.emit)
+            self.done.emit(str(result["dub_video"]))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class StudioWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -162,7 +186,7 @@ class StudioWindow(QMainWindow):
         side.addWidget(eyebrow)
         side.addSpacing(24)
         self.nav = QButtonGroup(self)
-        for index, label in enumerate(("Xử lý\nNguồn và xuất video", "Xem trước\nVị trí phụ đề", "Lồng tiếng\nThiết lập VoiceStudio", "Nhật ký\nTiến trình trực tiếp")):
+        for index, label in enumerate(("Xử lý\nNguồn và xuất video", "Xem trước\nVị trí phụ đề", "Lồng tiếng\nThiết lập VoiceStudio", "Chỉnh lồng tiếng\nTimeline và nhịp đọc", "Nhật ký\nTiến trình trực tiếp")):
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -194,6 +218,7 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._studio_page())
         self.pages.addWidget(self._preview_page())
         self.pages.addWidget(self._voice_page())
+        self.pages.addWidget(self._dub_timeline_page())
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         self.nav.idClicked.connect(self.pages.setCurrentIndex)
@@ -476,6 +501,195 @@ class StudioWindow(QMainWindow):
         layout.addWidget(card, 1)
         return page
 
+    def _timeline_output_dir(self) -> Path | None:
+        output_root = Path(__file__).resolve().parent.parent / "output"
+        output_dir = resolve_latest_srt_output(self.config.get("last_render_dir", ""), output_root)
+        return Path(output_dir) if output_dir else None
+
+    def _load_dub_timeline(self):
+        output_dir = self._timeline_output_dir()
+        if not output_dir:
+            self.timeline_status.setText("Chưa có output để tải timeline.")
+            return
+        path = output_dir / "dub_timeline.json"
+        if not path.exists():
+            self.timeline_status.setText("Chưa có dub_timeline.json. Render lồng tiếng lại một lần trước.")
+            return
+        try:
+            timeline = json.loads(path.read_text(encoding="utf-8"))
+            entries = timeline.get("entries", [])
+            video = output_dir / timeline.get("video", "")
+            if not entries or not video.exists():
+                raise ValueError("timeline thiếu câu hoặc video nguồn")
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            self.timeline_status.setText(f"Không tải được timeline: {exc}")
+            return
+        self.dub_timeline, self.dub_timeline_path = timeline, path
+        self.dub_timeline_dir, self.dub_timeline_video = output_dir, video
+        self._timeline_loading = True
+        self.timeline_table.setRowCount(len(entries))
+        for row, entry in enumerate(entries):
+            self._write_timeline_row(row, entry)
+        self._timeline_loading = False
+        duration = probe_duration(video)
+        self.timeline_seek.setRange(0, max(1, int(duration * 10)))
+        self.timeline_seek.setEnabled(True)
+        self.timeline_status.setText(f"Đã tải {len(entries)} cụm · video {duration:.1f}s")
+        self.timeline_table.selectRow(0)
+
+    def _write_timeline_row(self, row: int, entry: dict):
+        values = [
+            str(entry["id"]), f"{entry['start']:.2f}", f"{entry['end']:.2f}",
+            f"{entry['raw_duration'] / max(0.01, entry['end'] - entry['start']):.2f}x",
+            entry["text"],
+        ]
+        for column, value in enumerate(values):
+            item = QTableWidgetItem(value)
+            item.setFlags(item.flags() & ~Qt.ItemIsEditable)
+            self.timeline_table.setItem(row, column, item)
+
+    def _select_timeline_entry(self):
+        rows = self.timeline_table.selectionModel().selectedRows()
+        if not rows or self._timeline_loading:
+            return
+        entry = self.dub_timeline["entries"][rows[0].row()]
+        self._timeline_loading = True
+        self.timeline_start.setValue(float(entry["start"]))
+        self.timeline_end.setValue(float(entry["end"]))
+        self.timeline_seek.setValue(int(float(entry["start"]) * 10))
+        self._timeline_loading = False
+
+    def _update_timeline_entry(self):
+        if self._timeline_loading:
+            return
+        rows = self.timeline_table.selectionModel().selectedRows()
+        if not rows:
+            return
+        start, end = self.timeline_start.value(), self.timeline_end.value()
+        if end <= start + 0.05:
+            self.timeline_status.setText("Kết thúc phải sau bắt đầu ít nhất 0.05 giây.")
+            return
+        entry = self.dub_timeline["entries"][rows[0].row()]
+        entry["start"], entry["end"] = round(start, 3), round(end, 3)
+        self._write_timeline_row(rows[0].row(), entry)
+        self.timeline_status.setText("Đã chỉnh mốc câu; bấm Lưu hoặc Xuất video đã chỉnh.")
+
+    def _render_timeline_frame(self):
+        if not self.dub_timeline_video or not self.dub_timeline_dir:
+            return
+        try:
+            frame = extract_local_preview_frame(
+                str(self.dub_timeline_video), self.timeline_seek.value() / 10,
+                self.dub_timeline_dir / "_timeline_preview",
+            )
+            pixmap = QPixmap(str(frame))
+            self.timeline_frame.setPixmap(pixmap.scaled(
+                self.timeline_frame.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
+            ))
+        except Exception as exc:
+            self.timeline_status.setText(f"Xem frame lỗi: {exc}")
+
+    def _play_timeline_entry(self):
+        rows = self.timeline_table.selectionModel().selectedRows()
+        if not rows or not self.dub_timeline_dir:
+            return
+        entry = self.dub_timeline["entries"][rows[0].row()]
+        raw_audio = self.dub_timeline_dir / "dub_segments" / entry["raw_audio"]
+        if not raw_audio.exists():
+            self.timeline_status.setText("Không tìm thấy WAV gốc của cụm này.")
+            return
+        winsound.PlaySound(str(raw_audio), winsound.SND_FILENAME | winsound.SND_ASYNC)
+        self.timeline_status.setText(f"Đang nghe cụm {entry['id']} · {entry['start']:.2f}s")
+
+    def _save_dub_timeline(self):
+        if not self.dub_timeline_path:
+            self.timeline_status.setText("Hãy tải timeline trước.")
+            return
+        self.dub_timeline_path.write_text(json.dumps(self.dub_timeline, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.timeline_status.setText("Đã lưu dub_timeline.json")
+
+    def _export_dub_timeline(self):
+        if not self.dub_timeline_dir or not self.dub_timeline_video:
+            self.timeline_status.setText("Hãy tải timeline trước.")
+            return
+        self._save_dub_timeline()
+        self.timeline_status.setText("Đang xuất lại audio và video từ timeline đã chỉnh…")
+        self.timeline_worker = TimelineExportWorker(self.dub_timeline_video, self.dub_timeline_dir, self.dub_timeline)
+        self.timeline_worker.log.connect(lambda message: self.timeline_status.setText(message))
+        self.timeline_worker.done.connect(lambda path: self.timeline_status.setText(f"Đã xuất: {Path(path).name}"))
+        self.timeline_worker.failed.connect(lambda error: self.timeline_status.setText(f"Xuất timeline lỗi: {error}"))
+        self.timeline_worker.start()
+
+    def _dub_timeline_page(self):
+        page = QWidget()
+        layout = QHBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(14)
+        visual = GlassPanel(prominent=True)
+        visual_layout = QVBoxLayout(visual)
+        visual_layout.setContentsMargins(20, 20, 20, 20)
+        visual_layout.addWidget(self._title("Chỉnh lồng tiếng", "Kéo mốc câu, nghe WAV thật, kiểm frame đúng timecode. Không chạy lại Whisper/dịch."))
+        self.timeline_frame = QLabel("Tải timeline lồng tiếng để xem khung cảnh.")
+        self.timeline_frame.setObjectName("previewImage")
+        self.timeline_frame.setAlignment(Qt.AlignCenter)
+        self.timeline_frame.setMinimumSize(560, 360)
+        visual_layout.addWidget(self.timeline_frame, 1)
+        self.timeline_seek = QSlider(Qt.Horizontal)
+        self.timeline_seek.setEnabled(False)
+        self.timeline_seek.valueChanged.connect(self._render_timeline_frame)
+        visual_layout.addWidget(self.timeline_seek)
+        self.timeline_status = QLabel("Cần render lồng tiếng mới để tạo dub_timeline.json.")
+        self.timeline_status.setObjectName("muted")
+        visual_layout.addWidget(self.timeline_status)
+        layout.addWidget(visual, 2)
+        editor = GlassPanel()
+        editor_layout = QVBoxLayout(editor)
+        editor_layout.setContentsMargins(20, 20, 20, 20)
+        editor_layout.addWidget(self._title("Timeline câu", "Chọn câu, kéo hai mốc thời gian. Tốc độ đọc tự tính từ WAV gốc."))
+        actions = QHBoxLayout()
+        load = QPushButton("Tải timeline")
+        load.setObjectName("secondaryButton")
+        load.clicked.connect(self._load_dub_timeline)
+        save = QPushButton("Lưu timeline")
+        save.setObjectName("secondaryButton")
+        save.clicked.connect(self._save_dub_timeline)
+        export = QPushButton("Xuất video đã chỉnh")
+        export.setObjectName("primaryButton")
+        export.clicked.connect(self._export_dub_timeline)
+        actions.addWidget(load)
+        actions.addWidget(save)
+        actions.addWidget(export)
+        editor_layout.addLayout(actions)
+        self.timeline_table = QTableWidget(0, 5)
+        self.timeline_table.setHorizontalHeaderLabels(["#", "Bắt đầu", "Kết thúc", "Tốc độ", "Lời đọc"])
+        self.timeline_table.setSelectionBehavior(QTableWidget.SelectRows)
+        self.timeline_table.itemSelectionChanged.connect(self._select_timeline_entry)
+        editor_layout.addWidget(self.timeline_table, 1)
+        controls = QGridLayout()
+        self.timeline_start = QDoubleSpinBox()
+        self.timeline_end = QDoubleSpinBox()
+        for widget in (self.timeline_start, self.timeline_end):
+            widget.setRange(0, 99999)
+            widget.setDecimals(2)
+            widget.setSingleStep(0.05)
+            widget.valueChanged.connect(self._update_timeline_entry)
+        controls.addWidget(QLabel("Bắt đầu"), 0, 0)
+        controls.addWidget(QLabel("Kết thúc"), 0, 1)
+        controls.addWidget(self.timeline_start, 1, 0)
+        controls.addWidget(self.timeline_end, 1, 1)
+        editor_layout.addLayout(controls)
+        listen = QPushButton("Nghe cụm đã chọn")
+        listen.setObjectName("secondaryButton")
+        listen.clicked.connect(self._play_timeline_entry)
+        editor_layout.addWidget(listen)
+        layout.addWidget(editor, 1)
+        self.dub_timeline = {}
+        self.dub_timeline_path = None
+        self.dub_timeline_dir = None
+        self.dub_timeline_video = None
+        self._timeline_loading = False
+        return page
+
     def _load_voices(self):
         current = self.voice.currentText() or self.config.get("dub_preset_voice", "")
         self.voice.clear()
@@ -530,7 +744,7 @@ class StudioWindow(QMainWindow):
             return
         save_app_config({**values, "source_input": values["source"], "dub_backend_mode": "voicestudio", "dub_preset_voice": values["voice"]})
         config["whisper_model"] = values["whisper_model"]
-        self.pages.setCurrentIndex(3)
+        self.pages.setCurrentIndex(4)
         self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")
         self.start_button.setEnabled(False)
         self.log.clear()
@@ -649,6 +863,7 @@ QCheckBox { spacing:9px; font-weight:550; color:#203853; } QCheckBox::indicator 
 QPushButton { border:0; border-radius:12px; padding:10px 15px; font-weight:650; } QPushButton::icon { margin-right:5px; } #primaryButton { color:white; background:#1376ef; min-height:24px; } #primaryButton:hover { background:#0569df; } #primaryButton:disabled { background:#9ebce0; } #secondaryButton { color:#174477; background:#dceafa; } #secondaryButton:hover { background:#cadff7; } #secondaryButton:pressed,#primaryButton:pressed { padding-top:11px; padding-bottom:9px; }
 #log { background:#111c2c; color:#d7e8ff; border:1px solid #2c4059; border-radius:15px; padding:12px; font-family:Consolas; font-size:12px; }
 #previewImage { background:#101b2b; color:#9fb6d4; border-radius:16px; padding:8px; } #previewText { background:#edf5ff; border:1px solid #c3d2e5; border-radius:12px; padding:8px; }
+QTableWidget { background:#f7fbff; border:1px solid #c3d2e5; border-radius:14px; gridline-color:#deebf8; selection-background-color:#cfe4ff; selection-color:#12345a; } QHeaderView::section { background:#e8f1fc; color:#48617f; border:0; border-bottom:1px solid #c3d2e5; padding:8px; font-weight:650; } QTableWidget::item { padding:6px; border:0; }
 """
 
 

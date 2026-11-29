@@ -335,6 +335,37 @@ def _mux_dubbed_video(
     return out_path
 
 
+def render_timeline_outputs(
+    video_path: Path,
+    out_dir: Path,
+    timeline: dict,
+    source_volume: float = 0.0,
+    dub_volume: float = 1.35,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Path]:
+    """Rebuild dubbed media from hand-edited timeline entries without re-running TTS."""
+    entries = timeline.get("entries", [])
+    dub_dir = out_dir / "dub_segments"
+    placements: list[tuple[Path, float]] = []
+    for entry in entries:
+        raw_audio = dub_dir / entry["raw_audio"]
+        if not raw_audio.exists():
+            raise FileNotFoundError(f"Khong tim thay audio goc cua cum {entry.get('id')}: {raw_audio.name}")
+        start = max(0.0, float(entry["start"]))
+        end = max(start + 0.1, float(entry["end"]))
+        fitted = dub_dir / f"seg_{int(entry['id']):04d}_edit.wav"
+        _fit_segment_duration(raw_audio, fitted, end - start, log_cb)
+        placements.append((fitted, start))
+    if not placements:
+        raise ValueError("Timeline long tieng khong co cum nao.")
+    total_duration = probe_duration(video_path)
+    dub_track = out_dir / "audio_long_tieng_chinh_sua.wav"
+    dub_video = out_dir / "video_long_tieng_chinh_sua.mp4"
+    _build_dub_track(placements, total_duration, dub_track, log_cb)
+    _mux_dubbed_video(video_path, dub_track, dub_video, source_volume, dub_volume, log_cb)
+    return {"dub_track": dub_track, "dub_video": dub_video}
+
+
 def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
@@ -399,6 +430,7 @@ def render_dubbed_outputs(
     _log(log_cb, f"->  Gom {len(deduplicated)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
     video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
+    timeline_entries: list[dict] = []
     cursor = 0.0
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
@@ -433,6 +465,16 @@ def render_dubbed_outputs(
         if rendered_duration > hard_stop:
             _log(log_cb, f"! Cum {index} vuot canh {rendered_duration - hard_stop:.2f}s; giu tron loi va doi timeline sau.")
         cursor = start + rendered_duration + _DUB_GAP_SECONDS
+        timeline_entries.append({
+            "id": index,
+            "start": round(start, 3),
+            "end": round(start + rendered_duration, 3),
+            "text": text,
+            "audio": fit_wav.name,
+            "raw_audio": raw_wav.name,
+            "raw_duration": round(raw_duration, 3),
+            "duration": round(rendered_duration, 3),
+        })
 
     if not placements:
         raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
@@ -445,7 +487,16 @@ def render_dubbed_outputs(
     _log(log_cb, "->  Dang mux video long tieng...")
     final_source_volume = 0.0 if mix_mode == "tat_goc" else source_volume
     _mux_dubbed_video(video_path, dub_track, dubbed_video, final_source_volume, dub_volume, log_cb)
+    timeline_path = out_dir / "dub_timeline.json"
+    timeline_path.write_text(json.dumps({
+        "version": 1,
+        "video": video_path.name,
+        "audio_track": dub_track.name,
+        "entries": timeline_entries,
+    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    _log(log_cb, f"✓  Exported: {timeline_path.name} (chinh sua long tieng)")
     return {
         "dub_track": dub_track,
         "dub_video": dubbed_video,
+        "timeline": timeline_path,
     }
