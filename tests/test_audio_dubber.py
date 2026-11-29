@@ -6,10 +6,49 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src.modules.tts.audio_dubber import _build_dub_track, _group_dub_segments
+import requests
+
+from src.modules.tts.audio_dubber import (
+    _build_dub_track, _group_dub_segments, _group_dub_segments_with_ai,
+    _validated_breaks,
+)
 
 
 class AudioDubberTests(unittest.TestCase):
+    def test_ai_grouping_uses_indexes_without_changing_subtitles(self):
+        response = unittest.mock.Mock()
+        response.json.return_value = {"choices": [{"message": {"content": '{"break_after":[1,2]}'}}]}
+        segments = [
+            {"start": 0, "end": 1, "text": "Xin chao"},
+            {"start": 1.2, "end": 2, "text": "ban nhe"},
+            {"start": 2.1, "end": 3, "text": "Tam biet"},
+        ]
+        with patch.dict("os.environ", {
+            "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1",
+            "AI_TRANSLATION_API_KEY": "test-key",
+            "AI_TRANSLATION_MODEL": "test-model",
+        }, clear=False), patch("src.modules.tts.audio_dubber.requests.post", return_value=response):
+            clusters = _group_dub_segments_with_ai(segments)
+
+        self.assertEqual([cluster["text"] for cluster in clusters], ["Xin chao ban nhe", "Tam biet"])
+
+    def test_ai_grouping_falls_back_when_indexes_are_invalid(self):
+        response = unittest.mock.Mock()
+        response.json.return_value = {"choices": [{"message": {"content": '{"break_after":[0]}'}}]}
+        segments = [{"start": 0, "end": 1, "text": "one"}, {"start": 1.1, "end": 2, "text": "two"}]
+        with patch.dict("os.environ", {
+            "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1",
+            "AI_TRANSLATION_API_KEY": "test-key",
+            "AI_TRANSLATION_MODEL": "test-model",
+        }, clear=False), patch("src.modules.tts.audio_dubber.requests.post", return_value=response):
+            clusters = _group_dub_segments_with_ai(segments)
+
+        self.assertEqual([cluster["text"] for cluster in clusters], ["one two"])
+
+    def test_rejects_missing_final_ai_boundary(self):
+        with self.assertRaises(ValueError):
+            _validated_breaks('{"break_after":[0]}', 2)
+
     def test_groups_adjacent_subtitles_into_natural_phrases(self):
         clusters = _group_dub_segments([
             {"start": 0.0, "end": 1.0, "text": "Xin chao"},

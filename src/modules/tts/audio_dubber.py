@@ -1,12 +1,15 @@
 """Audio dubbing helpers using FFmpeg + VieNeu-TTS."""
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 from pathlib import Path
 from typing import Optional, Callable, Dict, List
+
+import requests
 
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from .vieneu_engine import synthesize_speech as synthesize_vieneu_speech
@@ -15,6 +18,8 @@ from .voicestudio_engine import synthesize_speech as synthesize_voicestudio_spee
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
 _CLUSTER_MAX_CHARS = 420
+_AI_CLUSTER_BATCH_SIZE = 40
+_AI_CLUSTER_TIMEOUT_SECONDS = 60
 
 
 def _log(log_cb, msg: str):
@@ -94,6 +99,78 @@ def _group_dub_segments(segments: list[dict]) -> list[dict]:
             current["text"] = f"{current['text']} {text}"
         else:
             clusters.append({"start": start, "end": end, "text": text})
+    return clusters
+
+
+def _ai_cluster_settings() -> tuple[str, str, str] | None:
+    """Read the optional process-only AI translation credentials."""
+    if os.getenv("AI_TRANSLATION_ENABLED", "true").lower() in ("0", "false", "no"):
+        return None
+    base_url = os.getenv("AI_TRANSLATION_BASE_URL", "").strip().rstrip("/")
+    api_key = os.getenv("AI_TRANSLATION_API_KEY", "").strip()
+    model = os.getenv("AI_TRANSLATION_MODEL", "").strip()
+    return (base_url, api_key, model) if all((base_url, api_key, model)) else None
+
+
+def _validated_breaks(content: str, count: int) -> list[int]:
+    """Validate AI output as end indexes, keeping subtitle ordering immutable."""
+    data = json.loads(content)
+    breaks = data["break_after"] if isinstance(data, dict) else data
+    if not isinstance(breaks, list) or not all(isinstance(index, int) for index in breaks):
+        raise ValueError("AI grouping response is not an index list")
+    if (
+        not breaks
+        or breaks[-1] != count - 1
+        or any(index < 0 or index >= count for index in breaks)
+        or any(left >= right for left, right in zip(breaks, breaks[1:]))
+    ):
+        raise ValueError("AI grouping response has invalid indexes")
+    return breaks
+
+
+def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]:
+    """Use AI to select natural sentence boundaries; retain exact subtitle text/timing."""
+    settings = _ai_cluster_settings()
+    if not settings:
+        return _group_dub_segments(segments)
+
+    base_url, api_key, model = settings
+    clusters: list[dict] = []
+    for batch_start in range(0, len(segments), _AI_CLUSTER_BATCH_SIZE):
+        batch = segments[batch_start:batch_start + _AI_CLUSTER_BATCH_SIZE]
+        rows = "\n".join(f"{index}: {segment.get('text', '').strip()}" for index, segment in enumerate(batch))
+        try:
+            response = requests.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "temperature": 0,
+                    "response_format": {"type": "json_object"},
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": (
+                                "Choose natural Vietnamese spoken sentence boundaries for consecutive subtitle lines. "
+                                "Return JSON only: {\"break_after\":[...]} where each number is a zero-based "
+                                "line index ending a speech group. Include the final index. Do not alter, omit, or reorder text."
+                            ),
+                        },
+                        {"role": "user", "content": rows},
+                    ],
+                },
+                timeout=_AI_CLUSTER_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            breaks = _validated_breaks(content, len(batch))
+            group_start = 0
+            for end_index in breaks:
+                clusters.extend(_group_dub_segments(batch[group_start:end_index + 1]))
+                group_start = end_index + 1
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
+            _log(log_cb, f"! AI khong gom duoc cum thoai ({exc}); dung timing mac dinh cho nhom nay.")
+            clusters.extend(_group_dub_segments(batch))
     return clusters
 
 
@@ -241,8 +318,9 @@ def render_dubbed_outputs(
 
     dub_dir = out_dir / "dub_segments"
     dub_dir.mkdir(parents=True, exist_ok=True)
-    clusters = _group_dub_segments(segments)
-    _log(log_cb, f"->  Gom {len(segments)} phu de thanh {len(clusters)} cum thoai tu nhien...")
+    clusters = _group_dub_segments_with_ai(segments, log_cb)
+    grouping_engine = "AI" if _ai_cluster_settings() else "timing"
+    _log(log_cb, f"->  Gom {len(segments)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
     placements: list[tuple[Path, float]] = []
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
