@@ -10,11 +10,23 @@ import requests
 
 from src.modules.tts.audio_dubber import (
     _build_dub_track, _group_dub_segments, _group_dub_segments_with_ai,
-    _natural_read_duration, _scene_speech_slot, _validated_breaks,
+    _natural_read_duration, _remove_overlapping_duplicate_segments,
+    _scene_speech_slot, _validated_breaks,
 )
 
 
 class AudioDubberTests(unittest.TestCase):
+    def test_removes_only_overlapping_duplicate_whisper_segments(self):
+        segments = [
+            {"start": 0.0, "end": 1.0, "text": "Xin chao"},
+            {"start": 0.9, "end": 1.8, "text": " xin  chao "},
+            {"start": 4.0, "end": 5.0, "text": "Xin chao"},
+        ]
+
+        result = _remove_overlapping_duplicate_segments(segments)
+
+        self.assertEqual([segment["start"] for segment in result], [0.0, 4.0])
+
     def test_scene_slot_extends_speech_without_crossing_visual_cut(self):
         preferred, hard_stop = _scene_speech_slot("mot hai", 0.0, 0.5, 1.6, 1.88)
 

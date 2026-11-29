@@ -29,6 +29,7 @@ _MIN_NATURAL_CHARS_PER_SECOND = 7.5
 _SCENE_SAMPLE_SECONDS = 0.25
 _SCENE_CHANGE_THRESHOLD = 32.0
 _MAX_SCENE_EXTENSION_SECONDS = 5.0
+_DUPLICATE_SEGMENT_TOLERANCE_SECONDS = 0.15
 
 
 def _log(log_cb, msg: str):
@@ -154,6 +155,23 @@ def _group_dub_segments(segments: list[dict]) -> list[dict]:
         else:
             clusters.append({"start": start, "end": end, "text": text})
     return clusters
+
+
+def _remove_overlapping_duplicate_segments(segments: list[dict]) -> list[dict]:
+    """Remove duplicated Whisper windows, never intentional repeats in later scenes."""
+    unique: list[dict] = []
+    for segment in segments:
+        text = " ".join((segment.get("text") or "").lower().split())
+        start = float(segment.get("start", 0.0) or 0.0)
+        end = float(segment.get("end", start) or start)
+        previous = unique[-1] if unique else None
+        if previous:
+            previous_text = " ".join((previous.get("text") or "").lower().split())
+            previous_end = float(previous.get("end", 0.0) or 0.0)
+            if text and text == previous_text and start <= previous_end + _DUPLICATE_SEGMENT_TOLERANCE_SECONDS:
+                continue
+        unique.append(segment)
+    return unique
 
 
 def _ai_cluster_settings() -> tuple[str, str, str] | None:
@@ -406,9 +424,12 @@ def render_dubbed_outputs(
 
     dub_dir = out_dir / "dub_segments"
     dub_dir.mkdir(parents=True, exist_ok=True)
-    clusters = _group_dub_segments_with_ai(segments, log_cb)
+    deduplicated = _remove_overlapping_duplicate_segments(segments)
+    if len(deduplicated) != len(segments):
+        _log(log_cb, f"! Bo {len(segments) - len(deduplicated)} subtitle trung lap chong thoi gian truoc khi TTS.")
+    clusters = _group_dub_segments_with_ai(deduplicated, log_cb)
     grouping_engine = "AI" if _ai_cluster_settings() else "timing"
-    _log(log_cb, f"->  Gom {len(segments)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
+    _log(log_cb, f"->  Gom {len(deduplicated)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
     video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
     cursor = 0.0
