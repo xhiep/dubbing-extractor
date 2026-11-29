@@ -1,5 +1,6 @@
 """Translation with bounded Google HTTP requests."""
 import logging
+import os
 import time
 from typing import Optional, Callable, List, Dict, Any
 
@@ -14,6 +15,7 @@ _REQUEST_INTERVAL_SECONDS = 0.26
 _MAX_RATE_LIMIT_RETRIES = 3
 _REQUEST_TIMEOUT_SECONDS = 15
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
+_AI_REQUEST_TIMEOUT_SECONDS = 90
 _PACKED_BATCH_MAX_ITEMS = 25
 _PACKED_BATCH_MAX_CHARS = 4_500
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
@@ -21,6 +23,49 @@ _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 
 class RateLimitError(Exception):
     """The unauthenticated Google endpoint declined the current request rate."""
+
+
+def _ai_settings() -> tuple[str, str, str] | None:
+    """Return explicitly configured OpenAI-compatible translation settings."""
+    base_url = os.getenv("AI_TRANSLATION_BASE_URL", "").strip().rstrip("/")
+    api_key = os.getenv("AI_TRANSLATION_API_KEY", "").strip()
+    model = os.getenv("AI_TRANSLATION_MODEL", "").strip()
+    if not (base_url and api_key and model):
+        return None
+    return base_url, api_key, model
+
+
+def _translate_with_ai(text: str, target_lang: str, settings: tuple[str, str, str]) -> str:
+    """Translate one packed request through an OpenAI-compatible chat endpoint."""
+    base_url, api_key, model = settings
+    separator_rule = _SEGMENT_SEPARATOR.strip()
+    response = requests.post(
+        f"{base_url}/chat/completions",
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={
+            "model": model,
+            "temperature": 0.2,
+            "messages": [
+                {
+                    "role": "system",
+                    "content": (
+                        f"Translate subtitles into {target_lang}. Preserve timestamps implicitly by "
+                        f"returning exactly one translation per input segment. Keep the exact separator "
+                        f"`{separator_rule}` unchanged. Return only translated text and separators. "
+                        "Make Vietnamese natural, concise, and context-aware."
+                    ),
+                },
+                {"role": "user", "content": text},
+            ],
+        },
+        timeout=_AI_REQUEST_TIMEOUT_SECONDS,
+    )
+    response.raise_for_status()
+    payload = response.json()
+    content = payload["choices"][0]["message"]["content"]
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("AI translation response has no text")
+    return content.strip()
 
 
 def _translate_text(text: str, target_lang: str) -> str:
@@ -78,9 +123,20 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
     results = []
     errors = 0
     translated_count = 0
+    ai_settings = _ai_settings()
     for packed in _packed_batches(batch):
         source = _SEGMENT_SEPARATOR.join(packed)
-        translated, failed = _translate_with_retry(source, target_lang)
+        failed = False
+        if ai_settings:
+            try:
+                translated = _translate_with_ai(source, target_lang, ai_settings)
+            except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+                logger.warning("AI translation failed; falling back to Google: %s", exc)
+                if log_cb:
+                    log_cb("! Dich AI loi; chuyen sang Google cho nhom hien tai.")
+                translated, failed = _translate_with_retry(source, target_lang)
+        else:
+            translated, failed = _translate_with_retry(source, target_lang)
         split = translated.split(_SEGMENT_SEPARATOR)
         if failed or len(split) != len(packed):
             # ponytail: use an authenticated translation API if its batch contract is required.
@@ -125,7 +181,8 @@ def translate(segments: list, log_cb: Optional[Callable[[str], None]] = None) ->
 
     target_lang = config["target_language"]
     total = len(segments)
-    _log(f"->  Dich {total} cau (batch {_BATCH_SIZE})...")
+    engine = "AI" if _ai_settings() else "Google"
+    _log(f"->  Dich {total} cau qua {engine} (batch {_BATCH_SIZE})...")
 
     texts = [seg["text"].strip() for seg in segments]
     translated: list[str] = []

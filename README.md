@@ -41,6 +41,10 @@ Installer se:
 
 Chon `voicestudio` trong Backend TTS, mo VoiceStudio local truoc khi long tieng, sau do chon voice profile. Backend dung OmniVoice qua CUDA neu co san. OmniVoice default weights la CC-BY-NC, chi phu hop muc dich phi thuong mai.
 
+### Dich bang AI (tuy chon)
+
+Mac dinh app dung Google Translate. De dich nhanh va theo ngu canh hon qua server OpenAI-compatible, tao `.env` tu `.env.example`, sau do dien `AI_TRANSLATION_BASE_URL`, `AI_TRANSLATION_API_KEY`, va `AI_TRANSLATION_MODEL`. Vi du endpoint local: `http://localhost:20128/v1`. Key chi nam trong `.env`, khong luu vao giao dien, `config.json`, hay Git. Khoi dong lai app sau khi sua `.env`.
+
 ## Su dung
 
 ### Chay app

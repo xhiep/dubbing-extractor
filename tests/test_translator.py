@@ -2,6 +2,8 @@
 import unittest
 from unittest.mock import patch
 
+import requests
+
 from src.modules.transcription import translator
 
 
@@ -67,6 +69,41 @@ class TranslatorTests(unittest.TestCase):
             ])
 
         self.assertEqual(get.call_count, 3)
+        self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+
+    def test_ai_uses_openai_compatible_endpoint_and_preserves_segments(self):
+        response = unittest.mock.Mock()
+        response.json.return_value = {
+            "choices": [{"message": {"content": f"mot{translator._SEGMENT_SEPARATOR}hai"}}]
+        }
+        with patch.dict("os.environ", {
+            "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1/",
+            "AI_TRANSLATION_API_KEY": "test-key",
+            "AI_TRANSLATION_MODEL": "test-model",
+        }, clear=False), patch.object(translator.requests, "post", return_value=response) as post, \
+                patch.object(translator.time, "sleep"):
+            result = translator.translate([
+                {"start": 0.0, "end": 1.0, "text": "one"},
+                {"start": 1.0, "end": 2.0, "text": "two"},
+            ])
+
+        self.assertEqual(post.call_args.args[0], "http://localhost:20128/v1/chat/completions")
+        self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
+        self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+
+    def test_ai_failure_falls_back_to_google(self):
+        google = _Response(payload=[[[f"mot{translator._SEGMENT_SEPARATOR}hai"]]])
+        with patch.dict("os.environ", {
+            "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1",
+            "AI_TRANSLATION_API_KEY": "test-key",
+            "AI_TRANSLATION_MODEL": "test-model",
+        }, clear=False), patch.object(translator.requests, "post", side_effect=requests.ConnectionError), \
+                patch.object(translator.requests, "get", return_value=google), patch.object(translator.time, "sleep"):
+            result = translator.translate([
+                {"start": 0.0, "end": 1.0, "text": "one"},
+                {"start": 1.0, "end": 2.0, "text": "two"},
+            ])
+
         self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
 
 
