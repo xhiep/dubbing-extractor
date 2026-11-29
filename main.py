@@ -8,8 +8,10 @@ Modular architecture with component-based UI.
 # ── Standard Library ──────────────────────────────────────────
 import json
 import os
+import queue
 import subprocess
 import sys
+import threading
 from datetime import datetime
 from pathlib import Path
 
@@ -952,6 +954,37 @@ def launch_gui():
         _write_app_log_line(msg)
         log_area.append(msg + "\n")
         root.update()
+
+    processing_events: queue.Queue[tuple[str, object]] = queue.Queue()
+
+    def _drain_processing_events():
+        """Apply worker output on Tk's event loop; Tk widgets stay main-thread only."""
+        try:
+            while True:
+                event, payload = processing_events.get_nowait()
+                if event == "log":
+                    log(payload)
+                elif event == "complete":
+                    result = payload
+                    if result:
+                        save_app_config({"last_render_dir": result})
+                        last_output_var.set(result)
+                        load_preview_segments(result)
+                        log("[SUCCESS] Processing complete!")
+                        log(f"[INFO] Output: {result}")
+                        toast.success("Xu ly hoan tat")
+                    else:
+                        log("[ERROR] Processing failed")
+                    start_btn.config(state=tk.NORMAL)
+                elif event == "error":
+                    log(f"[ERROR] {payload}")
+                    toast.error("Xu ly that bai")
+                    start_btn.config(state=tk.NORMAL)
+        except queue.Empty:
+            pass
+        finally:
+            if start_btn.cget("state") == tk.DISABLED:
+                root.after(50, _drain_processing_events)
 
     _write_app_log_line("=" * 72)
     _write_app_log_line("GUI session started")
@@ -2114,61 +2147,46 @@ def launch_gui():
             f"mix={dub_mix_mode_state.get()}",
         )
         
-        try:
-            # Show loading overlay
-            loading_overlay.update_message("Đang xử lý video...")
-            loading_overlay.show()
-            root.update()
+        options = {
+            "source_input": source,
+            "cover_mode": cover_mode_state.get(),
+            "burn_sub": burn_sub_state.get(),
+            "subtitle_offset_sec": float(subtitle_offset_state.get()),
+            "subtitle_timing_scale": float(subtitle_scale_state.get()),
+            "video_speed": float(video_speed_state.get()),
+            "srt_max_chars_per_line": int(chars_per_line_state.get()),
+            "subtitle_font_scale": float(font_scale_state.get()),
+            "subtitle_font_size": int(font_size_state.get()),
+            "subtitle_margin_px": int(margin_state.get()),
+            "blur_padding_px": int(blur_padding_state.get()),
+            "cover_offset_px": int(cover_offset_state.get()),
+            "blur_power": int(blur_power_state.get()),
+            "enable_dub": bool(enable_dub_state.get()),
+            "dub_mode": dub_mode_state.get(),
+            "dub_backend_mode": dub_backend_mode_state.get(),
+            "dub_remote_api_base": dub_remote_api_base_state.get().strip(),
+            "dub_preset_voice": dub_preset_voice_state.get(),
+            "dub_ref_audio": dub_ref_audio_state.get(),
+            "dub_ref_text": ref_text_box.get("1.0", tk.END).strip(),
+            "dub_voice_volume": float(dub_voice_volume_state.get()),
+            "dub_source_volume": float(dub_source_volume_state.get()),
+            "dub_mix_mode": dub_mix_mode_state.get(),
+        }
 
-            # Disable buttons during processing
-            start_btn.config(state=tk.DISABLED)
+        def worker_log(*parts):
+            processing_events.put(("log", " | ".join(str(part) for part in parts if part is not None)))
 
-            # Process video
-            result = process_video(
-                source_input=source,
-                cover_mode=cover_mode_state.get(),
-                burn_sub=burn_sub_state.get(),
-                log_cb=log,
-                subtitle_offset_sec=float(subtitle_offset_state.get()),
-                subtitle_timing_scale=float(subtitle_scale_state.get()),
-                video_speed=float(video_speed_state.get()),
-                srt_max_chars_per_line=int(chars_per_line_state.get()),
-                subtitle_font_scale=float(font_scale_state.get()),
-                subtitle_font_size=int(font_size_state.get()),
-                subtitle_margin_px=int(margin_state.get()),
-                blur_padding_px=int(blur_padding_state.get()),
-                cover_offset_px=int(cover_offset_state.get()),
-                blur_power=int(blur_power_state.get()),
-                enable_dub=bool(enable_dub_state.get()),
-                dub_mode=dub_mode_state.get(),
-                dub_backend_mode=dub_backend_mode_state.get(),
-                dub_remote_api_base=dub_remote_api_base_state.get().strip(),
-                dub_preset_voice=dub_preset_voice_state.get(),
-                dub_ref_audio=dub_ref_audio_state.get(),
-                dub_ref_text=ref_text_box.get("1.0", tk.END).strip(),
-                dub_voice_volume=float(dub_voice_volume_state.get()),
-                dub_source_volume=float(dub_source_volume_state.get()),
-                dub_mix_mode=dub_mix_mode_state.get(),
-            )
-            
-            if result:
-                save_app_config({"last_render_dir": result})
-                last_output_var.set(result)
-                load_preview_segments(result)
-                log(f"[SUCCESS] Processing complete!")
-                log(f"[INFO] Output: {result}")
-                notebook.select(adjust_tab)
-            else:
-                log("[ERROR] Processing failed")
-                notebook.select(log_tab)
-        
-        except Exception as e:
-            log(f"[ERROR] {str(e)}")
+        def process_worker():
+            try:
+                processing_events.put(("complete", process_video(log_cb=worker_log, **options)))
+            except Exception as exc:
+                processing_events.put(("error", str(exc)))
 
-        finally:
-            # Hide loading overlay
-            loading_overlay.hide()
-            start_btn.config(state=tk.NORMAL)
+        # Keep the log visible instead of covering it with the modal overlay.
+        start_btn.config(state=tk.DISABLED)
+        notebook.select(log_tab)
+        threading.Thread(target=process_worker, name="video-processing", daemon=True).start()
+        root.after(0, _drain_processing_events)
 
     # ═══════════════════════════════════════════════════════════
     # SECTION 8: Controller Initialization & Event Wiring
