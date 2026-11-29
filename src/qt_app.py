@@ -192,6 +192,7 @@ class StudioWindow(QMainWindow):
             button.setCheckable(True)
             button.setChecked(index == 0)
             self.nav.addButton(button, index)
+            button.clicked.connect(lambda _checked=False, page_index=index: self.pages.setCurrentIndex(page_index))
             side.addWidget(button)
         side.addStretch()
         version = QLabel("v2.6  •  PySide6")
@@ -221,7 +222,6 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._dub_timeline_page())
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
-        self.nav.idClicked.connect(self.pages.setCurrentIndex)
         layout.addLayout(content, 1)
 
     def _title(self, title, text):
