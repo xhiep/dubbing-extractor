@@ -232,10 +232,10 @@ class AdjustView:
 
         video_speed_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
         video_speed_row.pack(fill=tk.X, pady=6)
-        _lbl(video_speed_row, "Toc Do Video:").pack(side=tk.LEFT)
+        _lbl(video_speed_row, "Toc Do Output:").pack(side=tk.LEFT)
         tk.Spinbox(video_speed_row, from_=0.25, to=4.0, increment=0.05, textvariable=self.state['video_speed_state'].var, width=8,
                    font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
-        _hint(video_speed_row, "1.0 = goc | >1 nhanh hon | <1 cham hon").pack(side=tk.LEFT, padx=8)
+        _hint(video_speed_row, "Render sau tai | 1.0 = goc | <1 cham hon | file goc khong doi").pack(side=tk.LEFT, padx=8)
 
         # Font parameters
         font_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
