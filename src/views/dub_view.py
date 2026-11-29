@@ -48,16 +48,16 @@ class DubView:
             Configured tk.Frame ready to add to notebook
         """
         # Create tab frame
-        frame = tk.Frame(self.parent, padx=16, pady=16, bg=T.BG_WHITE)
+        frame = tk.Frame(self.parent, padx=16, pady=16, bg=T.BG_LIGHT)
 
         # Helper functions for consistent styling
         def _lbl(parent, text):
             return tk.Label(parent, text=text, anchor="w",
-                          font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.BG_LIGHT)
+                          font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.GLASS)
 
         def _hint(parent, text):
             return tk.Label(parent, text=text, anchor="w",
-                          font=T.FONT_SMALL, fg=T.TEXT_SECONDARY, bg=T.BG_LIGHT)
+                          font=T.FONT_SMALL, fg=T.TEXT_SECONDARY, bg=T.GLASS)
 
         # Dubbing card
         dub_card = Card(frame, title="Long Tieng Tieng Viet")
@@ -66,7 +66,7 @@ class DubView:
         tts_status_var = tk.StringVar(value="VieNeu-TTS chua duoc kiem tra.")
         tts_status_label = tk.Label(dub_container, textvariable=tts_status_var,
                                     anchor="w", justify=tk.LEFT,
-                                    fg=T.TEXT_SECONDARY, bg=T.BG_LIGHT,
+                                    fg=T.TEXT_SECONDARY, bg=T.GLASS,
                                     font=T.FONT_SMALL)
         tts_status_label.pack(fill=tk.X, pady=(0, 8))
 
@@ -76,19 +76,19 @@ class DubView:
         enable_dub_check.widget.config(variable=enable_dub_check.var)
         enable_dub_check.pack(anchor=tk.W, pady=(0, 8))
 
-        dub_mode_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_mode_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_mode_row.pack(fill=tk.X, pady=4)
         _lbl(dub_mode_row, "Che Do Giong:").pack(side=tk.LEFT)
         tk.Radiobutton(dub_mode_row, text="Giong mau", variable=self.state['dub_mode_state'].var, value="preset",
-                       font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
+                       font=T.FONT_BODY, bg=T.GLASS, fg=T.TEXT_PRIMARY,
                        activebackground=T.BG_LIGHT, selectcolor=T.BG_WHITE,
                        relief=tk.FLAT, cursor="hand2").pack(side=tk.LEFT, padx=4)
         tk.Radiobutton(dub_mode_row, text="Clone tu file", variable=self.state['dub_mode_state'].var, value="clone",
-                       font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
+                       font=T.FONT_BODY, bg=T.GLASS, fg=T.TEXT_PRIMARY,
                        activebackground=T.BG_LIGHT, selectcolor=T.BG_WHITE,
                        relief=tk.FLAT, cursor="hand2").pack(side=tk.LEFT, padx=4)
 
-        dub_backend_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_backend_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_backend_row.pack(fill=tk.X, pady=4)
         _lbl(dub_backend_row, "Backend TTS:").pack(side=tk.LEFT)
         dub_backend_combo = ttk.Combobox(
@@ -99,16 +99,16 @@ class DubView:
         dub_backend_combo.pack(side=tk.LEFT)
         _hint(dub_backend_row, "VoiceStudio=local CUDA | v3turbo=CPU | legacy turbo=GGUF").pack(side=tk.LEFT, padx=8)
 
-        dub_remote_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_remote_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_remote_row.pack(fill=tk.X, pady=4)
         _lbl(dub_remote_row, "Remote API:").pack(side=tk.LEFT)
         dub_remote_entry = tk.Entry(dub_remote_row, textvariable=self.state['dub_remote_api_base_state'].var, width=48,
-                                    font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY,
+                                    font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
                                     relief=tk.FLAT, borderwidth=1,
                                     insertbackground=T.ACCENT)
         dub_remote_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
-        preset_voice_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        preset_voice_row = tk.Frame(dub_container, bg=T.GLASS)
         preset_voice_row.pack(fill=tk.X, pady=4)
         _lbl(preset_voice_row, "Giong Mau:").pack(side=tk.LEFT)
         preset_voice_combo = ttk.Combobox(
@@ -117,16 +117,16 @@ class DubView:
         )
         preset_voice_combo.pack(side=tk.LEFT)
         dub_refresh_voice_btn = tk.Button(preset_voice_row, text="Tai Danh Sach Giong",
-                                          bg=T.BG_LIGHT, fg=T.ACCENT,
+                                          bg=T.GLASS, fg=T.ACCENT,
                                           font=T.FONT_BODY, relief=tk.FLAT,
                                           cursor="hand2", width=18)
         dub_refresh_voice_btn.pack(side=tk.LEFT, padx=(8, 0))
 
-        ref_audio_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        ref_audio_row = tk.Frame(dub_container, bg=T.GLASS)
         ref_audio_row.pack(fill=tk.X, pady=4)
         _lbl(ref_audio_row, "File Giong Mau:").pack(side=tk.LEFT)
         ref_audio_entry = tk.Entry(ref_audio_row, textvariable=self.state['dub_ref_audio_state'].var, width=56,
-                                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY,
+                                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
                                    relief=tk.FLAT, borderwidth=1,
                                    insertbackground=T.ACCENT)
         ref_audio_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -137,30 +137,30 @@ class DubView:
         dub_browse_ref_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         ref_text_label = tk.Label(dub_container, text="Noi Dung File Mau:", anchor="w",
-                                  font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.BG_LIGHT)
+                                  font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.GLASS)
         ref_text_label.pack(fill=tk.X, pady=(8, 0))
         ref_text_box = tk.Text(dub_container, height=3, font=T.FONT_BODY,
-                               bg=T.BG_WHITE, fg=T.TEXT_PRIMARY,
+                               bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
                                relief=tk.FLAT, borderwidth=1,
                                insertbackground=T.ACCENT, padx=6, pady=4)
         ref_text_box.pack(fill=tk.X, pady=(0, 8))
         ref_text_box.insert("1.0", self.state['dub_ref_text_state'].get())
 
-        dub_mix_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_mix_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_mix_row.pack(fill=tk.X, pady=4)
         _lbl(dub_mix_row, "Am Luong Giong:").pack(side=tk.LEFT)
         tk.Spinbox(dub_mix_row, from_=0.5, to=3.0, increment=0.05, textvariable=self.state['dub_voice_volume_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(dub_mix_row, "1.0 = giu nguyen | tang neu giong doc con nho").pack(side=tk.LEFT, padx=8)
 
-        dub_source_mix_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_source_mix_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_source_mix_row.pack(fill=tk.X, pady=4)
         _lbl(dub_source_mix_row, "Am Luong Goc:").pack(side=tk.LEFT)
         tk.Spinbox(dub_source_mix_row, from_=0.0, to=1.0, increment=0.05, textvariable=self.state['dub_source_volume_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(dub_source_mix_row, "0 = tat tieng goc, 0.18 = nen nho phia sau").pack(side=tk.LEFT, padx=8)
 
-        dub_mix_mode_row = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_mix_mode_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_mix_mode_row.pack(fill=tk.X, pady=4)
         _lbl(dub_mix_mode_row, "Cach Mix Audio:").pack(side=tk.LEFT)
         dub_mix_mode_combo = ttk.Combobox(
@@ -171,16 +171,16 @@ class DubView:
         _hint(dub_mix_mode_row, "nen_nho = giu nhac nen nho | tat_goc = tat audio goc").pack(side=tk.LEFT, padx=8)
 
         preview_tts_label = tk.Label(dub_container, text="Text Nghe Thu:", anchor="w",
-                                     font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.BG_LIGHT)
+                                     font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.GLASS)
         preview_tts_label.pack(fill=tk.X, pady=(10, 0))
         tts_preview_box = tk.Text(dub_container, height=4, font=T.FONT_BODY,
-                                  bg=T.BG_WHITE, fg=T.TEXT_PRIMARY,
+                                  bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
                                   relief=tk.FLAT, borderwidth=1,
                                   insertbackground=T.ACCENT, padx=6, pady=4)
         tts_preview_box.pack(fill=tk.X, pady=(0, 8))
         tts_preview_box.insert("1.0", self.state['tts_preview_text_state'].get())
 
-        dub_preview_controls = tk.Frame(dub_container, bg=T.BG_LIGHT)
+        dub_preview_controls = tk.Frame(dub_container, bg=T.GLASS)
         dub_preview_controls.pack(fill=tk.X, pady=(0, 8))
         dub_preview_btn = tk.Button(dub_preview_controls, text="Nghe Thu Giong",
                                     bg=T.ACCENT, fg=T.BG_WHITE,

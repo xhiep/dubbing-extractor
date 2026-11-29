@@ -19,14 +19,19 @@ class T:
 
     # ── Colors ──────────────────────────────────────────────────────────────
     # Backgrounds
-    BG_DARK = "#000000"       # Hero dark sections
-    BG_LIGHT = "#f5f5f7"      # Default light background (not pure white)
-    BG_WHITE = "#ffffff"      # Input fields, text areas
-    BG_CARD_DARK = "#1d1d1f"  # Cards on dark sections
+    # Liquid Glass palette. Tk cannot blur native windows, so translucency is
+    # represented by layered blue-white surfaces with restrained borders.
+    BG_DARK = "#111827"       # Deep navy app chrome
+    BG_LIGHT = "#e9eff8"      # Canvas behind glass surfaces
+    BG_WHITE = "#f9fbff"      # Raised glass field
+    BG_CARD_DARK = "#1c2638"  # Secondary chrome surface
+    GLASS = "#f3f7fd"
+    GLASS_STRONG = "#ffffff"
+    GLASS_TINT = "#dce8f8"
 
     # Surfaces (dark elevation)
-    SURFACE_DARK_1 = "#272729"
-    SURFACE_DARK_2 = "#1d1d1f"
+    SURFACE_DARK_1 = "#263246"
+    SURFACE_DARK_2 = "#1c2638"
 
     # Text
     TEXT_PRIMARY = "#1d1d1f"            # Near-black — primary on light bg
@@ -42,7 +47,7 @@ class T:
     LINK = "#0066cc"            # Inline links on light bg
 
     # Structure
-    BORDER = "#d2d2d7"          # Subtle separator lines (1px)
+    BORDER = "#cad6e6"          # Subtle glass edge (1px)
     BORDER_FOCUS = "#0071e3"    # Focus ring
 
     # Log area (dark terminal feel)

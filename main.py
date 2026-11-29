@@ -160,14 +160,14 @@ def _apply_ttk_theme(style: ttk.Style) -> None:
 
     # ── Notebook (tabs) ──────────────────────────────────────────────────────
     style.configure("TNotebook",
-                    background="#161617", borderwidth=0, tabmargins=[12, 10, 12, 0])
+                    background=BG, borderwidth=0, tabmargins=[12, 10, 12, 0])
     style.configure("TNotebook.Tab",
-                    background="#161617", foreground="#a1a1a6",
+                    background=BG, foreground=T.TEXT_SECONDARY,
                     font=FONT, padding=[16, 10],
                     borderwidth=0)
     style.map("TNotebook.Tab",
-              background=[("selected", T.BG_WHITE), ("active", "#272729")],
-              foreground=[("selected", FG), ("active", T.TEXT_ON_DARK)])
+              background=[("selected", T.GLASS_STRONG), ("active", T.GLASS_TINT)],
+              foreground=[("selected", FG), ("active", FG)])
 
     # ── Scrollbar ────────────────────────────────────────────────────────────
     style.configure("TScrollbar",
@@ -179,10 +179,10 @@ def _apply_ttk_theme(style: ttk.Style) -> None:
 
     # ── Combobox ─────────────────────────────────────────────────────────────
     style.configure("TCombobox",
-                    fieldbackground=T.BG_WHITE, background=BG,
+                    fieldbackground=T.BG_WHITE, background=T.GLASS,
                     foreground=FG, selectbackground=SEL_BG,
                     selectforeground=SEL_FG,
-                    borderwidth=1, relief=tk.FLAT,
+                    borderwidth=0, relief=tk.FLAT,
                     font=FONT, padding=[6, 4])
     style.map("TCombobox",
               fieldbackground=[("readonly", T.BG_WHITE)],
@@ -190,7 +190,7 @@ def _apply_ttk_theme(style: ttk.Style) -> None:
 
     # ── Spinbox ──────────────────────────────────────────────────────────────
     style.configure("TSpinbox",
-                    fieldbackground=T.BG_WHITE, background=BG,
+                    fieldbackground=T.BG_WHITE, background=T.GLASS,
                     foreground=FG, borderwidth=1, relief=tk.FLAT,
                     font=FONT, padding=[4, 3])
 
@@ -326,7 +326,7 @@ def launch_gui():
     tts_preview_text_state = use_tk_state("string", app_config.get("tts_preview_text", "Xin chao, day la mau thu giong tieng Viet de kiem tra long tieng."))
 
     # Main container
-    main_frame = tk.Frame(root, padx=16, pady=16, bg=T.BG_DARK)
+    main_frame = tk.Frame(root, padx=20, pady=18, bg=T.BG_DARK)
     main_frame.pack(fill=tk.BOTH, expand=True)
 
     # Create loading overlay (hidden by default)
@@ -338,10 +338,10 @@ def launch_gui():
     title_frame.pack(fill=tk.X, pady=(2, 14))
     title_copy = tk.Frame(title_frame, bg=T.BG_DARK)
     title_copy.pack(side=tk.LEFT, fill=tk.X, expand=True)
-    title = Label(title_copy, text="DUBBING EXTRACTOR", font=("Segoe UI", 18, "bold"),
+    title = Label(title_copy, text="Dubbing Extractor", font=("Segoe UI", 21, "bold"),
                   bg=T.BG_DARK, fg=T.TEXT_ON_DARK)
     title.pack(anchor=tk.W)
-    subtitle = Label(title_copy, text="Video localization studio  |  Download, transcribe, translate, render",
+    subtitle = Label(title_copy, text="Local video localization studio",
                      font=T.FONT_SMALL, bg=T.BG_DARK, fg=T.TEXT_ON_DARK_SEC)
     subtitle.pack(anchor=tk.W, pady=(2, 0))
     machine_status = MachineStatusPanel(title_frame)
@@ -352,28 +352,28 @@ def launch_gui():
     action_frame = tk.Frame(main_frame, bg=T.BG_DARK)
     action_frame.pack(fill=tk.X, pady=(0, 14))
 
-    start_btn = Button(action_frame, text="▶  Bat Dau Xu Ly",
+    start_btn = Button(action_frame, text="Xu ly video",
                        command=None,  # Will be set after controller creation
                        bg=T.ACCENT, fg=T.BG_WHITE,
                        width=22, height=2, font=T.FONT_BODY_SEMIBOLD)
     start_btn.pack(side=tk.LEFT, padx=(0, 8))
     HoverEffect(start_btn, T.ACCENT_HOVER, T.ACCENT)
 
-    clear_btn = Button(action_frame, text="Xoa Nhat Ky",
+    clear_btn = Button(action_frame, text="Xoa nhat ky",
                        command=lambda: log_area.clear(),
                        bg=T.SURFACE_DARK_2, fg=T.BG_WHITE,
                        width=16, height=2, font=T.FONT_BODY)
     clear_btn.pack(side=tk.LEFT)
     HoverEffect(clear_btn, "#3a3a3c", T.SURFACE_DARK_2)
 
-    open_folder_btn = Button(action_frame, text="Mo Thu Muc Video",
+    open_folder_btn = Button(action_frame, text="Mo output",
                              command=None,
                              bg=T.SURFACE_DARK_2, fg=T.BG_WHITE,
                              width=20, height=2, font=T.FONT_BODY)
     open_folder_btn.pack(side=tk.LEFT, padx=(8, 0))
     HoverEffect(open_folder_btn, "#3a3a3c", T.SURFACE_DARK_2)
 
-    workspace_frame = tk.Frame(main_frame, bg=T.BG_LIGHT)
+    workspace_frame = tk.Frame(main_frame, bg=T.BG_LIGHT, highlightthickness=1, highlightbackground="#324057")
     workspace_frame.pack(fill=tk.BOTH, expand=True)
 
     # ═══════════════════════════════════════════════════════════

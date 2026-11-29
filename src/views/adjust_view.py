@@ -91,13 +91,13 @@ class AdjustView:
             Configured tk.Frame ready to add to notebook
         """
         # Create tab frame
-        frame = tk.Frame(self.parent, padx=16, pady=16, bg=T.BG_WHITE)
+        frame = tk.Frame(self.parent, padx=16, pady=16, bg=T.BG_LIGHT)
 
         # ── Scroll Setup ──────────────────────────────────────────
         # CRITICAL: Keep this entire block together (see RESEARCH.md Pitfall 5)
 
         # Canvas + Scrollbar
-        self.adjust_canvas = tk.Canvas(frame, highlightthickness=0, bg=T.BG_WHITE)
+        self.adjust_canvas = tk.Canvas(frame, highlightthickness=0, bg=T.BG_LIGHT)
         self.adjust_scrollbar = ttk.Scrollbar(frame, orient=tk.VERTICAL,
                                               command=self.adjust_canvas.yview)
         self.adjust_canvas.configure(yscrollcommand=self.adjust_scrollbar.set)
@@ -105,7 +105,7 @@ class AdjustView:
         self.adjust_canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
         # Frame inside canvas
-        self.adjust_body = tk.Frame(self.adjust_canvas, bg=T.BG_WHITE)
+        self.adjust_body = tk.Frame(self.adjust_canvas, bg=T.BG_LIGHT)
         self.adjust_window = self.adjust_canvas.create_window((0, 0),
                                                                window=self.adjust_body,
                                                                anchor="nw")
@@ -115,16 +115,16 @@ class AdjustView:
         self.adjust_canvas.bind("<Configure>", self._resize_adjust_window)
 
         # Split layout
-        adjust_split = tk.Frame(self.adjust_body, bg=T.BG_WHITE)
+        adjust_split = tk.Frame(self.adjust_body, bg=T.BG_LIGHT)
         adjust_split.pack(fill=tk.BOTH, expand=True)
         adjust_split.grid_columnconfigure(0, weight=0, minsize=420)
         adjust_split.grid_columnconfigure(1, weight=1)
         adjust_split.grid_rowconfigure(0, weight=1)
 
-        self.adjust_left = tk.Frame(adjust_split, bg=T.BG_WHITE)
+        self.adjust_left = tk.Frame(adjust_split, bg=T.BG_LIGHT)
         self.adjust_left.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
 
-        self.adjust_right = tk.Frame(adjust_split, bg=T.BG_WHITE)
+        self.adjust_right = tk.Frame(adjust_split, bg=T.BG_LIGHT)
         self.adjust_right.grid(row=0, column=1, sticky="nsew")
         self.adjust_right.grid_rowconfigure(0, weight=1)
         self.adjust_right.grid_columnconfigure(0, weight=1)
@@ -166,16 +166,16 @@ class AdjustView:
 
         def _lbl(parent, text, width=18):
             return tk.Label(parent, text=text, width=width, anchor="w",
-                            font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.BG_LIGHT)
+                            font=T.FONT_BODY, fg=T.TEXT_PRIMARY, bg=T.GLASS)
 
         def _hint(parent, text):
             return tk.Label(parent, text=text, font=T.FONT_SMALL,
-                            fg=T.TEXT_SECONDARY, bg=T.BG_LIGHT)
+                            fg=T.TEXT_SECONDARY, bg=T.GLASS)
 
         # Cover mode
         cover_label = Label(settings_container, text="Che Subtitle Goc:")
         cover_label.pack(anchor=tk.W)
-        cover_frame = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        cover_frame = tk.Frame(settings_container, bg=T.GLASS)
         cover_frame.pack(fill=tk.X, pady=5)
         for mode in ["none", "blur", "blackbar"]:
             tk.Radiobutton(
@@ -183,7 +183,7 @@ class AdjustView:
                 text={"none": "Khong che", "blur": "Lam mo", "blackbar": "Thanh den"}[mode],
                 variable=self.state['cover_mode_state'].var,
                 value=mode,
-                font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
+                font=T.FONT_BODY, bg=T.GLASS, fg=T.TEXT_PRIMARY,
                 activebackground=T.BG_LIGHT, selectcolor=T.BG_WHITE,
                 relief=tk.FLAT, cursor="hand2",
             ).pack(side=tk.LEFT, padx=5)
@@ -191,11 +191,11 @@ class AdjustView:
         # Whisper model
         model_label = Label(settings_container, text="Mo Hinh Whisper:")
         model_label.pack(anchor=tk.W, pady=(10, 0))
-        model_frame = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        model_frame = tk.Frame(settings_container, bg=T.GLASS)
         model_frame.pack(fill=tk.X, pady=5)
         for model in ["tiny", "base", "small", "medium", "large"]:
             tk.Radiobutton(model_frame, text=model, variable=self.state['whisper_model_state'].var, value=model,
-                           font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
+                           font=T.FONT_BODY, bg=T.GLASS, fg=T.TEXT_PRIMARY,
                            activebackground=T.BG_LIGHT, selectcolor=T.BG_WHITE,
                            relief=tk.FLAT, cursor="hand2").pack(side=tk.LEFT, padx=5)
 
@@ -205,7 +205,7 @@ class AdjustView:
         burn_check.pack(anchor=tk.W, pady=5)
 
         # Preset selection
-        preset_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        preset_row = tk.Frame(settings_container, bg=T.GLASS)
         preset_row.pack(fill=tk.X, pady=(12, 6))
         _lbl(preset_row, "Mau Phu De:").pack(side=tk.LEFT)
         preset_combo = ttk.Combobox(
@@ -216,76 +216,76 @@ class AdjustView:
         _hint(preset_row, "Chon preset hoac de Tuy Chinh de chinh tay").pack(side=tk.LEFT, padx=8)
 
         # Timing parameters
-        timing_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        timing_row = tk.Frame(settings_container, bg=T.GLASS)
         timing_row.pack(fill=tk.X, pady=(12, 6))
         _lbl(timing_row, "Lech Thoi Gian (s):").pack(side=tk.LEFT)
         tk.Spinbox(timing_row, from_=-30.0, to=30.0, increment=0.1, textvariable=self.state['subtitle_offset_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(timing_row, "Am = hien som hon, duong = hien tre hon").pack(side=tk.LEFT, padx=8)
 
-        speed_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        speed_row = tk.Frame(settings_container, bg=T.GLASS)
         speed_row.pack(fill=tk.X, pady=6)
         _lbl(speed_row, "Ti Le Timing Sub:").pack(side=tk.LEFT)
         tk.Spinbox(speed_row, from_=0.5, to=2.0, increment=0.05, textvariable=self.state['subtitle_scale_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(speed_row, "1.0 = thoi gian goc").pack(side=tk.LEFT, padx=8)
 
-        video_speed_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        video_speed_row = tk.Frame(settings_container, bg=T.GLASS)
         video_speed_row.pack(fill=tk.X, pady=6)
         _lbl(video_speed_row, "Toc Do Output:").pack(side=tk.LEFT)
         tk.Spinbox(video_speed_row, from_=0.25, to=4.0, increment=0.05, textvariable=self.state['video_speed_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(video_speed_row, "Render sau tai | 1.0 = goc | <1 cham hon | file goc khong doi").pack(side=tk.LEFT, padx=8)
 
         # Font parameters
-        font_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        font_row = tk.Frame(settings_container, bg=T.GLASS)
         font_row.pack(fill=tk.X, pady=6)
         _lbl(font_row, "Ti Le Co Chu:").pack(side=tk.LEFT)
         tk.Spinbox(font_row, from_=0.5, to=2.5, increment=0.1, textvariable=self.state['font_scale_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(font_row, "Dung khi ghi phu de vao video").pack(side=tk.LEFT, padx=8)
 
-        font_size_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        font_size_row = tk.Frame(settings_container, bg=T.GLASS)
         font_size_row.pack(fill=tk.X, pady=6)
         _lbl(font_size_row, "Co Chu:").pack(side=tk.LEFT)
         tk.Spinbox(font_size_row, from_=0, to=96, increment=1, textvariable=self.state['font_size_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(font_size_row, "0 = tu dong theo ti le co chu").pack(side=tk.LEFT, padx=8)
 
-        margin_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        margin_row = tk.Frame(settings_container, bg=T.GLASS)
         margin_row.pack(fill=tk.X, pady=6)
         _lbl(margin_row, "Lech Vi Tri Doc:").pack(side=tk.LEFT)
         tk.Spinbox(margin_row, from_=-240, to=240, increment=4, textvariable=self.state['margin_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(margin_row, "So pixel lech so voi vi tri mac dinh").pack(side=tk.LEFT, padx=8)
 
-        chars_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        chars_row = tk.Frame(settings_container, bg=T.GLASS)
         chars_row.pack(fill=tk.X, pady=6)
         _lbl(chars_row, "Ky Tu Moi Dong:").pack(side=tk.LEFT)
         tk.Spinbox(chars_row, from_=20, to=80, increment=1, textvariable=self.state['chars_per_line_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(chars_row, "Dung khi xuat file SRT").pack(side=tk.LEFT, padx=8)
 
         # Blur/cover parameters
-        blur_pad_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        blur_pad_row = tk.Frame(settings_container, bg=T.GLASS)
         blur_pad_row.pack(fill=tk.X, pady=6)
         _lbl(blur_pad_row, "Noi Vung Che (px):").pack(side=tk.LEFT)
         tk.Spinbox(blur_pad_row, from_=0, to=200, increment=2, textvariable=self.state['blur_padding_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(blur_pad_row, "Noi doi xung tu tam vung subtitle cu").pack(side=tk.LEFT, padx=8)
 
-        blur_power_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        blur_power_row = tk.Frame(settings_container, bg=T.GLASS)
         blur_power_row.pack(fill=tk.X, pady=6)
         _lbl(blur_power_row, "Do Mo:").pack(side=tk.LEFT)
         tk.Spinbox(blur_power_row, from_=1, to=10, increment=1, textvariable=self.state['blur_power_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(blur_power_row, "Chi ap dung khi chon che do Lam mo").pack(side=tk.LEFT, padx=8)
 
-        cover_offset_row = tk.Frame(settings_container, bg=T.BG_LIGHT)
+        cover_offset_row = tk.Frame(settings_container, bg=T.GLASS)
         cover_offset_row.pack(fill=tk.X, pady=6)
         _lbl(cover_offset_row, "Day Vung Che Len:").pack(side=tk.LEFT)
         tk.Spinbox(cover_offset_row, from_=-240, to=240, increment=2, textvariable=self.state['cover_offset_state'].var, width=8,
-                   font=T.FONT_BODY, bg=T.BG_WHITE, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
+                   font=T.FONT_BODY, bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY, relief=tk.FLAT, borderwidth=1).pack(side=tk.LEFT)
         _hint(cover_offset_row, "Duong = day len, am = keo xuong").pack(side=tk.LEFT, padx=8)
 
         settings_card.pack(fill=tk.X, pady=5)
@@ -295,7 +295,7 @@ class AdjustView:
         output_container = output_card.get_container()
         self.last_output_var = tk.StringVar(value="")
         tk.Label(output_container, textvariable=self.last_output_var, anchor="w",
-                 justify=tk.LEFT, fg=T.TEXT_SECONDARY, bg=T.BG_LIGHT,
+                 justify=tk.LEFT, fg=T.TEXT_SECONDARY, bg=T.GLASS,
                  font=T.FONT_SMALL).pack(fill=tk.X)
         self.open_output_btn = tk.Button(output_container, text="Mo Thu Muc Render",
                                     bg=T.ACCENT, fg=T.BG_WHITE,
@@ -312,17 +312,17 @@ class AdjustView:
         self.preview_info_var = tk.StringVar(value="")
         preview_info = tk.Label(preview_container, textvariable=self.preview_info_var,
                                 anchor="w", justify=tk.LEFT,
-                                fg=T.TEXT_PRIMARY, bg=T.BG_LIGHT,
+                                fg=T.TEXT_PRIMARY, bg=T.GLASS,
                                 font=T.FONT_SMALL)
         preview_info.pack(fill=tk.X, pady=(0, 8))
 
         self.preview_status_var = tk.StringVar(value="Chua tai xem truoc.")
         tk.Label(preview_container, textvariable=self.preview_status_var,
                  anchor="w", justify=tk.LEFT,
-                 fg=T.TEXT_SECONDARY, bg=T.BG_LIGHT,
+                 fg=T.TEXT_SECONDARY, bg=T.GLASS,
                  font=T.FONT_SMALL).pack(fill=tk.X, pady=(0, 8))
 
-        preview_controls = tk.Frame(preview_container, bg=T.BG_LIGHT)
+        preview_controls = tk.Frame(preview_container, bg=T.GLASS)
         preview_controls.pack(fill=tk.X, pady=(0, 10))
 
         def _ctrl_btn(parent, text, width, accent=False):
@@ -346,14 +346,14 @@ class AdjustView:
 
         self.preview_time_label_var = tk.StringVar(value="00:00 / 00:00")
         tk.Label(preview_controls, textvariable=self.preview_time_label_var,
-                 fg=T.TEXT_SECONDARY, bg=T.BG_LIGHT,
+                 fg=T.TEXT_SECONDARY, bg=T.GLASS,
                  font=T.FONT_SMALL).pack(side=tk.RIGHT)
 
         self.preview_seek = tk.Scale(
             preview_container,
             from_=0, to=100, orient=tk.HORIZONTAL,
             showvalue=False, resolution=0.1, length=860,
-            bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
+            bg=T.GLASS, fg=T.TEXT_PRIMARY,
             troughcolor=T.BORDER, highlightthickness=0,
             activebackground=T.ACCENT,
         )
@@ -366,7 +366,7 @@ class AdjustView:
         self.preview_marker_canvas.pack(fill=tk.X, pady=(0, 10))
 
         self.preview_text_box = tk.Text(preview_container, height=2, font=T.FONT_BODY,
-                                   bg=T.BG_WHITE, fg=T.TEXT_PRIMARY,
+                                   bg=T.BG_LIGHT, fg=T.TEXT_PRIMARY,
                                    relief=tk.FLAT, borderwidth=0,
                                    insertbackground=T.ACCENT,
                                    padx=6, pady=4)

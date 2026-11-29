@@ -21,7 +21,8 @@ class Button:
             activebackground=T.ACCENT_HOVER,
             activeforeground=T.BG_WHITE,
             borderwidth=0,
-            padx=15, pady=4,
+            padx=16, pady=7,
+            highlightthickness=0,
         )
         # Hover effect
         self.widget.bind("<Enter>", lambda _: self.widget.config(bg=T.ACCENT_HOVER))
@@ -54,6 +55,8 @@ class Input:
             parent, textvariable=self.var, width=width, font=_font,
             bg=T.BG_WHITE, fg=T.TEXT_PRIMARY,
             relief=tk.FLAT, borderwidth=0,
+            highlightthickness=1, highlightbackground=T.BORDER,
+            highlightcolor=T.BORDER_FOCUS,
             insertbackground=T.ACCENT,
             selectbackground=T.ACCENT,
             selectforeground=T.BG_WHITE,

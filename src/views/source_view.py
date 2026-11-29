@@ -44,10 +44,10 @@ class SourceView:
             Configured tk.Frame ready to add to notebook
         """
         # Create tab frame
-        frame = tk.Frame(self.parent, padx=16, pady=16, bg=T.BG_WHITE)
+        frame = tk.Frame(self.parent, padx=16, pady=16, bg=T.BG_LIGHT)
 
         # Video source section
-        source_card = Card(frame, title="📹 Nguồn Video")
+        source_card = Card(frame, title="Nguồn video")
         source_container = source_card.get_container()
 
         source_input = Input(source_container, placeholder="Dán link video (YouTube, Bilibili, Douyin) hoặc chọn file local...", width=70)
@@ -56,7 +56,7 @@ class SourceView:
         source_input.widget.bind("<Return>", lambda _e: self.callbacks['load_source_preview'](force=True))
         source_input.widget.bind("<FocusOut>", lambda _e: self.callbacks['load_source_preview'](force=True))
 
-        btn_row = Row(source_container, spacing=8, bg=T.BG_LIGHT)
+        btn_row = Row(source_container, spacing=8, bg=T.GLASS)
         Button(btn_row.frame, text="Dan Link", command=lambda: self.callbacks['paste_clipboard'](),
                bg=T.ACCENT, fg=T.BG_WHITE, width=14, height=1,
                font=T.FONT_BODY).widget.pack(side=tk.LEFT, padx=(0, 8))
@@ -70,7 +70,7 @@ class SourceView:
             text="Ho tro: YouTube, Bilibili, Douyin | File video local (MP4, AVI, MKV, MOV)",
             font=T.FONT_SMALL,
             fg=T.TEXT_SECONDARY,
-            bg=T.BG_LIGHT,
+            bg=T.GLASS,
         )
         source_hint.pack(anchor=tk.W, pady=(8, 0))
 
@@ -86,11 +86,11 @@ class SourceView:
         STEP_COLOR_ERROR   = "#e74c3c"
 
         # ── Card "Chạy Từng Bước" trong tab Nguồn ───────────────────────────
-        steps_card = Card(frame, title="🔢 Chạy Từng Bước")
+        steps_card = Card(frame, title="Pipeline")
         steps_container = steps_card.get_container()
 
         # Hàng nút các bước
-        step_btns_row = tk.Frame(steps_container, bg="white")
+        step_btns_row = tk.Frame(steps_container, bg=T.GLASS)
         step_btns_row.pack(fill=tk.X, pady=(0, 8))
 
         STEP_LABELS = [
@@ -117,7 +117,7 @@ class SourceView:
             step_btn_widgets.append(btn)
 
         # Hàng trạng thái + nút Reset
-        status_row = tk.Frame(steps_container, bg="white")
+        status_row = tk.Frame(steps_container, bg=T.GLASS)
         status_row.pack(fill=tk.X, pady=(0, 12))
 
         pipeline_status_var = tk.StringVar(value="● Chưa bắt đầu")
@@ -126,7 +126,7 @@ class SourceView:
             textvariable=pipeline_status_var,
             font=("Segoe UI", 9),
             fg="#7f8c8d",
-            bg="white",
+            bg=T.GLASS,
             anchor="w",
         )
         pipeline_status_label.pack(side=tk.LEFT, fill=tk.X, expand=True)
@@ -150,20 +150,20 @@ class SourceView:
         # ── Ô edit SRT ──────────────────────────────────────────────────────
         srt_edit_label = tk.Label(
             steps_container,
-            text="✏️ Sửa Bản Dịch (SRT) — Chỉnh sửa sau Bước 3, trước khi chạy Bước 4",
+            text="Sửa bản dịch SRT — sau Bước 3, trước Bước 4",
             font=("Segoe UI", 9, "bold"),
             fg="#2c3e50",
-            bg="white",
+            bg=T.GLASS,
             anchor="w",
         )
         srt_edit_label.pack(fill=tk.X, pady=(0, 4))
 
-        srt_edit_ctrl_row = tk.Frame(steps_container, bg="white")
+        srt_edit_ctrl_row = tk.Frame(steps_container, bg=T.GLASS)
         srt_edit_ctrl_row.pack(fill=tk.X, pady=(0, 6))
 
         open_srt_btn = tk.Button(
             srt_edit_ctrl_row,
-            text="📂 Mở File Ngoài",
+            text="Mở file",
             bg="#2196F3",
             fg="white",
             font=("Segoe UI", 9),
@@ -177,7 +177,7 @@ class SourceView:
 
         reload_srt_btn = tk.Button(
             srt_edit_ctrl_row,
-            text="🔄 Tải Lại",
+            text="Tải lại",
             bg="#FF9800",
             fg="white",
             font=("Segoe UI", 9),
@@ -191,7 +191,7 @@ class SourceView:
 
         save_srt_btn = tk.Button(
             srt_edit_ctrl_row,
-            text="💾 Lưu Thay Đổi",
+            text="Lưu thay đổi",
             bg="#27ae60",
             fg="white",
             font=("Segoe UI", 9),
@@ -209,17 +209,17 @@ class SourceView:
             textvariable=srt_file_label_var,
             font=("Segoe UI", 8),
             fg="#95a5a6",
-            bg="white",
+            bg=T.GLASS,
         ).pack(side=tk.LEFT, padx=(12, 0))
 
-        srt_edit_frame = tk.Frame(steps_container, bg="white")
+        srt_edit_frame = tk.Frame(steps_container, bg=T.GLASS)
         srt_edit_frame.pack(fill=tk.BOTH, expand=True, pady=(0, 4))
 
         srt_editor = tk.Text(
             srt_edit_frame,
             height=14,
             font=("Consolas", 9),
-            bg="#f8f9fa",
+            bg=T.BG_LIGHT,
             fg="#2c3e50",
             relief=tk.SUNKEN,
             borderwidth=1,

@@ -5,18 +5,18 @@ from ..theme import T
 
 
 class Card:
-    """Card component — Apple style: flat, light gray, no border, subtle shadow via bg contrast."""
+    """Layered desktop glass surface; Tk has no native backdrop blur."""
 
     def __init__(self, parent, title: str = None,
                  bg: str = None,
                  border_color: str = None,
                  padding: int = 12):
-        _bg = bg or T.BG_LIGHT
-        # Flat frame — Apple cards use background contrast, not borders
-        self.frame = tk.Frame(parent, bg=_bg, relief=tk.FLAT, borderwidth=0)
-
-        self.inner = tk.Frame(self.frame, bg=_bg)
-        self.inner.pack(padx=padding, pady=padding, fill=tk.BOTH, expand=True)
+        _bg = bg or T.GLASS
+        self.frame = tk.Frame(parent, bg=T.BORDER, relief=tk.FLAT, borderwidth=0)
+        self.surface = tk.Frame(self.frame, bg=_bg, relief=tk.FLAT, borderwidth=0)
+        self.surface.pack(padx=1, pady=1, fill=tk.BOTH, expand=True)
+        self.inner = tk.Frame(self.surface, bg=_bg)
+        self.inner.pack(padx=padding + 3, pady=padding + 2, fill=tk.BOTH, expand=True)
 
         if title:
             title_label = tk.Label(
