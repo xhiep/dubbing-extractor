@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QPushButton, QSlider, QSpinBox, QStackedWidget, QTextEdit,
+    QStyle,
     QVBoxLayout, QWidget,
 )
 
@@ -195,6 +196,11 @@ class StudioWindow(QMainWindow):
         layout.addWidget(hint)
         return box
 
+    def _set_icon(self, button, icon_type):
+        """Use platform-standard icons instead of emoji or text glyph stand-ins."""
+        button.setIcon(self.style().standardIcon(icon_type))
+        button.setIconSize(button.iconSize())
+
     def _studio_page(self):
         page = QWidget()
         outer = QVBoxLayout(page)
@@ -213,6 +219,7 @@ class StudioWindow(QMainWindow):
         row.addWidget(self.source, 1)
         choose = QPushButton("Chọn file")
         choose.setObjectName("secondaryButton")
+        self._set_icon(choose, QStyle.SP_DialogOpenButton)
         choose.clicked.connect(self._choose_file)
         row.addWidget(choose)
         source_layout.addLayout(row)
@@ -264,6 +271,7 @@ class StudioWindow(QMainWindow):
         action_layout.addWidget(self.start_button)
         output = QPushButton("Mở thư mục output")
         output.setObjectName("secondaryButton")
+        self._set_icon(output, QStyle.SP_DirOpenIcon)
         output.clicked.connect(self._open_output)
         action_layout.addWidget(output)
         grid.addWidget(action, 1, 1)
@@ -289,6 +297,7 @@ class StudioWindow(QMainWindow):
         row.addWidget(self.voice, 1)
         refresh = QPushButton("Tải lại giọng")
         refresh.setObjectName("secondaryButton")
+        self._set_icon(refresh, QStyle.SP_BrowserReload)
         refresh.clicked.connect(self._load_voices)
         row.addWidget(refresh)
         card_layout.addLayout(row)
@@ -349,9 +358,11 @@ class StudioWindow(QMainWindow):
         srt_actions = QHBoxLayout()
         load_srt = QPushButton("Tải SRT")
         load_srt.setObjectName("secondaryButton")
+        self._set_icon(load_srt, QStyle.SP_DialogOpenButton)
         load_srt.clicked.connect(self._load_preview)
         save_srt = QPushButton("Lưu SRT")
         save_srt.setObjectName("secondaryButton")
+        self._set_icon(save_srt, QStyle.SP_DialogSaveButton)
         save_srt.clicked.connect(self._save_preview_srt)
         srt_actions.addWidget(load_srt)
         srt_actions.addWidget(save_srt)
@@ -399,6 +410,7 @@ class StudioWindow(QMainWindow):
         controls_layout.addWidget(self.preview_margin)
         refresh = QPushButton("Cập nhật xem trước")
         refresh.setObjectName("primaryButton")
+        self._set_icon(refresh, QStyle.SP_BrowserReload)
         refresh.clicked.connect(self._load_preview)
         controls_layout.addWidget(refresh)
         controls_layout.addStretch()
@@ -574,9 +586,12 @@ QWidget { color:#13233a; font-family:'Segoe UI Variable','Segoe UI'; font-size:1
 #brand { color:white; font-size:25px; font-weight:700; letter-spacing:-1px; } #eyebrow { color:#8eb9f8; font-size:10px; font-weight:700; letter-spacing:1.6px; }
 #pageTitle { font-size:28px; font-weight:700; letter-spacing:-1.1px; } #muted { color:#62738a; } #machine { color:#52647e; font-size:11px; min-width:240px; } #sectionTitle { font-size:17px; font-weight:650; }
 #navButton { color:#aebdd3; background:transparent; border:0; border-radius:14px; text-align:left; padding:12px; font-weight:600; } #navButton:checked { color:white; background:rgba(114,164,233,70); } #navButton:hover { background:rgba(255,255,255,22); color:white; }
-QLineEdit,QComboBox,QDoubleSpinBox { background:rgba(238,245,253,210); border:1px solid #c3d2e5; border-radius:12px; padding:9px 11px; min-height:20px; selection-background-color:#1677ff; } QLineEdit:focus,QComboBox:focus,QDoubleSpinBox:focus { border:2px solid #1976f3; padding:8px 10px; }
-QCheckBox { spacing:8px; font-weight:500; } QCheckBox::indicator { width:19px; height:19px; border:1px solid #aebfd4; border-radius:6px; background:#f7fbff; } QCheckBox::indicator:checked { background:#1677ff; border-color:#1677ff; }
-QPushButton { border:0; border-radius:12px; padding:10px 15px; font-weight:650; } #primaryButton { color:white; background:#1376ef; min-height:24px; } #primaryButton:hover { background:#0569df; } #primaryButton:disabled { background:#9ebce0; } #secondaryButton { color:#174477; background:rgba(213,228,247,210); } #secondaryButton:hover { background:#c4dcf6; }
+QLineEdit,QComboBox,QAbstractSpinBox { background:#f5f9ff; border:1px solid #c2d2e6; border-radius:12px; padding:8px 11px; min-height:22px; selection-background-color:#1677ff; color:#12243b; }
+QLineEdit:focus,QComboBox:focus,QAbstractSpinBox:focus { border:2px solid #1976f3; padding:7px 10px; background:#ffffff; }
+QComboBox::drop-down { width:32px; border:0; border-left:1px solid #d5e0ed; border-top-right-radius:11px; border-bottom-right-radius:11px; background:#e8f1fc; } QComboBox::drop-down:hover { background:#d7e8fb; } QComboBox::down-arrow { image:url(__ICON_DIR__/chevron-down.svg); width:9px; height:6px; }
+QAbstractSpinBox::up-button,QAbstractSpinBox::down-button { width:26px; border:0; border-left:1px solid #d5e0ed; background:#e8f1fc; } QAbstractSpinBox::up-button { border-top-right-radius:11px; image:url(__ICON_DIR__/chevron-up.svg); } QAbstractSpinBox::down-button { border-bottom-right-radius:11px; image:url(__ICON_DIR__/chevron-down.svg); } QAbstractSpinBox::up-button:hover,QAbstractSpinBox::down-button:hover { background:#d7e8fb; }
+QCheckBox { spacing:9px; font-weight:550; color:#203853; } QCheckBox::indicator { width:20px; height:20px; border:1px solid #aebfd4; border-radius:7px; background:#f7fbff; } QCheckBox::indicator:hover { border-color:#1976f3; } QCheckBox::indicator:checked { background:#1677ff; border-color:#1677ff; }
+QPushButton { border:0; border-radius:12px; padding:10px 15px; font-weight:650; } QPushButton::icon { margin-right:5px; } #primaryButton { color:white; background:#1376ef; min-height:24px; } #primaryButton:hover { background:#0569df; } #primaryButton:disabled { background:#9ebce0; } #secondaryButton { color:#174477; background:#dceafa; } #secondaryButton:hover { background:#cadff7; } #secondaryButton:pressed,#primaryButton:pressed { padding-top:11px; padding-bottom:9px; }
 #log { background:#111c2c; color:#d7e8ff; border:1px solid #2c4059; border-radius:15px; padding:12px; font-family:Consolas; font-size:12px; }
 #previewImage { background:#101b2b; color:#9fb6d4; border-radius:16px; padding:8px; } #previewText { background:#edf5ff; border:1px solid #c3d2e5; border-radius:12px; padding:8px; }
 """
@@ -588,7 +603,8 @@ def launch_qt():
     palette = QPalette()
     palette.setColor(QPalette.Window, QColor("#edf4fc"))
     app.setPalette(palette)
-    app.setStyleSheet(STYLESHEET)
+    icon_dir = (Path(__file__).parent / "assets" / "icons").resolve().as_posix()
+    app.setStyleSheet(STYLESHEET.replace("__ICON_DIR__", icon_dir))
     window = StudioWindow()
     window.show()
     return app.exec()
