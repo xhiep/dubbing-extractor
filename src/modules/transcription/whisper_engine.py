@@ -56,36 +56,10 @@ def managed_whisper_model(model_name: str, device: str):
                     pass
 
 
-def _detect_unstable_cuda_reason() -> str | None:
-    """Return a reason when CUDA should be avoided for Whisper on this machine."""
-    if not torch.cuda.is_available():
-        return None
-
-    try:
-        gpu_name = torch.cuda.get_device_name(0)
-    except Exception:
-        gpu_name = ""
-
-    try:
-        capability = torch.cuda.get_device_capability(0)
-    except Exception:
-        capability = None
-
-    gpu_name_upper = gpu_name.upper()
-    if "RTX 50" in gpu_name_upper or "RTX 5060" in gpu_name_upper:
-        return f"GPU {gpu_name} chua on dinh voi Whisper CUDA tren ban PyTorch hien tai"
-    if capability and capability[0] >= 12:
-        return f"GPU compute capability sm_{capability[0]}{capability[1]} chua duoc ho tro on dinh"
-    return None
-
-
 def _get_device() -> tuple[str, bool, str | None]:
-    """Return the preferred Whisper device, fp16 flag, and optional fallback reason."""
-    unstable_reason = _detect_unstable_cuda_reason()
-    if torch.cuda.is_available() and not unstable_reason:
+    """Prefer CUDA whenever the installed PyTorch runtime exposes it."""
+    if torch.cuda.is_available():
         return "cuda", True, None
-    if unstable_reason:
-        return "cpu", False, unstable_reason
     return "cpu", False
 
 

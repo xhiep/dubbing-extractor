@@ -64,14 +64,14 @@ class WhisperEngineTests(unittest.TestCase):
         self.assertIsNone(whisper_engine._active_model)
         self.assertTrue(models[0].moved_to_cpu)
 
-    def test_rtx_50_series_skips_cuda(self):
+    def test_rtx_50_series_uses_cuda_when_torch_supports_it(self):
         p_avail, p_name, p_cap, p_cache = _patch_cuda(True, name="NVIDIA GeForce RTX 5060", capability=(12, 0))
         with p_avail, p_name, p_cap, p_cache:
             device, use_fp16, reason = whisper_engine._get_device()
 
-        self.assertEqual(device, "cpu")
-        self.assertFalse(use_fp16)
-        self.assertIsNotNone(reason)
+        self.assertEqual(device, "cuda")
+        self.assertTrue(use_fp16)
+        self.assertIsNone(reason)
 
     def test_is_oom_error_matches_known_messages(self):
         self.assertTrue(whisper_engine._is_oom_error(RuntimeError("CUDA out of memory")))
