@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import winsound
 from pathlib import Path
 from typing import Any
 
@@ -18,13 +19,14 @@ from PySide6.QtWidgets import (
 
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
-from .modules.tts import list_voicestudio_voices
+from .modules.tts import list_voicestudio_voices, synthesize_voicestudio_speech
 from .modules.workflow import process_video
-from .modules.video_processing.ffmpeg_wrapper import probe_duration
+from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
 from .helpers.preview_helpers import (
-    load_render_meta, render_local_preview_composite, resolve_latest_srt_output,
+    load_render_meta, parse_srt_segments, render_local_preview_composite,
+    resolve_latest_srt_output, wrap_preview_text,
 )
 
 
@@ -33,11 +35,28 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
     return {
         "source_input": values["source"].strip(), "cover_mode": values["cover_mode"],
         "video_speed": values["video_speed"],
+        "subtitle_offset_sec": values["subtitle_offset_sec"],
+        "subtitle_timing_scale": values["subtitle_timing_scale"],
+        "srt_max_chars_per_line": values["srt_max_chars_per_line"],
+        "subtitle_font_scale": values["subtitle_font_scale"],
+        "subtitle_font_size": values["subtitle_font_size"],
+        "subtitle_margin_px": values["subtitle_margin_px"],
+        "blur_padding_px": values["blur_padding_px"],
+        "cover_offset_px": values["cover_offset_px"],
+        "blur_power": values["blur_power"],
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "dub_backend_mode": "voicestudio", "dub_mode": "preset",
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.10,
         "dub_mix_mode": "nen_nho",
     }
+
+
+def subtitle_at(segments: list[dict], timestamp: float) -> str:
+    """Return the subtitle visible at timestamp, matching the SRT timeline."""
+    for segment in segments:
+        if float(segment["start"]) <= timestamp <= float(segment["end"]):
+            return segment["text"]
+    return ""
 
 
 class GlassPanel(QFrame):
@@ -65,6 +84,32 @@ class Worker(QObject):
             self.failed.emit(str(exc))
 
 
+class VoicePreviewWorker(QObject):
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, text, voice):
+        super().__init__()
+        self.text = text
+        self.voice = voice
+
+    def start(self):
+        threading.Thread(target=self._run, name="voice-preview", daemon=True).start()
+
+    def _run(self):
+        try:
+            target = Path(__file__).resolve().parent.parent / "output" / "_preview_cache" / "qt_voice_preview.wav"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            synthesize_voicestudio_speech(
+                text=self.text, out_path=target, mode="preset", engine_mode="voicestudio",
+                remote_api_base="http://127.0.0.1:3900", preset_voice=self.voice,
+                ref_audio="", ref_text="", log_cb=None,
+            )
+            self.done.emit(str(target))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
 class StudioWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -75,6 +120,7 @@ class StudioWindow(QMainWindow):
         self.setMinimumSize(1080, 720)
         self._build()
         self._refresh_machine()
+        QTimer.singleShot(200, self._load_preview)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh_machine)
         self.timer.start(1500)
@@ -94,12 +140,12 @@ class StudioWindow(QMainWindow):
         brand = QLabel("Dubbing\nExtractor")
         brand.setObjectName("brand")
         side.addWidget(brand)
-        eyebrow = QLabel("LOCALIZATION STUDIO")
+        eyebrow = QLabel("XƯỞNG BẢN ĐỊA HÓA VIDEO")
         eyebrow.setObjectName("eyebrow")
         side.addWidget(eyebrow)
         side.addSpacing(24)
         self.nav = QButtonGroup(self)
-        for index, label in enumerate(("Studio\nSource and render", "Preview\nSubtitle placement", "Voice\nVoiceStudio settings", "Activity\nLive pipeline log")):
+        for index, label in enumerate(("Xử lý\nNguồn và xuất video", "Xem trước\nVị trí phụ đề", "Lồng tiếng\nThiết lập VoiceStudio", "Nhật ký\nTiến trình trực tiếp")):
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -114,10 +160,10 @@ class StudioWindow(QMainWindow):
         content = QVBoxLayout()
         header = QHBoxLayout()
         title_box = QVBoxLayout()
-        title = QLabel("Video localization, simplified.")
+        title = QLabel("Bản địa hóa video, gọn gàng.")
         title.setObjectName("pageTitle")
         title_box.addWidget(title)
-        subtitle = QLabel("Download, translate, subtitle, dub. Your source stays untouched.")
+        subtitle = QLabel("Tải, dịch, phụ đề, lồng tiếng. Video nguồn luôn được giữ nguyên.")
         subtitle.setObjectName("muted")
         title_box.addWidget(subtitle)
         header.addLayout(title_box)
@@ -160,12 +206,12 @@ class StudioWindow(QMainWindow):
         source = GlassPanel(prominent=True)
         source_layout = QVBoxLayout(source)
         source_layout.setContentsMargins(22, 22, 22, 22)
-        source_layout.addWidget(self._title("Source", "Paste a link or select a local video."))
+        source_layout.addWidget(self._title("Nguồn video", "Dán liên kết hoặc chọn video trong máy."))
         row = QHBoxLayout()
         self.source = QLineEdit(self.config.get("source_input", ""))
-        self.source.setPlaceholderText("YouTube, Bilibili, Douyin, or local file path")
+        self.source.setPlaceholderText("YouTube, Bilibili, Douyin hoặc đường dẫn video")
         row.addWidget(self.source, 1)
-        choose = QPushButton("Choose file")
+        choose = QPushButton("Chọn file")
         choose.setObjectName("secondaryButton")
         choose.clicked.connect(self._choose_file)
         row.addWidget(choose)
@@ -174,27 +220,27 @@ class StudioWindow(QMainWindow):
         render = GlassPanel()
         render_layout = QVBoxLayout(render)
         render_layout.setContentsMargins(22, 22, 22, 22)
-        render_layout.addWidget(self._title("Render", "Output settings apply after download."))
+        render_layout.addWidget(self._title("Xuất video", "Thông số áp dụng sau khi tải, video nguồn không bị thay đổi."))
         form = QGridLayout()
         self.model = QComboBox()
         self.model.addItems(["tiny", "base", "small", "medium", "large"])
         self.model.setCurrentText(self.config.get("whisper_model", "base"))
         self.cover = QComboBox()
-        self.cover.addItem("Blur original subtitles", "blur")
-        self.cover.addItem("Black bar", "blackbar")
-        self.cover.addItem("Keep original subtitles", "none")
+        self.cover.addItem("Làm mờ phụ đề gốc", "blur")
+        self.cover.addItem("Thanh đen", "blackbar")
+        self.cover.addItem("Giữ phụ đề gốc", "none")
         self.cover.setCurrentIndex(max(0, self.cover.findData(self.config.get("cover_mode", "blur"))))
         self.speed = QDoubleSpinBox()
         self.speed.setRange(0.25, 4.0)
         self.speed.setSingleStep(0.05)
         self.speed.setValue(float(self.config.get("video_speed", 1.0)))
         self.speed.setSuffix(" x")
-        self.burn = QCheckBox("Burn Vietnamese subtitles into output")
+        self.burn = QCheckBox("Ghi phụ đề Việt vào video xuất")
         self.burn.setChecked(bool(self.config.get("burn_sub", False)))
         fields = (
-            ("Whisper model", self.model),
-            ("Original subtitle treatment", self.cover),
-            ("Output playback speed", self.speed),
+            ("Mô hình Whisper", self.model),
+            ("Xử lý phụ đề gốc", self.cover),
+            ("Tốc độ video xuất", self.speed),
         )
         for index, (name, widget) in enumerate(fields):
             column = index % 2
@@ -207,16 +253,16 @@ class StudioWindow(QMainWindow):
         action = GlassPanel()
         action_layout = QVBoxLayout(action)
         action_layout.setContentsMargins(22, 22, 22, 22)
-        action_layout.addWidget(self._title("Ready when you are", "Every step streams to Activity."))
-        self.status = QLabel("Idle · no job running")
+        action_layout.addWidget(self._title("Sẵn sàng xử lý", "Mọi bước hiển thị trực tiếp tại Nhật ký."))
+        self.status = QLabel("Chờ xử lý · chưa có tác vụ")
         self.status.setObjectName("statusIdle")
         action_layout.addWidget(self.status)
         action_layout.addStretch()
-        self.start_button = QPushButton("Process video")
+        self.start_button = QPushButton("Xử lý video")
         self.start_button.setObjectName("primaryButton")
         self.start_button.clicked.connect(self._start)
         action_layout.addWidget(self.start_button)
-        output = QPushButton("Open output folder")
+        output = QPushButton("Mở thư mục output")
         output.setObjectName("secondaryButton")
         output.clicked.connect(self._open_output)
         action_layout.addWidget(output)
@@ -232,20 +278,38 @@ class StudioWindow(QMainWindow):
         card = GlassPanel(prominent=True)
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(22, 22, 22, 22)
-        card_layout.addWidget(self._title("Vietnamese voice", "Optional VoiceStudio dubbing. OmniVoice weights are CC-BY-NC."))
-        self.dub = QCheckBox("Create a Vietnamese dubbed video")
+        card_layout.addWidget(self._title("Lồng tiếng Việt", "Tùy chọn VoiceStudio cục bộ. Trọng số OmniVoice là CC-BY-NC."))
+        self.dub = QCheckBox("Tạo video lồng tiếng Việt")
         self.dub.setChecked(bool(self.config.get("enable_dub", False)))
         card_layout.addWidget(self.dub)
         row = QHBoxLayout()
-        row.addWidget(QLabel("VoiceStudio voice"))
+        row.addWidget(QLabel("Giọng VoiceStudio"))
         self.voice = QComboBox()
         self.voice.setEditable(True)
         row.addWidget(self.voice, 1)
-        refresh = QPushButton("Refresh voices")
+        refresh = QPushButton("Tải lại giọng")
         refresh.setObjectName("secondaryButton")
         refresh.clicked.connect(self._load_voices)
         row.addWidget(refresh)
         card_layout.addLayout(row)
+        card_layout.addWidget(QLabel("Nội dung nghe thử"))
+        self.voice_text = QTextEdit(self.config.get("tts_preview_text", "Xin chào, đây là giọng đọc mẫu tiếng Việt."))
+        self.voice_text.setObjectName("previewText")
+        self.voice_text.setFixedHeight(90)
+        card_layout.addWidget(self.voice_text)
+        voice_actions = QHBoxLayout()
+        self.voice_preview = QPushButton("Nghe thử giọng")
+        self.voice_preview.setObjectName("primaryButton")
+        self.voice_preview.clicked.connect(self._play_voice_preview)
+        stop_voice = QPushButton("Dừng nghe")
+        stop_voice.setObjectName("secondaryButton")
+        stop_voice.clicked.connect(lambda: winsound.PlaySound(None, winsound.SND_PURGE))
+        voice_actions.addWidget(self.voice_preview)
+        voice_actions.addWidget(stop_voice)
+        card_layout.addLayout(voice_actions)
+        self.voice_status = QLabel("Chọn giọng rồi nghe thử qua VoiceStudio cục bộ.")
+        self.voice_status.setObjectName("muted")
+        card_layout.addWidget(self.voice_status)
         layout.addWidget(card)
         layout.addStretch()
         self._load_voices()
@@ -259,8 +323,8 @@ class StudioWindow(QMainWindow):
         visual = GlassPanel(prominent=True)
         visual_layout = QVBoxLayout(visual)
         visual_layout.setContentsMargins(20, 20, 20, 20)
-        visual_layout.addWidget(self._title("Subtitle preview", "Exact FFmpeg frame with the subtitle, cover treatment, and placement."))
-        self.preview_image = QLabel("Load a completed render to preview subtitle placement.")
+        visual_layout.addWidget(self._title("Xem trước phụ đề", "Khung FFmpeg thật: cùng phụ đề, vùng che và vị trí như video xuất."))
+        self.preview_image = QLabel("Tải video đã render để xem trước vị trí phụ đề.")
         self.preview_image.setObjectName("previewImage")
         self.preview_image.setAlignment(Qt.AlignCenter)
         self.preview_image.setMinimumSize(520, 360)
@@ -269,20 +333,63 @@ class StudioWindow(QMainWindow):
         self.preview_time.setEnabled(False)
         self.preview_time.valueChanged.connect(self._render_preview)
         visual_layout.addWidget(self.preview_time)
-        self.preview_status = QLabel("No render loaded")
+        self.preview_status = QLabel("Chưa tải video render")
         self.preview_status.setObjectName("muted")
         visual_layout.addWidget(self.preview_status)
         layout.addWidget(visual, 2)
         controls = GlassPanel()
         controls_layout = QVBoxLayout(controls)
         controls_layout.setContentsMargins(20, 20, 20, 20)
-        controls_layout.addWidget(self._title("Placement", "Drag controls update a real rendered frame."))
+        controls_layout.addWidget(self._title("Thông số xuất", "Mọi thay đổi render lại frame FFmpeg thật ở kích thước video gốc."))
         self.preview_text = QTextEdit(self.config.get("preview_text", "Xem trước phụ đề"))
         self.preview_text.setObjectName("previewText")
         self.preview_text.setFixedHeight(96)
-        controls_layout.addWidget(QLabel("Preview subtitle"))
+        controls_layout.addWidget(QLabel("SRT phụ đề Việt"))
         controls_layout.addWidget(self.preview_text)
-        controls_layout.addWidget(QLabel("Vertical offset"))
+        srt_actions = QHBoxLayout()
+        load_srt = QPushButton("Tải SRT")
+        load_srt.setObjectName("secondaryButton")
+        load_srt.clicked.connect(self._load_preview)
+        save_srt = QPushButton("Lưu SRT")
+        save_srt.setObjectName("secondaryButton")
+        save_srt.clicked.connect(self._save_preview_srt)
+        srt_actions.addWidget(load_srt)
+        srt_actions.addWidget(save_srt)
+        controls_layout.addLayout(srt_actions)
+        preview_form = QGridLayout()
+        self.preview_font_scale = QDoubleSpinBox()
+        self.preview_font_scale.setRange(0.5, 2.5)
+        self.preview_font_scale.setSingleStep(0.1)
+        self.preview_font_scale.setValue(float(self.config.get("subtitle_font_scale", 1.0)))
+        self.preview_font_size = QSpinBox()
+        self.preview_font_size.setRange(0, 96)
+        self.preview_font_size.setValue(int(self.config.get("subtitle_font_size", 0)))
+        self.preview_chars = QSpinBox()
+        self.preview_chars.setRange(20, 80)
+        self.preview_chars.setValue(int(self.config.get("srt_max_chars_per_line", 45)))
+        self.preview_padding = QSpinBox()
+        self.preview_padding.setRange(0, 200)
+        self.preview_padding.setValue(int(self.config.get("blur_padding_px", 12)))
+        self.preview_cover_offset = QSpinBox()
+        self.preview_cover_offset.setRange(-240, 240)
+        self.preview_cover_offset.setValue(int(self.config.get("cover_offset_px", 0)))
+        self.preview_power = QSpinBox()
+        self.preview_power.setRange(1, 10)
+        self.preview_power.setValue(int(self.config.get("blur_power", 4)))
+        self.preview_sub_offset = QDoubleSpinBox()
+        self.preview_sub_offset.setRange(-30.0, 30.0)
+        self.preview_sub_offset.setSingleStep(0.1)
+        self.preview_sub_offset.setValue(float(self.config.get("subtitle_offset_sec", 0.0)))
+        self.preview_timing_scale = QDoubleSpinBox()
+        self.preview_timing_scale.setRange(0.5, 2.0)
+        self.preview_timing_scale.setSingleStep(0.05)
+        self.preview_timing_scale.setValue(float(self.config.get("subtitle_timing_scale", 1.0)))
+        for index, (name, widget) in enumerate((("Tỷ lệ chữ", self.preview_font_scale), ("Cỡ chữ (0 tự động)", self.preview_font_size), ("Ký tự mỗi dòng", self.preview_chars), ("Nới vùng che", self.preview_padding), ("Đẩy vùng che", self.preview_cover_offset), ("Độ mờ", self.preview_power), ("Lệch thời gian", self.preview_sub_offset), ("Tỷ lệ timing", self.preview_timing_scale))):
+            preview_form.addWidget(QLabel(name), index // 2, (index % 2) * 2)
+            preview_form.addWidget(widget, index // 2, (index % 2) * 2 + 1)
+            widget.valueChanged.connect(self._render_preview)
+        controls_layout.addLayout(preview_form)
+        controls_layout.addWidget(QLabel("Lệch vị trí phụ đề"))
         self.preview_margin = QSpinBox()
         self.preview_margin.setRange(-240, 240)
         self.preview_margin.setSingleStep(4)
@@ -290,15 +397,17 @@ class StudioWindow(QMainWindow):
         self.preview_margin.setSuffix(" px")
         self.preview_margin.valueChanged.connect(self._render_preview)
         controls_layout.addWidget(self.preview_margin)
-        refresh = QPushButton("Refresh preview")
+        refresh = QPushButton("Cập nhật xem trước")
         refresh.setObjectName("primaryButton")
         refresh.clicked.connect(self._load_preview)
         controls_layout.addWidget(refresh)
         controls_layout.addStretch()
         layout.addWidget(controls, 1)
         self.preview_video = None
+        self.preview_srt = None
         self.preview_meta = {}
         self.preview_duration = 0.0
+        self.preview_dimensions = None
         return page
 
     def _activity_page(self):
@@ -308,7 +417,7 @@ class StudioWindow(QMainWindow):
         card = GlassPanel()
         card_layout = QVBoxLayout(card)
         card_layout.setContentsMargins(20, 20, 20, 20)
-        card_layout.addWidget(self._title("Activity", "Live processing log."))
+        card_layout.addWidget(self._title("Nhật ký", "Tiến trình xử lý trực tiếp."))
         self.log = QTextEdit()
         self.log.setReadOnly(True)
         self.log.setObjectName("log")
@@ -326,19 +435,45 @@ class StudioWindow(QMainWindow):
         self.voice.setCurrentText(current)
 
     def _choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Choose video", "", "Videos (*.mp4 *.mkv *.mov *.avi *.webm)")
+        path, _ = QFileDialog.getOpenFileName(self, "Chọn video", "", "Video (*.mp4 *.mkv *.mov *.avi *.webm)")
         if path:
             self.source.setText(path)
 
-    def _start(self):
-        values = {"source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText()}
-        if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
-            self.status.setText("Enter a source and select a voice when dubbing.")
+    def _play_voice_preview(self):
+        text = self.voice_text.toPlainText().strip()
+        voice = self.voice.currentText().strip()
+        if not text or not voice:
+            self.voice_status.setText("Nhập nội dung và chọn giọng trước khi nghe thử.")
             return
-        save_app_config({"source_input": values["source"], "cover_mode": values["cover_mode"], "whisper_model": values["whisper_model"], "video_speed": values["video_speed"], "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"], "dub_backend_mode": "voicestudio", "dub_preset_voice": values["voice"]})
+        self.voice_preview.setEnabled(False)
+        self.voice_status.setText("Đang tạo audio nghe thử…")
+
+        self.voice_worker = VoicePreviewWorker(text, voice)
+        self.voice_worker.done.connect(self._voice_preview_ready)
+        self.voice_worker.failed.connect(self._voice_preview_failed)
+        self.voice_worker.start()
+
+    def _voice_preview_ready(self, path):
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC)
+        self.voice_status.setText("Đang phát audio nghe thử.")
+        self.voice_preview.setEnabled(True)
+
+    def _voice_preview_failed(self, message):
+        self.voice_status.setText(f"Nghe thử lỗi: {message}")
+        self.voice_preview.setEnabled(True)
+
+    def _start(self):
+        values = {
+            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText(),
+            "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "blur_padding_px": self.preview_padding.value(), "cover_offset_px": self.preview_cover_offset.value(), "blur_power": self.preview_power.value(),
+        }
+        if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
+            self.status.setText("Nhập nguồn video và chọn giọng khi bật lồng tiếng.")
+            return
+        save_app_config({**values, "source_input": values["source"], "dub_backend_mode": "voicestudio", "dub_preset_voice": values["voice"]})
         config["whisper_model"] = values["whisper_model"]
         self.pages.setCurrentIndex(3)
-        self.status.setText("Processing · Activity is streaming live")
+        self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")
         self.start_button.setEnabled(False)
         self.log.clear()
         self.worker = Worker(build_options(values))
@@ -348,15 +483,15 @@ class StudioWindow(QMainWindow):
         self.worker.start()
 
     def _complete(self, output):
-        self.status.setText(f"Complete · {output or 'Output ready'}")
+        self.status.setText(f"Hoàn tất · {output or 'Output sẵn sàng'}")
         self.start_button.setEnabled(True)
-        self.log.append("[SUCCESS] Processing complete")
+        self.log.append("[SUCCESS] Hoàn tất xử lý")
         if output:
             save_app_config({"last_render_dir": output})
             self.config["last_render_dir"] = output
 
     def _failed(self, message):
-        self.status.setText("Processing failed · see Activity")
+        self.status.setText("Xử lý thất bại · xem Nhật ký")
         self.start_button.setEnabled(True)
         self.log.append(f"[ERROR] {message}")
 
@@ -366,19 +501,40 @@ class StudioWindow(QMainWindow):
     def _load_preview(self):
         output_root = Path(__file__).resolve().parent.parent / "output"
         output_dir = resolve_latest_srt_output(self.config.get("last_render_dir", ""), output_root)
-        video_path, _srt = resolve_render_preview(output_dir)
+        video_path, srt_path = resolve_render_preview(output_dir)
         if not video_path:
-            self.preview_status.setText("No completed render found. Process a video first.")
+            self.preview_status.setText("Chưa có video render. Hãy xử lý video trước.")
             return
         self.preview_video = str(video_path)
+        self.preview_srt = srt_path
+        self.preview_text.setPlainText(srt_path.read_text(encoding="utf-8", errors="replace"))
         self.preview_meta = load_render_meta(output_dir)
         self.preview_duration = probe_duration(video_path)
+        self.preview_dimensions = get_dims(video_path)
         self.preview_time.blockSignals(True)
         self.preview_time.setRange(0, max(1, int(self.preview_duration * 10)))
         self.preview_time.setValue(0)
         self.preview_time.setEnabled(True)
         self.preview_time.blockSignals(False)
         self._render_preview()
+
+    def _save_preview_srt(self):
+        if not self.preview_srt:
+            self.preview_status.setText("Hãy tải video render trước khi lưu SRT.")
+            return
+        self.preview_srt.write_text(self.preview_text.toPlainText().strip() + "\n", encoding="utf-8")
+        self.preview_status.setText(f"Đã lưu {self.preview_srt.name}")
+        self._render_preview()
+
+    def _preview_caption(self, timestamp):
+        if self.preview_srt:
+            preview_dir = self.preview_srt.parent / "_preview_cache"
+            preview_copy = preview_dir / "qt_preview.srt"
+            preview_dir.mkdir(parents=True, exist_ok=True)
+            preview_copy.write_text(self.preview_text.toPlainText().strip() + "\n", encoding="utf-8")
+            segments = parse_srt_segments(preview_copy)
+            return wrap_preview_text(subtitle_at(segments, timestamp), self.preview_chars.value())
+        return self.preview_text.toPlainText()
 
     def _render_preview(self):
         if not self.preview_video:
@@ -387,19 +543,18 @@ class StudioWindow(QMainWindow):
             output_dir = Path(self.preview_video).parent
             frame = render_local_preview_composite(
                 self.preview_video, self.preview_time.value() / 10, output_dir,
-                self.preview_meta, 1.0, 0, self.preview_margin.value(),
-                self.preview_text.toPlainText(), self.config.get("cover_mode", "blur"),
-                int(self.config.get("blur_padding_px", 12)),
-                int(self.config.get("cover_offset_px", 0)),
-                int(self.config.get("blur_power", 4)),
+                self.preview_meta, self.preview_font_scale.value(), self.preview_font_size.value(), self.preview_margin.value(),
+                self._preview_caption(self.preview_time.value() / 10), self.cover.currentData(),
+                self.preview_padding.value(), self.preview_cover_offset.value(), self.preview_power.value(),
             )
             pixmap = QPixmap(str(frame))
             self.preview_image.setPixmap(pixmap.scaled(
                 self.preview_image.size(), Qt.KeepAspectRatio, Qt.SmoothTransformation
             ))
-            self.preview_status.setText(f"{self.preview_time.value() / 10:.1f}s / {self.preview_duration:.1f}s")
+            width, height = self.preview_dimensions or (0, 0)
+            self.preview_status.setText(f"{width}x{height} · {self.preview_time.value() / 10:.1f}s / {self.preview_duration:.1f}s")
         except Exception as exc:
-            self.preview_status.setText(f"Preview failed: {exc}")
+            self.preview_status.setText(f"Xem trước lỗi: {exc}")
 
     def _refresh_machine(self):
         try:
