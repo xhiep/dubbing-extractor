@@ -1,6 +1,7 @@
 """Translation with bounded Google HTTP requests."""
 import logging
 import os
+import re
 import time
 from typing import Optional, Callable, List, Dict, Any
 
@@ -20,6 +21,7 @@ _AI_REQUEST_RETRIES = 2
 _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
+_CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 
 class RateLimitError(Exception):
@@ -122,7 +124,7 @@ def _translate_with_retry(text: str, target_lang: str) -> tuple[str, bool]:
 
 
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
-                     log_cb: Optional[Callable[[str], None]]) -> tuple[list[str], int]:
+                     log_cb: Optional[Callable[[str], None]]) -> tuple[list[str], int, bool]:
     """Translate packed subtitle requests while preserving one result per segment."""
     results = []
     errors = 0
@@ -142,13 +144,16 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         else:
             translated, failed = _translate_with_retry(source, target_lang)
         split = translated.split(_SEGMENT_SEPARATOR)
+        if not failed and any(_CJK_RE.search(item) for item in split):
+            failed = True
+            _log(log_cb, "! AI tra ve chu Trung; khong luu batch nay de tranh TTS doc sai ngon ngu.")
         if failed:
             # A failed packed request means the translation service is offline;
             # retrying every subtitle turns a short outage into an hour-long wait.
-            split = list(packed)
             errors += len(packed)
             if log_cb:
-                log_cb("! Dich khong ket noi duoc; giu nguyen nhom cau nay.")
+                log_cb("! Dich batch loi; dung truoc batch nay de co the thu lai.")
+            return results, errors, True
         elif len(split) != len(packed):
             # ponytail: use an authenticated translation API if its batch contract is required.
             split = []
@@ -163,7 +168,7 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         time.sleep(_REQUEST_INTERVAL_SECONDS)
         if log_cb:
             log_cb(f"-> Dich {done_before + translated_count}/{total} cau...")
-    return results, errors
+    return results, errors, False
 
 
 def translate(
@@ -201,6 +206,10 @@ def translate(
 
     texts = [seg["text"].strip() for seg in segments]
     translated = list(initial_translations or [])[:total]
+    for index, value in enumerate(translated):
+        if value == texts[index] or _CJK_RE.search(value):
+            translated = translated[:index]
+            break
     if translated:
         _log(f"↻  Tiep tuc dich tu cau {len(translated) + 1}/{total}...")
     errors = 0
@@ -211,19 +220,19 @@ def translate(
     for batch in batches:
         batch_errors = 0
         try:
-            results, batch_errors = _translate_batch(batch, target_lang, done, total, log_cb)
+            results, batch_errors, service_failed = _translate_batch(batch, target_lang, done, total, log_cb)
             errors += batch_errors
         except (requests.RequestException, ValueError, OSError) as exc:
             logger.error(f"Translation batch failed: {exc}")
             results = list(batch)
             errors += len(batch)
+            service_failed = True
         translated.extend(results)
-        done += len(batch)
+        done += len(results)
         _log(f"-> Dich [{done}/{total}]")
         if progress_cb:
             progress_cb(translated)
-        if batch_errors:
-            service_failed = True
+        if service_failed:
             _log("! Dich khong phan hoi; dung de co the thu lai sau.")
             break
 

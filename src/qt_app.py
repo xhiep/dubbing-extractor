@@ -9,8 +9,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal
+from PySide6.QtCore import QObject, QTimer, Qt, Signal, QUrl
 from PySide6.QtGui import QColor, QPalette, QPixmap
+from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
+from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
@@ -76,6 +78,12 @@ def subtitle_at(segments: list[dict], timestamp: float) -> str:
         if float(segment["start"]) <= timestamp <= float(segment["end"]):
             return segment["text"]
     return ""
+
+
+def format_timecode(seconds: float) -> str:
+    total = max(0, int(round(seconds * 1000)))
+    minutes, milliseconds = divmod(total, 60_000)
+    return f"{minutes:02d}:{milliseconds // 1000:02d}.{milliseconds % 1000:03d}"
 
 
 class GlassPanel(QFrame):
@@ -543,8 +551,8 @@ class StudioWindow(QMainWindow):
 
     def _write_timeline_row(self, row: int, entry: dict):
         values = [
-            str(entry["id"]), f"{entry['start']:.2f}", f"{entry['end']:.2f}",
-            f"{entry['raw_duration'] / max(0.01, entry['end'] - entry['start']):.2f}x",
+            str(entry["id"]), format_timecode(entry["start"]), format_timecode(entry["end"]),
+            f"{entry['raw_duration']:.2f}s",
             entry["text"],
         ]
         for column, value in enumerate(values):
@@ -560,6 +568,11 @@ class StudioWindow(QMainWindow):
         self._timeline_loading = True
         self.timeline_start.setValue(float(entry["start"]))
         self.timeline_end.setValue(float(entry["end"]))
+        self.timeline_text.setPlainText(entry["text"])
+        self.timeline_cue.setText(
+            f"Cụm {entry['id']}  |  {format_timecode(entry['start'])} - {format_timecode(entry['end'])}  |  "
+            f"WAV {entry['raw_duration']:.2f}s"
+        )
         self.timeline_seek.setValue(int(float(entry["start"]) * 10))
         self._timeline_loading = False
 
@@ -575,6 +588,7 @@ class StudioWindow(QMainWindow):
             return
         entry = self.dub_timeline["entries"][rows[0].row()]
         entry["start"], entry["end"] = round(start, 3), round(end, 3)
+        entry["text"] = self.timeline_text.toPlainText().strip() or entry["text"]
         self._write_timeline_row(rows[0].row(), entry)
         self.timeline_status.setText("Đã chỉnh mốc câu; bấm Lưu hoặc Xuất video đã chỉnh.")
 
@@ -605,6 +619,23 @@ class StudioWindow(QMainWindow):
         winsound.PlaySound(str(raw_audio), winsound.SND_FILENAME | winsound.SND_ASYNC)
         self.timeline_status.setText(f"Đang nghe cụm {entry['id']} · {entry['start']:.2f}s")
 
+    def _play_timeline_video_excerpt(self):
+        rows = self.timeline_table.selectionModel().selectedRows()
+        if not rows or not self.dub_timeline_video:
+            self.timeline_status.setText("Chọn một cụm trước khi xem đoạn video.")
+            return
+        entry = self.dub_timeline["entries"][rows[0].row()]
+        self.timeline_stop_ms = int((float(entry["end"]) + 0.25) * 1000)
+        self.timeline_player.setSource(QUrl.fromLocalFile(str(self.dub_timeline_video.resolve())))
+        self.timeline_player.setPosition(max(0, int((float(entry["start"]) - 0.25) * 1000)))
+        self.timeline_player.play()
+        self.timeline_status.setText(f"Đang xem cụm {entry['id']} · video + WAV riêng ở nút Nghe WAV.")
+
+    def _stop_timeline_at_cue_end(self, position: int):
+        if self.timeline_stop_ms and position >= self.timeline_stop_ms:
+            self.timeline_player.pause()
+            self.timeline_stop_ms = 0
+
     def _save_dub_timeline(self):
         if not self.dub_timeline_path:
             self.timeline_status.setText("Hãy tải timeline trước.")
@@ -632,12 +663,17 @@ class StudioWindow(QMainWindow):
         visual = GlassPanel(prominent=True)
         visual_layout = QVBoxLayout(visual)
         visual_layout.setContentsMargins(20, 20, 20, 20)
-        visual_layout.addWidget(self._title("Chỉnh lồng tiếng", "Kéo mốc câu, nghe WAV thật, kiểm frame đúng timecode. Không chạy lại Whisper/dịch."))
+        visual_layout.addWidget(self._title("Chỉnh lồng tiếng", "Xem đoạn cue ngắn, nghe WAV gốc, sửa text và timecode. Không chạy lại Whisper/dịch."))
+        self.timeline_player_view = QVideoWidget()
+        self.timeline_player_view.setMinimumSize(320, 180)
+        self.timeline_player_view.setMaximumHeight(250)
+        visual_layout.addWidget(self.timeline_player_view)
         self.timeline_frame = QLabel("Tải timeline lồng tiếng để xem khung cảnh.")
         self.timeline_frame.setObjectName("previewImage")
         self.timeline_frame.setAlignment(Qt.AlignCenter)
-        self.timeline_frame.setMinimumSize(560, 360)
-        visual_layout.addWidget(self.timeline_frame, 1)
+        self.timeline_frame.setMinimumSize(320, 180)
+        self.timeline_frame.setMaximumHeight(220)
+        visual_layout.addWidget(self.timeline_frame)
         self.timeline_seek = QSlider(Qt.Horizontal)
         self.timeline_seek.setEnabled(False)
         self.timeline_seek.valueChanged.connect(self._render_timeline_frame)
@@ -645,11 +681,11 @@ class StudioWindow(QMainWindow):
         self.timeline_status = QLabel("Cần render lồng tiếng mới để tạo dub_timeline.json.")
         self.timeline_status.setObjectName("muted")
         visual_layout.addWidget(self.timeline_status)
-        layout.addWidget(visual, 2)
+        layout.addWidget(visual, 1)
         editor = GlassPanel()
         editor_layout = QVBoxLayout(editor)
         editor_layout.setContentsMargins(20, 20, 20, 20)
-        editor_layout.addWidget(self._title("Timeline câu", "Chọn câu, kéo hai mốc thời gian. Tốc độ đọc tự tính từ WAV gốc."))
+        editor_layout.addWidget(self._title("Timeline câu", "Cột thời gian là timecode chính xác. WAV luôn 1.0x; export tạo SRT khớp lồng tiếng."))
         actions = QHBoxLayout()
         load = QPushButton("Tải timeline")
         load.setObjectName("secondaryButton")
@@ -665,10 +701,22 @@ class StudioWindow(QMainWindow):
         actions.addWidget(export)
         editor_layout.addLayout(actions)
         self.timeline_table = QTableWidget(0, 5)
-        self.timeline_table.setHorizontalHeaderLabels(["#", "Bắt đầu", "Kết thúc", "Tốc độ", "Lời đọc"])
+        self.timeline_table.setHorizontalHeaderLabels(["#", "Bắt đầu", "Kết thúc", "WAV", "Lời đọc"])
         self.timeline_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.timeline_table.itemSelectionChanged.connect(self._select_timeline_entry)
+        self.timeline_table.setColumnWidth(0, 42)
+        self.timeline_table.setColumnWidth(1, 100)
+        self.timeline_table.setColumnWidth(2, 100)
+        self.timeline_table.setColumnWidth(3, 72)
         editor_layout.addWidget(self.timeline_table, 1)
+        self.timeline_cue = QLabel("Chọn một cụm để xem timecode và lời đọc.")
+        self.timeline_cue.setObjectName("muted")
+        editor_layout.addWidget(self.timeline_cue)
+        self.timeline_text = QTextEdit()
+        self.timeline_text.setPlaceholderText("Lời đọc của cụm đã chọn")
+        self.timeline_text.setFixedHeight(74)
+        self.timeline_text.textChanged.connect(self._update_timeline_entry)
+        editor_layout.addWidget(self.timeline_text)
         controls = QGridLayout()
         self.timeline_start = QDoubleSpinBox()
         self.timeline_end = QDoubleSpinBox()
@@ -682,16 +730,28 @@ class StudioWindow(QMainWindow):
         controls.addWidget(self.timeline_start, 1, 0)
         controls.addWidget(self.timeline_end, 1, 1)
         editor_layout.addLayout(controls)
-        listen = QPushButton("Nghe cụm đã chọn")
+        listen = QPushButton("Nghe WAV cụm")
         listen.setObjectName("secondaryButton")
         listen.clicked.connect(self._play_timeline_entry)
-        editor_layout.addWidget(listen)
-        layout.addWidget(editor, 1)
+        play_excerpt = QPushButton("Chạy đoạn video")
+        play_excerpt.setObjectName("primaryButton")
+        play_excerpt.clicked.connect(self._play_timeline_video_excerpt)
+        cue_actions = QHBoxLayout()
+        cue_actions.addWidget(listen)
+        cue_actions.addWidget(play_excerpt)
+        editor_layout.addLayout(cue_actions)
+        layout.addWidget(editor, 2)
         self.dub_timeline = {}
         self.dub_timeline_path = None
         self.dub_timeline_dir = None
         self.dub_timeline_video = None
         self._timeline_loading = False
+        self.timeline_stop_ms = 0
+        self.timeline_audio = QAudioOutput(self)
+        self.timeline_player = QMediaPlayer(self)
+        self.timeline_player.setAudioOutput(self.timeline_audio)
+        self.timeline_player.setVideoOutput(self.timeline_player_view)
+        self.timeline_player.positionChanged.connect(self._stop_timeline_at_cue_end)
         return page
 
     def _load_voices(self):

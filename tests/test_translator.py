@@ -101,6 +101,15 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in result], ["mot", "hai"])
         self.assertEqual(progress, [["mot", "hai"]])
 
+    def test_drops_saved_chinese_text_and_retries_from_that_cue(self):
+        with patch.object(translator.requests, "get", return_value=_Response(payload=[[["mot"]]])), \
+                patch.object(translator.time, "sleep"):
+            result = translator.translate(
+                [{"start": 0, "end": 1, "text": "你好"}], initial_translations=["你好"],
+            )
+
+        self.assertEqual(result[0]["text"], "mot")
+
     def test_ai_uses_openai_compatible_endpoint_and_preserves_segments(self):
         response = unittest.mock.Mock()
         response.json.return_value = {

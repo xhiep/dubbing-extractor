@@ -467,6 +467,7 @@ def step6_burn(
     subtitle_font_scale: float = 1.0,
     subtitle_font_size: int = 0,
     subtitle_margin_px: int = 0,
+    output_video_name: str = "video_sub_viet.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> str:
     """Burn Vietnamese subtitles into video using FFmpeg.
@@ -493,7 +494,7 @@ def step6_burn(
     _log = _make_log(log_cb)
     _log("\n" + "="*52 + "\n  BƯỚC 6: GHI PHỤ ĐỀ TV VÀO VIDEO\n" + "="*52)
 
-    burned = Path(out_dir) / "video_sub_viet.mp4"
+    burned = Path(out_dir) / output_video_name
     burn_subtitle(
         Path(final_video),
         Path(srt_path),
@@ -689,9 +690,10 @@ def process_video(
             state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)
 
-        # Bước 6: Burn sub (optional)
+        # Bước 6: Burn sub (optional). Dubbing starts from the clean video so
+        # its subtitles can be burnt again with the shifted voice timeline.
         dub_video_source = final_video
-        if burn_sub and segs_vi and srt_path:
+        if burn_sub and segs_vi and srt_path and not enable_dub:
             burned = step6_burn(
                 final_video, srt_path, cover_meta, out_dir,
                 subtitle_font_scale=subtitle_font_scale,
@@ -699,9 +701,6 @@ def process_video(
                 subtitle_margin_px=subtitle_margin_px,
                 log_cb=log_cb,
             )
-            if Path(burned).exists():
-                dub_video_source = burned
-
         # Bước 7: Lồng tiếng (optional)
         if enable_dub and segs_vi:
             dub_segments = list(segs_vi)
@@ -710,7 +709,7 @@ def process_video(
                 if parsed:
                     dub_segments = parsed
 
-            step7_dub(
+            dubbed = step7_dub(
                 dub_video_source, dub_segments, out_dir,
                 dub_mode=dub_mode,
                 dub_backend_mode=dub_backend_mode,
@@ -724,6 +723,13 @@ def process_video(
                 output_video_name="video_sub_viet_long_tieng.mp4" if burn_sub else "video_long_tieng.mp4",
                 log_cb=log_cb,
             )
+            if burn_sub and dubbed.get("dub_srt"):
+                step6_burn(
+                    str(dubbed["dub_video"]), str(dubbed["dub_srt"]), cover_meta, out_dir,
+                    subtitle_font_scale=subtitle_font_scale, subtitle_font_size=subtitle_font_size,
+                    subtitle_margin_px=subtitle_margin_px,
+                    output_video_name="video_sub_viet_long_tieng.mp4", log_cb=log_cb,
+                )
 
         state["current_step"] = 5
         _save_checkpoint(source_input, state)

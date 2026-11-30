@@ -2,7 +2,7 @@ import unittest
 from unittest.mock import patch
 from pathlib import Path
 
-from src.qt_app import build_options, configure_ai_translation
+from src.qt_app import build_options, configure_ai_translation, format_timecode
 from src.helpers.preview_helpers import resolve_latest_srt_output
 
 
@@ -21,6 +21,9 @@ class QtAppTests(unittest.TestCase):
         segments = [{"start": 0, "end": 1.5, "text": "mot"}, {"start": 2, "end": 3, "text": "hai"}]
         self.assertEqual(subtitle_at(segments, 2.5), "hai")
         self.assertEqual(subtitle_at(segments, 1.75), "")
+
+    def test_timecode_keeps_millisecond_precision(self):
+        self.assertEqual(format_timecode(62.345), "01:02.345")
 
     def test_preview_finds_latest_completed_render(self):
         from pathlib import Path
