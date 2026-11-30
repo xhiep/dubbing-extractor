@@ -16,8 +16,9 @@ _MAX_RATE_LIMIT_RETRIES = 3
 _REQUEST_TIMEOUT_SECONDS = 15
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
 _AI_REQUEST_TIMEOUT_SECONDS = 90
-_PACKED_BATCH_MAX_ITEMS = 25
-_PACKED_BATCH_MAX_CHARS = 4_500
+_AI_REQUEST_RETRIES = 2
+_PACKED_BATCH_MAX_ITEMS = 50
+_PACKED_BATCH_MAX_CHARS = 8_000
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 
 
@@ -41,33 +42,34 @@ def _translate_with_ai(text: str, target_lang: str, settings: tuple[str, str, st
     """Translate one packed request through an OpenAI-compatible chat endpoint."""
     base_url, api_key, model = settings
     separator_rule = _SEGMENT_SEPARATOR.strip()
-    response = requests.post(
-        f"{base_url}/chat/completions",
-        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-        json={
-            "model": model,
-            "temperature": 0.2,
-            "messages": [
-                {
-                    "role": "system",
-                    "content": (
-                        f"Translate subtitles into {target_lang}. Preserve timestamps implicitly by "
-                        f"returning exactly one translation per input segment. Keep the exact separator "
-                        f"`{separator_rule}` unchanged. Return only translated text and separators. "
-                        "Make Vietnamese natural, concise, and context-aware."
-                    ),
+    for attempt in range(_AI_REQUEST_RETRIES + 1):
+        try:
+            response = requests.post(
+                f"{base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": model,
+                    "temperature": 0.2,
+                    "messages": [
+                        {"role": "system", "content": (
+                            f"Translate each subtitle to concise, natural {target_lang}. Return exactly one translation per input, "
+                            f"joined only by the unchanged separator `{separator_rule}`. No labels, notes, or extra text."
+                        )},
+                        {"role": "user", "content": text},
+                    ],
                 },
-                {"role": "user", "content": text},
-            ],
-        },
-        timeout=_AI_REQUEST_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    content = payload["choices"][0]["message"]["content"]
-    if not isinstance(content, str) or not content.strip():
-        raise ValueError("AI translation response has no text")
-    return content.strip()
+                timeout=_AI_REQUEST_TIMEOUT_SECONDS,
+            )
+            response.raise_for_status()
+            content = response.json()["choices"][0]["message"]["content"]
+            if not isinstance(content, str) or not content.strip():
+                raise ValueError("AI translation response has no text")
+            return content.strip()
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+            if attempt == _AI_REQUEST_RETRIES:
+                raise
+            time.sleep(2 ** attempt)
+    raise RuntimeError("AI translation retry exhausted")
 
 
 def _translate_text(text: str, target_lang: str) -> str:
@@ -140,7 +142,14 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         else:
             translated, failed = _translate_with_retry(source, target_lang)
         split = translated.split(_SEGMENT_SEPARATOR)
-        if failed or len(split) != len(packed):
+        if failed:
+            # A failed packed request means the translation service is offline;
+            # retrying every subtitle turns a short outage into an hour-long wait.
+            split = list(packed)
+            errors += len(packed)
+            if log_cb:
+                log_cb("! Dich khong ket noi duoc; giu nguyen nhom cau nay.")
+        elif len(split) != len(packed):
             # ponytail: use an authenticated translation API if its batch contract is required.
             split = []
             for text in packed:
@@ -149,7 +158,6 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
                 errors += item_failed
                 time.sleep(_REQUEST_INTERVAL_SECONDS)
         results.extend(split)
-        errors += failed
         translated_count += len(packed)
         # ponytail: capped at ~4 packed requests/s; use an authenticated API for higher throughput.
         time.sleep(_REQUEST_INTERVAL_SECONDS)
@@ -158,7 +166,12 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
     return results, errors
 
 
-def translate(segments: list, log_cb: Optional[Callable[[str], None]] = None) -> List[Dict[str, Any]]:
+def translate(
+    segments: list,
+    log_cb: Optional[Callable[[str], None]] = None,
+    initial_translations: list[str] | None = None,
+    progress_cb: Optional[Callable[[list[str]], None]] = None,
+) -> List[Dict[str, Any]]:
     """Translate text segments to target language using Google Translate.
 
     Throttles individual requests to stay below the unauthenticated Google rate limit.
@@ -184,15 +197,19 @@ def translate(segments: list, log_cb: Optional[Callable[[str], None]] = None) ->
     target_lang = config["target_language"]
     total = len(segments)
     engine = "AI" if _ai_settings() else "Google"
-    _log(f"->  Dich {total} cau qua {engine} (batch {_BATCH_SIZE})...")
+    _log(f"->  Dich {total} cau qua {engine} (toi da {_PACKED_BATCH_MAX_ITEMS} cau/request)...")
 
     texts = [seg["text"].strip() for seg in segments]
-    translated: list[str] = []
+    translated = list(initial_translations or [])[:total]
+    if translated:
+        _log(f"↻  Tiep tuc dich tu cau {len(translated) + 1}/{total}...")
     errors = 0
+    service_failed = False
 
-    batches = [texts[i:i + _BATCH_SIZE] for i in range(0, total, _BATCH_SIZE)]
-    done = 0
+    batches = [texts[i:i + _BATCH_SIZE] for i in range(len(translated), total, _BATCH_SIZE)]
+    done = len(translated)
     for batch in batches:
+        batch_errors = 0
         try:
             results, batch_errors = _translate_batch(batch, target_lang, done, total, log_cb)
             errors += batch_errors
@@ -203,6 +220,15 @@ def translate(segments: list, log_cb: Optional[Callable[[str], None]] = None) ->
         translated.extend(results)
         done += len(batch)
         _log(f"-> Dich [{done}/{total}]")
+        if progress_cb:
+            progress_cb(translated)
+        if batch_errors:
+            service_failed = True
+            _log("! Dich khong phan hoi; dung de co the thu lai sau.")
+            break
+
+    if service_failed:
+        raise RuntimeError("Dich khong ket noi duoc. Kiem tra dich vu AI/Internet, roi bam Xu ly de tiep tuc.")
 
     out = []
     for seg, orig, vi in zip(segments, texts, translated):

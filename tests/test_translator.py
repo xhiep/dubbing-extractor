@@ -55,6 +55,11 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
         self.assertEqual([segment["start"] for segment in result], [0.0, 1.0])
 
+    def test_packs_fifty_short_subtitles_per_ai_request(self):
+        batches = translator._packed_batches(["line"] * 51)
+
+        self.assertEqual([len(batch) for batch in batches], [50, 1])
+
     def test_falls_back_to_individual_requests_when_marker_is_missing(self):
         responses = [
             _Response(payload=[[["marker lost"]]]),
@@ -70,6 +75,31 @@ class TranslatorTests(unittest.TestCase):
 
         self.assertEqual(get.call_count, 3)
         self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+
+    def test_google_outage_fails_without_per_segment_retries(self):
+        segments = [
+            {"start": float(index), "end": float(index + 1), "text": f"line {index}"}
+            for index in range(60)
+        ]
+        with patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "get", side_effect=requests.ConnectionError) as get:
+            with self.assertRaisesRegex(RuntimeError, "Dich khong ket noi"):
+                translator.translate(segments)
+
+        self.assertLessEqual(get.call_count, 2)
+
+    def test_resumes_from_saved_translations_and_reports_progress(self):
+        progress = []
+        with patch.object(translator.requests, "get", return_value=_Response(payload=[[["hai"]]])) as get, \
+                patch.object(translator.time, "sleep"):
+            result = translator.translate(
+                [{"start": 0, "end": 1, "text": "one"}, {"start": 1, "end": 2, "text": "two"}],
+                initial_translations=["mot"], progress_cb=lambda items: progress.append(list(items)),
+            )
+
+        self.assertEqual(get.call_count, 1)
+        self.assertEqual([item["text"] for item in result], ["mot", "hai"])
+        self.assertEqual(progress, [["mot", "hai"]])
 
     def test_ai_uses_openai_compatible_endpoint_and_preserves_segments(self):
         response = unittest.mock.Mock()
@@ -90,6 +120,16 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(post.call_args.args[0], "http://localhost:20128/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
         self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+
+    def test_ai_retries_transient_completion_failure(self):
+        response = unittest.mock.Mock()
+        response.json.return_value = {"choices": [{"message": {"content": "mot"}}]}
+        with patch.object(translator.requests, "post", side_effect=[requests.ConnectionError, response]) as post, \
+                patch.object(translator.time, "sleep") as sleep:
+            self.assertEqual(translator._translate_with_ai("one", "vi", ("http://api", "key", "model")), "mot")
+
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(1)
 
     def test_ai_failure_falls_back_to_google(self):
         google = _Response(payload=[[[f"mot{translator._SEGMENT_SEPARATOR}hai"]]])

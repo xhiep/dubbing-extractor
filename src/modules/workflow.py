@@ -27,6 +27,48 @@ from ..utils.text_utils import sanitize_filename
 from ..config import config
 
 
+_CHECKPOINT_NAME = "pipeline_checkpoint.json"
+_ACTIVE_CHECKPOINTS: dict[str, Path] = {}
+
+
+def _source_key(source_input: str) -> str:
+    """Return a stable key without resolving remote URLs as file paths."""
+    source = source_input.strip()
+    return str(Path(source).resolve()) if is_local_file(source) else source
+
+
+def _save_checkpoint(source_input: str, state: dict[str, Any]) -> None:
+    out_dir = Path(state["out_dir"])
+    path = out_dir / _CHECKPOINT_NAME
+    path.write_text(
+        json.dumps({"source_input": _source_key(source_input), **state}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    _ACTIVE_CHECKPOINTS[_source_key(source_input)] = path
+
+
+def _load_checkpoint(source_input: str, enable_dub: bool) -> dict[str, Any] | None:
+    key = _source_key(source_input)
+    candidates = []
+    active = _ACTIVE_CHECKPOINTS.get(key)
+    if active:
+        candidates.append(active)
+    output_root = Path(config.get("output_base_dir", "output"))
+    if output_root.exists():
+        candidates.extend(output_root.glob(f"*/{_CHECKPOINT_NAME}"))
+    for path in sorted(set(candidates), key=lambda item: item.stat().st_mtime if item.exists() else 0, reverse=True):
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            current_step = int(state.get("current_step", 0))
+            if state.get("source_input") == key and 1 <= current_step < 5:
+                _ACTIVE_CHECKPOINTS[key] = path
+                return state
+        except (OSError, ValueError, TypeError):
+            continue
+
+    return None
+
+
 def _make_log(log_cb: Optional[Callable]):
     def _log(msg):
         if log_cb:
@@ -198,6 +240,8 @@ def step3_translate(
     subtitle_offset_sec: float = 0.0,
     video_speed: float = 1.0,
     log_cb: Optional[Callable[[str], None]] = None,
+    translation_progress: Optional[list[str]] = None,
+    progress_cb: Optional[Callable[[list[str]], None]] = None,
 ) -> List[Dict[str, Any]]:
     """Translate segments to Vietnamese and apply timing adjustments.
 
@@ -226,7 +270,7 @@ def step3_translate(
         _log("⚠  Không có segment để dịch.")
         return []
     _log("\n" + "="*52 + "\n  BƯỚC 3: DỊCH SANG TIẾNG VIỆT\n" + "="*52)
-    segs_vi = translate(segs, log_cb)
+    segs_vi = translate(segs, log_cb, translation_progress, progress_cb)
     if segs_vi:
         segs_vi = _apply_subtitle_timing(segs_vi, subtitle_timing_scale, subtitle_offset_sec, video_speed)
     return segs_vi or []
@@ -584,51 +628,66 @@ def process_video(
         total_steps += 1
 
     temp_dir = None
+    completed = False
 
     try:
         _log_runtime_memory(log_cb, "start")
-        # Bước 1
-        result1 = step1_prepare(source_input, log_cb)
-        raw_video = result1["raw_video"]
-        raw_audio = result1["raw_audio"]
-        title = result1["title"]
-        out_dir = result1["out_dir"]
-        temp_dir = result1["temp_dir"]
+        state = _load_checkpoint(source_input, enable_dub) or {"current_step": 0}
+        if state["current_step"]:
+            _log(f"↻  Tiep tuc tu buoc {state['current_step'] + 1}; giu nguyen file da xu ly.")
+        raw_video = state.get("raw_video")
+        raw_audio = state.get("raw_audio")
+        title = state.get("title")
+        out_dir = state.get("out_dir")
+        temp_dir = state.get("temp_dir")
+        segs = state.get("segs")
+        segs_vi = state.get("segs_vi")
+        translation_progress = state.get("translation_progress")
+        final_video = state.get("final_video")
+        cover_meta = state.get("cover_meta") or {}
+        srt_path = state.get("srt_path")
 
-        # Bước 2
-        segs = step2_transcribe(raw_audio, log_cb)
+        if state["current_step"] < 1:
+            result1 = step1_prepare(source_input, log_cb)
+            raw_video, raw_audio, title, out_dir, temp_dir = (result1[key] for key in ("raw_video", "raw_audio", "title", "out_dir", "temp_dir"))
+            state.update(result1, current_step=1)
+            _save_checkpoint(source_input, state)
 
-        # Bước 3
-        segs_vi = step3_translate(segs, subtitle_timing_scale, subtitle_offset_sec, video_speed, log_cb)
+        if state["current_step"] < 2:
+            segs = step2_transcribe(raw_audio, log_cb)
+            state.update(segs=segs, current_step=2)
+            _save_checkpoint(source_input, state)
 
-        # Bước 4
-        result4 = step4_cover(
-            raw_video, segs_vi, out_dir, cover_mode,
-            blur_padding_px=blur_padding_px,
-            cover_offset_px=cover_offset_px,
-            blur_power=blur_power,
-            video_speed=video_speed,
-            log_cb=log_cb,
-        )
-        final_video = result4["final_video"]
-        cover_meta = result4["cover_meta"]
+        if state["current_step"] < 3:
+            def save_translation_progress(translated: list[str]) -> None:
+                state["translation_progress"] = translated
+                _save_checkpoint(source_input, state)
 
-        # Bước 5
-        srt_path = step5_export(
-            segs_vi, out_dir, title, cover_meta, raw_video,
-            srt_max_chars_per_line=srt_max_chars_per_line,
-            subtitle_font_scale=subtitle_font_scale,
-            subtitle_font_size=subtitle_font_size,
-            subtitle_margin_px=subtitle_margin_px,
-            blur_padding_px=blur_padding_px,
-            blur_power=blur_power,
-            cover_offset_px=cover_offset_px,
-            subtitle_offset_sec=subtitle_offset_sec,
-            subtitle_timing_scale=subtitle_timing_scale,
-            video_speed=video_speed,
-            cover_mode=cover_mode,
-            log_cb=log_cb,
-        )
+            segs_vi = step3_translate(
+                segs, subtitle_timing_scale, subtitle_offset_sec, video_speed, log_cb,
+                translation_progress=translation_progress, progress_cb=save_translation_progress,
+            )
+            state.update(segs_vi=segs_vi, current_step=3)
+            state.pop("translation_progress", None)
+            _save_checkpoint(source_input, state)
+
+        if state["current_step"] < 4:
+            result4 = step4_cover(
+                raw_video, segs_vi, out_dir, cover_mode,
+                blur_padding_px=blur_padding_px, cover_offset_px=cover_offset_px,
+                blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
+            )
+            final_video, cover_meta = result4["final_video"], result4["cover_meta"]
+            srt_path = step5_export(
+                segs_vi, out_dir, title, cover_meta, raw_video,
+                srt_max_chars_per_line=srt_max_chars_per_line, subtitle_font_scale=subtitle_font_scale,
+                subtitle_font_size=subtitle_font_size, subtitle_margin_px=subtitle_margin_px,
+                blur_padding_px=blur_padding_px, blur_power=blur_power, cover_offset_px=cover_offset_px,
+                subtitle_offset_sec=subtitle_offset_sec, subtitle_timing_scale=subtitle_timing_scale,
+                video_speed=video_speed, cover_mode=cover_mode, log_cb=log_cb,
+            )
+            state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
+            _save_checkpoint(source_input, state)
 
         # Bước 6: Burn sub (optional)
         dub_video_source = final_video
@@ -666,6 +725,9 @@ def process_video(
                 log_cb=log_cb,
             )
 
+        state["current_step"] = 5
+        _save_checkpoint(source_input, state)
+
         # Summary
         out_dir_path = Path(out_dir)
         _log("\n" + "="*52)
@@ -677,6 +739,7 @@ def process_video(
         _log("="*52)
         _log_runtime_memory(log_cb, "finish")
 
+        completed = True
         return str(out_dir_path.resolve())
 
     except Exception as e:
@@ -695,5 +758,7 @@ def process_video(
         except Exception:
             pass
         _log_runtime_memory(log_cb, "cleanup")
-        if temp_dir and Path(temp_dir).exists():
+        if completed and temp_dir and Path(temp_dir).exists():
             shutil.rmtree(temp_dir, ignore_errors=True)
+        elif temp_dir and Path(temp_dir).exists():
+            _log("[INFO] Giu file tam de lan xu ly sau tiep tuc dung buoc dang do.")

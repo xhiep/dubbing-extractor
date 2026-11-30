@@ -68,6 +68,10 @@ APP_CONFIG_DEFAULTS = {
     "dub_source_volume": 0.18,
     "dub_mix_mode": "nen_nho",
     "tts_preview_text": "Xin chao, day la mau thu giong tieng Viet de kiem tra long tieng.",
+    "ai_translation_enabled": False,
+    "ai_translation_base_url": "http://localhost:20128/v1",
+    "ai_translation_api_key": "",
+    "ai_translation_model": "",
 }
 
 class Config:

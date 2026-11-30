@@ -98,7 +98,11 @@ class Worker(QObject):
 
     def _run(self):
         try:
-            self.done.emit(process_video(log_cb=self.log.emit, **self.options) or "")
+            output = process_video(log_cb=self.log.emit, **self.options)
+            if output:
+                self.done.emit(output)
+            else:
+                self.failed.emit("Xử lý thất bại; kiểm tra Nhật ký rồi bấm Xử lý để tiếp tục từ checkpoint.")
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -319,18 +323,18 @@ class StudioWindow(QMainWindow):
         ai = GlassPanel()
         ai_layout = QVBoxLayout(ai)
         ai_layout.setContentsMargins(22, 18, 22, 18)
-        ai_layout.addWidget(self._title("Dịch AI", "Tùy chọn: nhanh hơn, theo ngữ cảnh. API key chỉ dùng phiên này, không được lưu."))
+        ai_layout.addWidget(self._title("Dịch AI", "Tùy chọn: nhanh hơn, theo ngữ cảnh. API key được lưu cục bộ trong config.json."))
         self.ai_enabled = QCheckBox("Dùng API AI tương thích OpenAI")
-        self.ai_enabled.setChecked(os.getenv("AI_TRANSLATION_ENABLED", "true").lower() not in ("0", "false", "no"))
+        self.ai_enabled.setChecked(bool(self.config.get("ai_translation_enabled", False)))
         ai_layout.addWidget(self.ai_enabled)
         ai_form = QGridLayout()
-        self.ai_base_url = QLineEdit(os.getenv("AI_TRANSLATION_BASE_URL", "http://localhost:20128/v1"))
+        self.ai_base_url = QLineEdit(self.config.get("ai_translation_base_url", "http://localhost:20128/v1"))
         self.ai_base_url.setPlaceholderText("http://localhost:20128/v1")
-        self.ai_model = QLineEdit(os.getenv("AI_TRANSLATION_MODEL", ""))
+        self.ai_model = QLineEdit(self.config.get("ai_translation_model", ""))
         self.ai_model.setPlaceholderText("Tên model trên server")
-        self.ai_api_key = QLineEdit()
+        self.ai_api_key = QLineEdit(self.config.get("ai_translation_api_key", ""))
         self.ai_api_key.setEchoMode(QLineEdit.Password)
-        self.ai_api_key.setPlaceholderText("Chỉ dùng trong phiên này; để trống nếu đã đặt trong .env")
+        self.ai_api_key.setPlaceholderText("Lưu cục bộ trong config.json")
         ai_form.addWidget(QLabel("Endpoint"), 0, 0)
         ai_form.addWidget(QLabel("Model"), 0, 1)
         ai_form.addWidget(self.ai_base_url, 1, 0)
@@ -742,7 +746,14 @@ class StudioWindow(QMainWindow):
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
             self.status.setText("Nhập nguồn video và chọn giọng khi bật lồng tiếng.")
             return
-        save_app_config({**values, "source_input": values["source"], "dub_backend_mode": "voicestudio", "dub_preset_voice": values["voice"]})
+        save_app_config({
+            **values, "source_input": values["source"], "dub_backend_mode": "voicestudio",
+            "dub_preset_voice": values["voice"],
+            "ai_translation_enabled": self.ai_enabled.isChecked(),
+            "ai_translation_base_url": self.ai_base_url.text().strip(),
+            "ai_translation_api_key": self.ai_api_key.text(),
+            "ai_translation_model": self.ai_model.text().strip(),
+        })
         config["whisper_model"] = values["whisper_model"]
         self.pages.setCurrentIndex(4)
         self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")

@@ -82,6 +82,9 @@ def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=N
     output_duration = current / speed
     if output_duration < target_duration:
         filters.extend(["apad", f"atrim=0:{target_duration:.3f}"])
+    if not filters:
+        shutil.copy2(src, dst)
+        return dst
     cmd = [
         ffmpeg_cmd(), "-y",
         "-i", str(src),
@@ -91,6 +94,12 @@ def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=N
         str(dst),
     ]
     _run(cmd, log_cb)
+    return dst
+
+
+def _keep_natural_segment(src: Path, dst: Path) -> Path:
+    """Keep generated speech at its native speed for manual timeline editing."""
+    shutil.copy2(src, dst)
     return dst
 
 
@@ -451,15 +460,11 @@ def render_dubbed_outputs(
             log_cb=log_cb,
         )
         raw_duration = probe_duration(raw_wav)
-        desired_end = min(video_duration, start + max(
-            _MAX_SCENE_EXTENSION_SECONDS,
-            raw_duration / _NATURAL_MIN_TEMPO,
-            seg["end"] - seg["start"],
-        ))
+        desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, seg["end"] - seg["start"]))
         scene_end = _scene_safe_end(video_path, start, desired_end, video_duration)
         target_duration, hard_stop = _scene_speech_slot(text, start, seg["end"], raw_duration, scene_end)
         _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | khung {target_duration:.2f}s | toi da {hard_stop:.2f}s")
-        _fit_segment_duration(raw_wav, fit_wav, target_duration, log_cb)
+        _keep_natural_segment(raw_wav, fit_wav)
         placements.append((fit_wav, start))
         rendered_duration = probe_duration(fit_wav)
         if rendered_duration > hard_stop:

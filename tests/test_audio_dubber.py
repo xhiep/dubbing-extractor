@@ -11,7 +11,7 @@ import requests
 
 from src.modules.tts.audio_dubber import (
     _build_dub_track, _fit_segment_duration, _group_dub_segments, _group_dub_segments_with_ai,
-    _natural_read_duration, _remove_overlapping_duplicate_segments,
+    _keep_natural_segment, _natural_read_duration, _remove_overlapping_duplicate_segments,
     _scene_speech_slot, _validated_breaks, render_timeline_outputs,
 )
 
@@ -54,6 +54,28 @@ class AudioDubberTests(unittest.TestCase):
 
         self.assertNotIn("atrim", observed["filters"])
         self.assertIn("atempo=1.12000", observed["filters"])
+
+    def test_natural_segment_is_copied_without_tempo_change(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "raw.wav"
+            target = Path(temp) / "fit.wav"
+            source.write_bytes(b"native-speed")
+
+            _keep_natural_segment(source, target)
+
+            self.assertEqual(target.read_bytes(), b"native-speed")
+
+    def test_fit_copies_when_no_audio_filter_is_needed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "raw.wav"
+            target = Path(temp) / "fit.wav"
+            source.write_bytes(b"native-speed")
+            with patch("src.modules.tts.audio_dubber.probe_duration", return_value=2.0), \
+                    patch("src.modules.tts.audio_dubber._run") as run:
+                _fit_segment_duration(source, target, 2.0)
+
+            run.assert_not_called()
+            self.assertEqual(target.read_bytes(), b"native-speed")
 
     def test_removes_only_overlapping_duplicate_whisper_segments(self):
         segments = [
