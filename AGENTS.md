@@ -19,7 +19,7 @@
 - Whisper (OpenAI)
 - FFmpeg (NVENC GPU encoding)
 - yt-dlp
-- Tkinter (GUI)
+- PySide6/Qt (GUI; `src/qt_app.py` is current)
 
 ---
 
@@ -57,7 +57,13 @@ dubbing-extractor-v2/
 │   │   │   └── subtitle_burner.py    # Burn subs to video
 │   │   │
 │   │   └── gui/
-│   │       └── app_window.py         # Tkinter GUI
+│   │       └── app_window.py         # Legacy Tkinter GUI (deprecated)
+│   ├── qt_app.py                     # Current PySide6 shell (StudioWindow)
+│   ├── views/
+│   │   ├── timeline_editor.py        # CapCut-style multi-track timeline editor
+│   │   ├── timeline_canvas.py        # Virtualized multi-track canvas (V1/S1/A1/A2)
+│   │   └── log_view.py               # Legacy view helper
+│   └── timeline/                     # Pure-Python domain, peaks, proxy, mixer, playback, export
 │   │
 │   ├── utils/
 │   │   ├── logger.py         # Logging utilities
@@ -205,5 +211,5 @@ src/main.py
 
 ---
 
-**Last updated**: 2026-04-22
+**Last updated**: 2026-12-01
 **Refactored**: From monolithic main.py (2358 lines) to modular structure
