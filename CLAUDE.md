@@ -93,3 +93,7 @@ Backup đã có tại: `C:\Users\xhiep\Downloads\dubbing-extractor-backup-202604
 - Comment tiếng Việt OK, nhưng tên biến/hàm phải tiếng Anh
 - Không sửa trực tiếp `config.json`, `cookies.txt`, thư mục `venv/`, `bin/`, `output/`
 - GPU: RTX 5060 (sm_120) — Whisper dùng CPU, NVENC encoding hoạt động tốt
+
+## Timeline editor v1.1
+
+Current branch feature/timeline-editor. Continue from .planning/SESSION-NEXT.md. New editor: src/views/timeline_editor.py; old timeline remains fallback.
