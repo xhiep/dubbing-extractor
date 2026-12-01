@@ -63,6 +63,15 @@ class QtAppTests(unittest.TestCase):
         self.assertEqual(resolve.call_args.args[1], "output")
         startfile.assert_called_once_with("C:\\temp\\output")
 
+    def test_launch_qt_opens_maximized(self):
+        from src import qt_app
+
+        with patch("src.qt_app.QApplication.instance", return_value=qt_app.QApplication.instance() or qt_app.QApplication([])), \
+                patch("src.qt_app.StudioWindow") as mock_win_cls, \
+                patch("src.qt_app.QApplication.exec", return_value=0):
+            qt_app.launch_qt()
+            mock_win_cls.return_value.showMaximized.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

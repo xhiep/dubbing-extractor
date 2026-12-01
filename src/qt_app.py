@@ -1093,5 +1093,5 @@ def launch_qt():
     icon_dir = (Path(__file__).parent / "assets" / "icons").resolve().as_posix()
     app.setStyleSheet(STYLESHEET.replace("__ICON_DIR__", icon_dir))
     window = StudioWindow()
-    window.show()
+    window.showMaximized()
     return app.exec()
