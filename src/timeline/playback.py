@@ -47,6 +47,8 @@ class SyncPlaybackEngine(QObject):
         self._muted_out = QAudioOutput(self)
         self._muted_out.setVolume(0.0)
         self.video_player.setAudioOutput(self._muted_out)
+        self._primed = False
+        self.video_player.mediaStatusChanged.connect(self._on_media_status)
 
         self._timer = QTimer(self)
         self._timer.setInterval(_CHUNK_INTERVAL_MS)
@@ -79,11 +81,25 @@ class SyncPlaybackEngine(QObject):
         self.mixer = mixer
         self.duration_ms = max(1, int(duration_ms))
         self.playhead_ms = 0
+        self._primed = False
         if video_path and video_path.exists():
             self.video_player.setSource(QUrl.fromLocalFile(str(video_path.resolve())))
         else:
             self.video_player.setSource(QUrl())
         self.positionChanged.emit(0)
+
+    def _on_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
+        # Qt6 QVideoWidget stays black in StoppedState until primed into PausedState.
+        if (
+            not self._primed
+            and not self.playing
+            and status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia)
+        ):
+            self._primed = True
+            self.video_player.setPlaybackRate(1.0)
+            self.video_player.play()
+            self.video_player.pause()
+            self.video_player.setPosition(self.playhead_ms)
 
     def toggle(self) -> None:
         if self.playing:
@@ -125,6 +141,7 @@ class SyncPlaybackEngine(QObject):
     def unload(self) -> None:
         self.stop()
         self.mixer = None
+        self._primed = False
         self.video_player.setSource(QUrl())
 
     def seek(self, ms: int) -> None:
@@ -137,6 +154,13 @@ class SyncPlaybackEngine(QObject):
             self._ema_drift = 0.0
             self._play_ticks = 0
         else:
+            if (
+                self._primed
+                and self.video_player.source().isValid()
+                and self.video_player.playbackState() == QMediaPlayer.StoppedState
+            ):
+                self.video_player.play()
+                self.video_player.pause()
             self.video_player.setPosition(ms)
         self.positionChanged.emit(ms)
 

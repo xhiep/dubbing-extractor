@@ -176,6 +176,63 @@ class AudioDubberTests(unittest.TestCase):
             self.assertIn("[354:a]adelay=441250|441250[seg354]", observed["graph"])
             self.assertFalse(observed["script"].exists())
 
+    def test_grouping_does_not_merge_completed_sentences_across_pause(self):
+        clusters = _group_dub_segments([
+            {"start": 0.0, "end": 1.0, "text": "Anh đi đâu vậy?"},
+            {"start": 1.25, "end": 2.0, "text": "Tôi về nhà."},
+        ])
+        self.assertEqual([c["text"] for c in clusters], ["Anh đi đâu vậy?", "Tôi về nhà."])
+
+    def test_fit_dub_segment_sync_applies_mild_atempo_without_trim(self):
+        from src.modules.tts.audio_dubber import _fit_dub_segment_sync
+        observed = {}
+
+        def fake_run(cmd, *_a, **_kw):
+            observed["filters"] = cmd[cmd.index("-filter:a") + 1]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "raw.wav"
+            dst = Path(tmp) / "fit.wav"
+            raw.write_bytes(b"wav")
+            with patch("src.modules.tts.audio_dubber._run", side_effect=fake_run):
+                _, speed = _fit_dub_segment_sync(raw, dst, raw_duration=2.4, target_slot=2.0)
+
+        self.assertAlmostEqual(speed, 1.2, places=2)
+        self.assertIn("atempo=1.2", observed["filters"])
+        self.assertNotIn("atrim", observed["filters"])
+
+    def test_render_dubbed_outputs_writes_v2_timeline_and_workflow_avoids_inplace_burn(self):
+        from src.modules.tts.audio_dubber import render_dubbed_outputs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            video = out_dir / "video_ready.mp4"
+            video.write_bytes(b"mp4")
+
+            def fake_synth(text, out_path, **_kw):
+                out_path.write_bytes(b"wav")
+                return out_path
+
+            with patch("src.modules.tts.audio_dubber.ffmpeg_cmd", return_value="ffmpeg"), \
+                    patch("src.modules.tts.audio_dubber.probe_duration", side_effect=[10.0, 1.4, 1.2, 1.2]), \
+                    patch("src.modules.tts.audio_dubber._scene_safe_end", return_value=5.0), \
+                    patch("src.modules.tts.audio_dubber._fit_dub_segment_sync", return_value=(out_dir / "x.wav", 1.17)), \
+                    patch("src.modules.tts.audio_dubber._build_dub_track"), \
+                    patch("src.modules.tts.audio_dubber._mux_dubbed_video"):
+                with patch("src.modules.tts.audio_dubber.synthesize_voicestudio_speech", side_effect=fake_synth):
+                    res = render_dubbed_outputs(
+                        video, [{"start": 0.5, "end": 1.7, "text": "Xin chào, bạn nhé."}],
+                        out_dir, mode="preset", engine_mode="voicestudio",
+                        remote_api_base="http://127.0.0.1:3900", preset_voice="v1",
+                        ref_audio="", ref_text="",
+                    )
+
+            data = json.loads(res["timeline"].read_text(encoding="utf-8"))
+            self.assertEqual(data["version"], 2)
+            clip = data["tracks"][0]["clips"][0]
+            self.assertEqual(clip["target"], {"start_ms": 500, "end_ms": 1700})
+            self.assertAlmostEqual(clip["speed"], 1.17, places=2)
+
 
 if __name__ == "__main__":
     unittest.main()

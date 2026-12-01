@@ -87,6 +87,28 @@ def _is_oom_error(exc: BaseException) -> bool:
     )
 
 
+def _tighten_segment_timing(seg: dict) -> dict:
+    """Trim leading/trailing silence from Whisper segments using word timestamps when available."""
+    words = seg.get("words") or []
+    valid_words = [
+        w for w in words
+        if isinstance(w, dict) and w.get("start") is not None and w.get("end") is not None
+        and (w.get("word") or "").strip()
+    ]
+    if not valid_words:
+        return seg
+    orig_start = float(seg.get("start", 0.0) or 0.0)
+    orig_end = float(seg.get("end", orig_start) or orig_start)
+    word_start = max(orig_start, float(valid_words[0]["start"]) - 0.04)
+    word_end = min(orig_end, float(valid_words[-1]["end"]) + 0.08)
+    if word_end <= word_start + 0.08:
+        return seg
+    updated = dict(seg)
+    updated["start"] = round(word_start, 3)
+    updated["end"] = round(word_end, 3)
+    return updated
+
+
 def _run_transcription(audio: Path, model_name: str, device: str, use_fp16: bool, log_cb=None) -> list:
     def _log(message):
         if log_cb:
@@ -104,12 +126,23 @@ def _run_transcription(audio: Path, model_name: str, device: str, use_fp16: bool
     with managed_whisper_model(model_name, device) as model:
         _log("->  Model san sang. Dang nhan dang...")
 
-        kwargs = {"verbose": False, "task": "transcribe", "fp16": use_fp16}
+        kwargs = {
+            "verbose": False,
+            "task": "transcribe",
+            "fp16": use_fp16,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+        }
         if config["source_language"]:
             kwargs["language"] = config["source_language"]
 
-        result = model.transcribe(str(audio), **kwargs)
-        segments = result.get("segments", [])
+        try:
+            result = model.transcribe(str(audio), **kwargs)
+        except TypeError:
+            kwargs.pop("word_timestamps", None)
+            kwargs.pop("condition_on_previous_text", None)
+            result = model.transcribe(str(audio), **kwargs)
+        segments = [_tighten_segment_timing(seg) for seg in result.get("segments", [])]
         _log(f"->  {len(segments)} cau | ngon ngu: {result.get('language', '?')}")
         return segments
 

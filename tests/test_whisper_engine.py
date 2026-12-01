@@ -78,6 +78,22 @@ class WhisperEngineTests(unittest.TestCase):
         self.assertTrue(whisper_engine._is_oom_error(RuntimeError("DefaultCPUAllocator: not enough memory")))
         self.assertFalse(whisper_engine._is_oom_error(RuntimeError("file not found")))
 
+    def test_tighten_segment_timing_trims_silence_with_word_timestamps(self):
+        seg = {
+            "start": 1.0,
+            "end": 5.0,
+            "text": "xin chao",
+            "words": [
+                {"word": "xin", "start": 1.8, "end": 2.1},
+                {"word": "chao", "start": 2.2, "end": 2.6},
+            ],
+        }
+        tight = whisper_engine._tighten_segment_timing(seg)
+        self.assertAlmostEqual(tight["start"], 1.76, places=2)
+        self.assertAlmostEqual(tight["end"], 2.68, places=2)
+        no_words = {"start": 1.0, "end": 2.0, "text": "ok"}
+        self.assertEqual(whisper_engine._tighten_segment_timing(no_words), no_words)
+
 
 if __name__ == "__main__":
     unittest.main()

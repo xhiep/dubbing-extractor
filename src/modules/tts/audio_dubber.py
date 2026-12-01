@@ -26,7 +26,9 @@ _AI_CLUSTER_TIMEOUT_SECONDS = 60
 _DUB_GAP_SECONDS = 0.12
 _NATURAL_MIN_TEMPO = 0.88
 _NATURAL_MAX_TEMPO = 1.12
+_DUB_SYNC_MAX_TEMPO = 1.28
 _MIN_NATURAL_CHARS_PER_SECOND = 7.5
+_SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
 _SCENE_SAMPLE_SECONDS = 0.25
 _SCENE_CHANGE_THRESHOLD = 32.0
 _MAX_SCENE_EXTENSION_SECONDS = 5.0
@@ -146,7 +148,7 @@ def _scene_speech_slot(text: str, start: float, original_end: float, raw_duratio
 
 
 def _group_dub_segments(segments: list[dict]) -> list[dict]:
-    """Combine adjacent subtitles into natural TTS phrases without changing their timeline."""
+    """Combine adjacent subtitle fragments into natural TTS phrases without crossing sentence endings."""
     clusters: list[dict] = []
     for segment in segments:
         text = " ".join((segment.get("text") or "").split())
@@ -155,8 +157,11 @@ def _group_dub_segments(segments: list[dict]) -> list[dict]:
         start = float(segment.get("start", 0.0) or 0.0)
         end = max(start + 0.1, float(segment.get("end", 0.0) or 0.0))
         current = clusters[-1] if clusters else None
+        prev_ended_sentence = bool(current and current["text"].rstrip().endswith(_SENTENCE_END_CHARS))
+        gap = (start - current["end"]) if current else 0.0
         can_join = current and (
-            start - current["end"] <= _CLUSTER_MAX_GAP_SECONDS
+            not (prev_ended_sentence and gap >= 0.18)
+            and gap <= _CLUSTER_MAX_GAP_SECONDS
             and end - current["start"] <= _CLUSTER_MAX_DURATION_SECONDS
             and len(current["text"]) + len(text) + 1 <= _CLUSTER_MAX_CHARS
         )
@@ -234,7 +239,9 @@ def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]
                         {
                             "role": "system",
                             "content": (
-                                "Choose natural Vietnamese spoken sentence boundaries for consecutive subtitle lines. "
+                                "Group consecutive Vietnamese subtitle lines into natural spoken units for video dubbing. "
+                                "Only join fragments that belong to the same incomplete sentence or continuous breath. "
+                                "Always break after a complete sentence (. ! ? …), speaker turn, or clear pause so voice stays synced to video. "
                                 "Return JSON only: {\"break_after\":[...]} where each number is a zero-based "
                                 "line index ending a speech group. Include the final index. Do not alter, omit, or reorder text."
                             ),
@@ -387,6 +394,37 @@ def render_timeline_outputs(
     return {"dub_track": dub_track, "dub_video": dub_video}
 
 
+def _fit_dub_segment_sync(
+    src: Path,
+    dst: Path,
+    raw_duration: float,
+    target_slot: float,
+    max_speed: float = _DUB_SYNC_MAX_TEMPO,
+    log_cb=None,
+) -> tuple[Path, float]:
+    """Speed up mildly (up to max_speed) to stay synced with video without ever trimming speech."""
+    if raw_duration <= target_slot + 0.03 or target_slot <= 0.1:
+        _keep_natural_segment(src, dst)
+        return dst, 1.0
+
+    required = raw_duration / max(0.1, target_slot)
+    speed = round(min(max_speed, max(1.0, required)), 4)
+    if speed < 1.04:
+        _keep_natural_segment(src, dst)
+        return dst, 1.0
+
+    cmd = [
+        ffmpeg_cmd(), "-y",
+        "-i", str(src),
+        "-filter:a", _atempo_chain(speed),
+        "-ar", "24000",
+        "-ac", "1",
+        str(dst),
+    ]
+    _run(cmd, log_cb)
+    return dst, speed
+
+
 def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
@@ -451,11 +489,15 @@ def render_dubbed_outputs(
     _log(log_cb, f"->  Gom {len(deduplicated)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
     video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
-    timeline_entries: list[dict] = []
+    timeline_clips: list[dict] = []
+    srt_entries: list[dict] = []
+    scene_cuts: list[int] = []
     cursor = 0.0
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
-        start = max(seg["start"], cursor)
+        target_start = float(seg["start"])
+        target_end = max(target_start + 0.1, float(seg["end"]))
+        start = max(target_start, cursor)
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
@@ -471,26 +513,42 @@ def render_dubbed_outputs(
             ref_text=ref_text,
             log_cb=log_cb,
         )
-        raw_duration = probe_duration(raw_wav)
-        desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, seg["end"] - seg["start"]))
+        raw_duration = max(0.05, probe_duration(raw_wav))
+        next_start = float(clusters[index]["start"]) if index < len(clusters) else video_duration
+        desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, target_end - start))
         scene_end = _scene_safe_end(video_path, start, desired_end, video_duration)
-        target_duration, hard_stop = _scene_speech_slot(text, start, seg["end"], raw_duration, scene_end)
-        _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | khung {target_duration:.2f}s | toi da {hard_stop:.2f}s")
-        _keep_natural_segment(raw_wav, fit_wav)
+        if scene_end < desired_end - 0.05:
+            scene_cuts.append(int(round(scene_end * 1000)))
+        hard_end = min(scene_end, max(target_end, next_start - _DUB_GAP_SECONDS))
+        sync_slot = max(target_end - start, hard_end - start)
+        target_duration, hard_stop = _scene_speech_slot(text, start, target_end, raw_duration, scene_end)
+        _, applied_speed = _fit_dub_segment_sync(raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb)
         placements.append((fit_wav, start))
-        rendered_duration = probe_duration(fit_wav)
+        rendered_duration = max(0.05, probe_duration(fit_wav))
+        _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | {applied_speed:.2f}x -> {rendered_duration:.2f}s | slot {sync_slot:.2f}s")
         if rendered_duration > hard_stop:
-            _log(log_cb, f"! Cum {index} vuot canh {rendered_duration - hard_stop:.2f}s; giu tron loi va doi timeline sau.")
+            _log(log_cb, f"! Cum {index} vuot canh {rendered_duration - hard_stop:.2f}s; giu tron loi de chinh them tren Timeline.")
         cursor = start + rendered_duration + _DUB_GAP_SECONDS
-        timeline_entries.append({
+
+        start_ms = max(0, int(round(start * 1000)))
+        raw_ms = max(40, int(round(raw_duration * 1000)))
+        t_start_ms = max(0, int(round(target_start * 1000)))
+        t_end_ms = max(t_start_ms + 40, int(round(target_end * 1000)))
+        timeline_clips.append({
             "id": index,
+            "raw_audio": raw_wav.name,
+            "start_ms": start_ms,
+            "raw_duration_ms": raw_ms,
+            "speed": applied_speed,
+            "volume": 1.0,
+            "mute": False,
+            "target": {"start_ms": t_start_ms, "end_ms": t_end_ms},
+            "text": text,
+        })
+        srt_entries.append({
             "start": round(start, 3),
             "end": round(start + rendered_duration, 3),
             "text": text,
-            "audio": fit_wav.name,
-            "raw_audio": raw_wav.name,
-            "raw_duration": round(raw_duration, 3),
-            "duration": round(rendered_duration, 3),
         })
 
     if not placements:
@@ -505,16 +563,19 @@ def render_dubbed_outputs(
     final_source_volume = 0.0 if mix_mode == "tat_goc" else source_volume
     _mux_dubbed_video(video_path, dub_track, dubbed_video, final_source_volume, dub_volume, log_cb)
     dub_srt = out_dir / "file_sub_viet_long_tieng.srt"
-    write_srt(
-        [{"start": entry["start"], "end": entry["end"], "text": entry["text"]} for entry in timeline_entries],
-        dub_srt,
-    )
+    write_srt(srt_entries, dub_srt)
     timeline_path = out_dir / "dub_timeline.json"
     timeline_path.write_text(json.dumps({
-        "version": 1,
+        "version": 2,
         "video": video_path.name,
+        "fps": 30.0,
         "audio_track": dub_track.name,
-        "entries": timeline_entries,
+        "source_volume": final_source_volume,
+        "dub_volume": dub_volume,
+        "ducking": False,
+        "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": timeline_clips}],
+        "markers": [],
+        "scene_cuts": sorted(set(scene_cuts)),
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     _log(log_cb, f"✓  Exported: {timeline_path.name} (chinh sua long tieng)")
     _log(log_cb, f"✓  Exported: {dub_srt.name} (khop timeline long tieng)")

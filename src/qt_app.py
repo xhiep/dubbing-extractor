@@ -210,7 +210,7 @@ class StudioWindow(QMainWindow):
             button.setCheckable(True)
             button.setChecked(index == 0)
             self.nav.addButton(button, index)
-            button.clicked.connect(lambda _checked=False, page_index=index: self.pages.setCurrentIndex(page_index))
+            button.clicked.connect(lambda _checked=False, page_index=index: self._switch_page(page_index))
             side.addWidget(button)
         side.addStretch()
         version = QLabel("v2.6  •  PySide6")
@@ -242,6 +242,11 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
+
+    def _switch_page(self, index: int):
+        self.pages.setCurrentIndex(index)
+        if index == 3 and self.timeline_editor.project is None:
+            self.timeline_editor.load()
 
     def _title(self, title, text):
         box = QWidget()

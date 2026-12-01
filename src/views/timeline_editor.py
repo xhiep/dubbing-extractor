@@ -675,6 +675,7 @@ class TimelineEditor(QWidget):
             if clips:
                 self.canvas.selected_ids = {clips[0].id}
                 self._populate_inspector(clips[0])
+                self.playback.seek(clips[0].start_ms)
 
             note = " (đã migrate v1→v2 & sao lưu .bak)" if migrated else ""
             self._set_status(f"Đã tải {len(clips)} clip{note}")

@@ -40,10 +40,47 @@ def _ai_settings() -> tuple[str, str, str] | None:
     return base_url, api_key, model
 
 
-def _translate_with_ai(text: str, target_lang: str, settings: tuple[str, str, str]) -> str:
+def _clean_translated_line(text: str) -> str:
+    cleaned = " ".join((text or "").split())
+    cleaned = re.sub(r"\s+([,.;:!?…])", r"\1", cleaned)
+    return cleaned
+
+
+def _build_ai_system_prompt(target_lang: str, separator_rule: str) -> str:
+    return (
+        f"Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng video sang ngôn ngữ '{target_lang}'.\n"
+        "Quy tắc bắt buộc:\n"
+        "1. Đọc toàn bộ các câu liên tiếp để nắm mạch truyện, sắc thái cảm xúc và mối quan hệ giữa các nhân vật.\n"
+        "2. XƯNG HÔ NHẤT QUÁN: Chọn cặp đại từ xưng hô tự nhiên và đúng ngữ cảnh (ví dụ: tôi/bạn, anh/em, "
+        "cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...) và giữ đồng bộ xuyên suốt giữa các câu liên tiếp, không nhảy ngôi.\n"
+        "3. NGẮT NGHỈ & DẤU CÂU CHUẨN LỒNG TIẾNG: Đặt dấu phẩy (,), dấu chấm (.), dấu hỏi (?), dấu chấm than (!) "
+        "hợp lý theo nhịp nói và từng cụm ý trong mỗi câu để TTS đọc có nhịp thở tự nhiên, không nuốt chữ, không ngắt gãy giữa cụm từ.\n"
+        "4. TÁCH/GỌN CÂU VỪA NHỊP VIDEO: Dịch văn nói gãy gọn, súc tích, tránh câu rườm rà dài hơn khẩu hình và thời lượng gốc.\n"
+        f"5. ĐỊNH DẠNG ĐẦU RA: Trả về ĐÚNG số lượng đoạn tương ứng với phần cần dịch, giữ nguyên chính xác dấu ngăn "
+        f"`{separator_rule}` giữa các đoạn. Không thêm số thứ tự, không giải thích, không lặp lại phần ngữ cảnh tham khảo."
+    )
+
+
+def _translate_with_ai(
+    text: str,
+    target_lang: str,
+    settings: tuple[str, str, str],
+    context_lines: list[tuple[str, str]] | None = None,
+) -> str:
     """Translate one packed request through an OpenAI-compatible chat endpoint."""
     base_url, api_key, model = settings
     separator_rule = _SEGMENT_SEPARATOR.strip()
+    if context_lines:
+        ctx_block = "\n".join(f"- Gốc: {src} => Đã dịch: {vi}" for src, vi in context_lines[-4:])
+        user_content = (
+            "[NGỮ CẢNH CÁC CÂU TRƯỚC — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
+            f"{ctx_block}\n\n"
+            "[NỘI DUNG CẦN DỊCH — TRẢ VỀ ĐÚNG CÁC ĐOẠN NÀY]\n"
+            f"{text}"
+        )
+    else:
+        user_content = text
+
     for attempt in range(_AI_REQUEST_RETRIES + 1):
         try:
             response = requests.post(
@@ -53,11 +90,8 @@ def _translate_with_ai(text: str, target_lang: str, settings: tuple[str, str, st
                     "model": model,
                     "temperature": 0.2,
                     "messages": [
-                        {"role": "system", "content": (
-                            f"Translate each subtitle to concise, natural {target_lang}. Return exactly one translation per input, "
-                            f"joined only by the unchanged separator `{separator_rule}`. No labels, notes, or extra text."
-                        )},
-                        {"role": "user", "content": text},
+                        {"role": "system", "content": _build_ai_system_prompt(target_lang, separator_rule)},
+                        {"role": "user", "content": user_content},
                     ],
                 },
                 timeout=_AI_REQUEST_TIMEOUT_SECONDS,
@@ -124,18 +158,24 @@ def _translate_with_retry(text: str, target_lang: str) -> tuple[str, bool]:
 
 
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
-                     log_cb: Optional[Callable[[str], None]]) -> tuple[list[str], int, bool]:
+                     log_cb: Optional[Callable[[str], None]],
+                     prior_context: list[tuple[str, str]] | None = None) -> tuple[list[str], int, bool]:
     """Translate packed subtitle requests while preserving one result per segment."""
     results = []
     errors = 0
     translated_count = 0
     ai_settings = _ai_settings()
+    context_window = list(prior_context or [])
     for packed in _packed_batches(batch):
         source = _SEGMENT_SEPARATOR.join(packed)
         failed = False
         if ai_settings:
             try:
-                translated = _translate_with_ai(source, target_lang, ai_settings)
+                translated = (
+                    _translate_with_ai(source, target_lang, ai_settings, context_lines=context_window)
+                    if context_window
+                    else _translate_with_ai(source, target_lang, ai_settings)
+                )
             except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
                 logger.warning("AI translation failed; falling back to Google: %s", exc)
                 if log_cb:
@@ -143,10 +183,11 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
                 translated, failed = _translate_with_retry(source, target_lang)
         else:
             translated, failed = _translate_with_retry(source, target_lang)
-        split = translated.split(_SEGMENT_SEPARATOR)
+        split = [_clean_translated_line(item) for item in translated.split(_SEGMENT_SEPARATOR)]
         if not failed and any(_CJK_RE.search(item) for item in split):
             failed = True
-            _log(log_cb, "! AI tra ve chu Trung; khong luu batch nay de tranh TTS doc sai ngon ngu.")
+            if log_cb:
+                log_cb("! AI tra ve chu Trung; khong luu batch nay de tranh TTS doc sai ngon ngu.")
         if failed:
             # A failed packed request means the translation service is offline;
             # retrying every subtitle turns a short outage into an hour-long wait.
@@ -159,10 +200,11 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
             split = []
             for text in packed:
                 item, item_failed = _translate_with_retry(text, target_lang)
-                split.append(item)
+                split.append(_clean_translated_line(item))
                 errors += item_failed
                 time.sleep(_REQUEST_INTERVAL_SECONDS)
         results.extend(split)
+        context_window = (context_window + list(zip(packed, split)))[-4:]
         translated_count += len(packed)
         # ponytail: capped at ~4 packed requests/s; use an authenticated API for higher throughput.
         time.sleep(_REQUEST_INTERVAL_SECONDS)
@@ -219,8 +261,11 @@ def translate(
     done = len(translated)
     for batch in batches:
         batch_errors = 0
+        prior_context = list(zip(texts[max(0, done - 4):done], translated[max(0, done - 4):done])) if done else None
         try:
-            results, batch_errors, service_failed = _translate_batch(batch, target_lang, done, total, log_cb)
+            results, batch_errors, service_failed = _translate_batch(
+                batch, target_lang, done, total, log_cb, prior_context=prior_context,
+            )
             errors += batch_errors
         except (requests.RequestException, ValueError, OSError) as exc:
             logger.error(f"Translation batch failed: {exc}")

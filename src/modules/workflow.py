@@ -720,7 +720,7 @@ def process_video(
                 dub_voice_volume=dub_voice_volume,
                 dub_source_volume=dub_source_volume,
                 dub_mix_mode=dub_mix_mode,
-                output_video_name="video_sub_viet_long_tieng.mp4" if burn_sub else "video_long_tieng.mp4",
+                output_video_name="video_long_tieng.mp4",
                 log_cb=log_cb,
             )
             if burn_sub and dubbed.get("dub_srt"):

@@ -155,6 +155,40 @@ class TranslatorTests(unittest.TestCase):
 
         self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
 
+    def test_ai_prompt_covers_pronouns_punctuation_and_batch_context(self):
+        prompt = translator._build_ai_system_prompt("vi", "[[[DUBBING_SEGMENT_SPLIT]]]")
+        self.assertIn("XƯNG HÔ", prompt)
+        self.assertIn("NGẮT NGHỈ", prompt)
+        self.assertIn("dấu phẩy", prompt)
+        self.assertEqual(translator._clean_translated_line("Xin chào ,   anh ơi !"), "Xin chào, anh ơi!")
+
+        seen_users = []
+
+        def fake_post(_url, headers=None, json=None, timeout=None):
+            user_msg = json["messages"][1]["content"]
+            seen_users.append(user_msg)
+            body = user_msg.split("[NỘI DUNG CẦN DỊCH — TRẢ VỀ ĐÚNG CÁC ĐOẠN NÀY]\n")[-1]
+            count = len(body.split(translator._SEGMENT_SEPARATOR))
+            resp = unittest.mock.Mock()
+            resp.json.return_value = {
+                "choices": [{"message": {"content": translator._SEGMENT_SEPARATOR.join(f"vi_{i}" for i in range(count))}}]
+            }
+            return resp
+
+        segs = [{"start": float(i), "end": float(i + 0.8), "text": f"line_{i}"} for i in range(52)]
+        with patch.dict("os.environ", {
+            "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1",
+            "AI_TRANSLATION_API_KEY": "test-key",
+            "AI_TRANSLATION_MODEL": "test-model",
+        }, clear=False), patch.object(translator.requests, "post", side_effect=fake_post), \
+                patch.object(translator.time, "sleep"):
+            result = translator.translate(segs)
+
+        self.assertEqual(len(result), 52)
+        self.assertEqual(len(seen_users), 2)
+        self.assertIn("[NGỮ CẢNH CÁC CÂU TRƯỚC", seen_users[1])
+        self.assertIn("vi_49", seen_users[1])
+
 
 if __name__ == "__main__":
     unittest.main()

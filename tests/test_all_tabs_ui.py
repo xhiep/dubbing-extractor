@@ -194,6 +194,41 @@ class AllTabsEndToEndTests(unittest.TestCase):
         self.assertEqual(win.log.toPlainText(), "")
         win.deleteLater()
 
+    def test_playback_emits_video_frame_on_load_and_seek_without_play(self):
+        import time
+        from PySide6.QtMultimedia import QVideoSink
+        from src.timeline.mixer import TimelineAudioMixer
+        from src.timeline.model import Project
+        from src.timeline.playback import SyncPlaybackEngine
+
+        sample_mp4 = Path("data/sample/test.mp4")
+        self.assertTrue(sample_mp4.exists())
+        with tempfile.TemporaryDirectory() as tmp:
+            engine = SyncPlaybackEngine()
+            sink = QVideoSink()
+            engine.set_video_output(sink)
+            frames = []
+            sink.videoFrameChanged.connect(lambda f: frames.append(f.isValid()))
+            mixer = TimelineAudioMixer(Project(video="test.mp4"), Path(tmp), Path(tmp))
+            engine.load_media(sample_mp4, mixer, 10_000)
+
+            deadline = time.perf_counter() + 2.0
+            while not frames and time.perf_counter() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            self.assertGreater(len(frames), 0)
+            before = len(frames)
+
+            engine.seek(4500)
+            deadline = time.perf_counter() + 1.5
+            while len(frames) == before and time.perf_counter() < deadline:
+                QApplication.processEvents()
+                time.sleep(0.01)
+            self.assertGreater(len(frames), before)
+            self.assertFalse(engine.playing)
+            engine.unload()
+            QApplication.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()
