@@ -301,7 +301,7 @@ class TimelineEditor(QWidget):
         header.addStretch()
 
         self.status = QLabel("Chưa tải timeline")
-        self.status.setObjectName("muted")
+        self.status.setObjectName("statusIdle")
         self.status.setAccessibleName("Trạng thái timeline")
         header.addWidget(self.status)
 
@@ -366,13 +366,13 @@ class TimelineEditor(QWidget):
 
         self.video_widget = QVideoWidget()
         self.video_widget.setMinimumSize(360, 180)
-        self.video_widget.setStyleSheet("background:#0b1320; border-radius:12px;")
+        self.video_widget.setStyleSheet("background:#0b1320; border-radius:16px;")
         self.playback.set_video_output(self.video_widget)
         center_l.addWidget(self.video_widget, 1)
 
-        compact_btn_qss = "padding:6px 9px; border-radius:10px; font-size:12px; min-height:16px;"
+        compact_btn_qss = "padding:5px 8px; border-radius:12px; font-size:11.5px; min-height:16px;"
         transport = QHBoxLayout()
-        transport.setSpacing(4)
+        transport.setSpacing(3)
         self.play_btn = QPushButton("Phát")
         self.play_btn.setObjectName("primaryButton")
         self.play_btn.setStyleSheet(compact_btn_qss)
@@ -530,13 +530,13 @@ class TimelineEditor(QWidget):
         insp_l.addLayout(form)
         insp_l.addStretch()
         top_split.addWidget(insp_box)
-        top_split.setSizes([215, 625, 255])
+        top_split.setSizes([205, 650, 250])
 
         # Bottom multi-track timeline container
         bottom_box = QFrame()
-        bottom_box.setStyleSheet("background:#0d1522; border-radius:16px; border:1px solid #22334b;")
+        bottom_box.setStyleSheet("background:#0d1522; border-radius:20px; border:1px solid rgba(255,255,255,36);")
         bottom_l = QVBoxLayout(bottom_box)
-        bottom_l.setContentsMargins(4, 4, 4, 6)
+        bottom_l.setContentsMargins(6, 6, 6, 8)
         bottom_l.setSpacing(4)
 
         self.canvas = TimelineCanvas()

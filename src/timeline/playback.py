@@ -122,6 +122,11 @@ class SyncPlaybackEngine(QObject):
         self.playhead_ms = 0
         self.positionChanged.emit(0)
 
+    def unload(self) -> None:
+        self.stop()
+        self.mixer = None
+        self.video_player.setSource(QUrl())
+
     def seek(self, ms: int) -> None:
         ms = max(0, min(self.duration_ms, int(ms)))
         self.playhead_ms = ms

@@ -282,24 +282,30 @@ class TimelineCanvas(QWidget):
             is_yellow = clip.id in overlap_ids
 
             if clip.mute or track_muted:
-                fill = QColor("#4c353a")
+                fill = QColor("#3e3139")
                 border = QColor("#8e5a63")
             elif is_red:
-                fill = QColor("#6e2932")
-                border = QColor("#ef5350")
+                fill = QColor("#7a242d")
+                border = QColor("#ff453a")
             elif is_yellow:
-                fill = QColor("#5d4b24")
-                border = QColor("#f5b041")
+                fill = QColor("#634c1d")
+                border = QColor("#ffd60a")
             else:
-                fill = QColor("#215874")
-                border = QColor("#48a9d6")
+                fill = QColor("#175680")
+                border = QColor("#3ea8f4")
 
             if is_sel:
-                border = QColor("#f8fafc")
+                border = QColor("#ffffff")
 
+            p.setRenderHint(QPainter.Antialiasing, True)
             p.setBrush(fill)
             p.setPen(QPen(border, 2 if is_sel else 1))
-            p.drawRoundedRect(rect, 5, 5)
+            p.drawRoundedRect(rect, 8, 8)
+            # Subtle Liquid Glass specular top rim
+            if rect.width() > 14:
+                p.setPen(QPen(QColor(255, 255, 255, 68), 1))
+                p.drawLine(QPointF(rect.left() + 6, rect.top() + 1.2), QPointF(rect.right() - 6, rect.top() + 1.2))
+            p.setRenderHint(QPainter.Antialiasing, False)
 
             # Clip waveform peaks inside visible portion of clip
             peaks = self.clip_peaks.get(clip.raw_audio)
