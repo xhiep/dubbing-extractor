@@ -57,9 +57,13 @@ dubbing-extractor-v2/
 │   │   │   └── subtitle_burner.py    # Burn subs to video
 │   │   │
 │   │   └── gui/
-│   │       └── app_window.py         # Legacy Tkinter GUI
-│   ├── qt_app.py                     # Current PySide6 shell
-│   └── timeline/                     # Timeline editor domain/UI (v1.1)
+│   │       └── app_window.py         # Legacy Tkinter GUI (deprecated)
+│   ├── qt_app.py                     # Current PySide6 shell (StudioWindow)
+│   ├── views/
+│   │   ├── timeline_editor.py        # CapCut-style multi-track timeline editor
+│   │   ├── timeline_canvas.py        # Virtualized multi-track canvas (V1/S1/A1/A2)
+│   │   └── log_view.py               # Legacy view helper
+│   └── timeline/                     # Pure-Python domain, peaks, proxy, mixer, playback, export
 │   │
 │   ├── utils/
 │   │   ├── logger.py         # Logging utilities

@@ -19,15 +19,15 @@ venv\Scripts\python.exe main.py
 - Dùng PowerShell để gọi: `powershell.exe -Command "& 'C:\Users\xhiep\Downloads\dubbing-extractor\bin\ffmpeg\ffmpeg.exe' ..."`
 
 ## Cấu trúc chính
-- `main.py` — legacy entry point; launches the current Qt shell
-- `src/qt_app.py` — current PySide6 window and stable tabs
-- `src/views/` — tab UI components (LogView, DubView, SourceView, AdjustView) - Phase 5
-- `src/controllers/` — event handlers (Phase 2 extraction)
-- `src/modules/workflow.py` — pipeline xử lý video (download → transcribe → translate → render, ~567 dòng)
-- `src/modules/tts/` — VieNeu-TTS lồng tiếng tiếng Việt
-- `src/components/` — custom UI components (Card, Button, Input, TextArea...)
-- `src/utils/ui_helpers.py` — pure UI geometry helper functions (Phase 3 extraction)
-- `src/utils/logger.py` — structured logging with rotation (Phase 4)
+- `main.py` — entry point; launches the PySide6 Qt shell (`src/qt_app.py`)
+- `src/qt_app.py` — `StudioWindow` PySide6 shell và các tab chính (`Xử lý`, `Xem trước`, `Lồng tiếng`, `Chỉnh lồng tiếng`, `Nhật ký`)
+- `src/views/timeline_editor.py` & `src/views/timeline_canvas.py` — editor timeline đa track kiểu CapCut (V1, S1, A1, A2, waveform, inspector, playback đồng bộ)
+- `src/timeline/` — domain thuần Python & media engines (`model.py`, `commands.py`, `autofit.py`, `snapping.py`, `peaks.py`, `proxy.py`, `mixer.py`, `playback.py`, `export.py`)
+- `src/views/log_view.py`, `src/controllers/`, `src/helpers/` — các view/controller/helper phụ trợ
+- `src/modules/workflow.py` — pipeline xử lý video (download → transcribe → translate → render)
+- `src/modules/tts/` — VoiceStudio / VieNeu-TTS + `audio_dubber.py` (xuất audio/video/SRT cho cả v1 & v2)
+- `src/components/` — custom UI components
+- `src/utils/logger.py` — structured logging with rotation
 
 ## Pipeline workflow (process_video)
 Bước 1: Tải video (yt-dlp) hoặc dùng file local
@@ -96,4 +96,10 @@ Backup đã có tại: `C:\Users\xhiep\Downloads\dubbing-extractor-backup-202604
 
 ## Timeline editor v1.1
 
-Current branch feature/timeline-editor. Continue from .planning/SESSION-NEXT.md. New editor: src/views/timeline_editor.py; old timeline remains fallback.
+Current branch `feature/timeline-editor`. Multi-track CapCut-style editor is implemented in `src/timeline/` + `src/views/timeline_editor.py` + `src/views/timeline_canvas.py`, mounted in `src/qt_app.py` (`_dub_timeline_page` kept as fallback).
+
+📝 Lesson learned:
+- Thiết bị audio Windows WASAPI mặc định từ chối `24kHz mono Int16` (`48kHz stereo Float32` là `preferredFormat()`); playback mixer cần xuất theo `preferredFormat()`.
+- Sửa drift bằng `QMediaPlayer.setPosition()` liên tục gây re-seek khựng video; dùng `QAudioSink` master clock (`processedUSecs() - latency`) + `setPlaybackRate(0.98..1.02)` theo EMA giữ drift <=40ms qua 5 phút chỉ với 1 lần điều chỉnh.
+- `numpy.load(..., mmap_mode="r")` giữ file lock `WinError 32` trên Windows nếu dtype trùng khớp; mảng peaks kích thước nhỏ nên load trực tiếp vào RAM.
+- Tách rạch ròi `Clip.start_ms` và `target.{start_ms, end_ms}` trong domain model v2 để giữ nguyên cửa sổ subtitle gốc khi kéo/trim/autofit clip.
