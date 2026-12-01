@@ -33,6 +33,7 @@ from .helpers.preview_helpers import (
     load_render_meta, parse_srt_segments, render_local_preview_composite,
     resolve_latest_srt_output, wrap_preview_text, extract_local_preview_frame,
 )
+from .views.timeline_editor import TimelineEditor
 
 
 def build_options(values: dict[str, Any]) -> dict[str, Any]:
@@ -231,7 +232,8 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._studio_page())
         self.pages.addWidget(self._preview_page())
         self.pages.addWidget(self._voice_page())
-        self.pages.addWidget(self._dub_timeline_page())
+        self.timeline_editor = TimelineEditor(self.config)
+        self.pages.addWidget(self.timeline_editor)
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
