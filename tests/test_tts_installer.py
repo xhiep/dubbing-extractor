@@ -1,11 +1,9 @@
-"""Regression tests for the installable VieNeu v3 default."""
+"""Regression tests for VoiceStudio-only lean installer & required packages."""
 import importlib.util
 import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
-
-from src.modules.tts import vieneu_engine
 
 
 INSTALLER_PATH = Path(__file__).parents[1] / "scripts" / "installer.py"
@@ -15,14 +13,14 @@ INSTALLER_SPEC.loader.exec_module(installer)
 
 
 class TtsInstallerTests(unittest.TestCase):
-    def test_v3turbo_is_the_default_without_legacy_kwargs(self):
-        self.assertEqual(vieneu_engine.DEFAULT_ENGINE_MODE, "v3turbo")
-        self.assertEqual(
-            vieneu_engine._build_engine_kwargs("v3turbo", "", "", ""),
-            {"mode": "v3turbo"},
-        )
+    def test_requirements_exclude_legacy_vieneu_and_web_bloat(self):
+        req_text = Path("requirements.txt").read_text(encoding="utf-8")
+        for banned in ("vieneu", "lmdeploy", "gradio", "fastapi", "ray", "librosa"):
+            self.assertNotIn(banned, req_text)
+        for required in ("openai-whisper", "yt-dlp", "opencv-python-headless", "numpy", "requests", "psutil", "PySide6"):
+            self.assertIn(required, req_text)
 
-    def test_fallback_installs_pinned_vieneu_from_pypi(self):
+    def test_installer_enforces_required_packages_and_imports(self):
         commands = []
 
         def fake_run(command, **_kwargs):
@@ -34,12 +32,15 @@ class TtsInstallerTests(unittest.TestCase):
             patch.object(installer, "info"),
             patch.object(installer, "ok"),
             patch.object(installer, "warn"),
+            patch.object(installer, "err"),
         ):
-            self.assertTrue(installer._install_fallback({}))
+            self.assertTrue(installer._install_required_packages({}))
+            self.assertTrue(installer.verify_required_imports({}))
 
-        vieneu_command = commands[-1]
-        self.assertIn(installer.VIENEU_PACKAGE, vieneu_command)
-        self.assertNotIn("--extra-index-url", vieneu_command)
+        installed = " ".join(" ".join(c) for c in commands)
+        for pkg in ("openai-whisper", "yt-dlp", "opencv-python-headless", "numpy", "requests", "psutil", "PySide6"):
+            self.assertIn(pkg, installed)
+        self.assertNotIn("vieneu", installed)
 
 
 if __name__ == "__main__":

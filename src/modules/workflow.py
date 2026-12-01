@@ -21,7 +21,6 @@ from .video_processing.subtitle_detector import detect_sub_events
 from .video_processing.video_encoder import render_clean_video
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
-from .tts.vieneu_engine import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
 from ..config import config
@@ -514,8 +513,8 @@ def step7_dub(
     dub_segments: list,
     out_dir: str,
     dub_mode: str = "preset",
-    dub_backend_mode: str = "v3turbo",
-    dub_remote_api_base: str = "http://localhost:23333/v1",
+    dub_backend_mode: str = "voicestudio",
+    dub_remote_api_base: str = "http://127.0.0.1:3900",
     dub_preset_voice: str = "",
     dub_ref_audio: str = "",
     dub_ref_text: str = "",
@@ -525,7 +524,7 @@ def step7_dub(
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Path]:
-    """Dub video with Vietnamese voice using VieNeu-TTS.
+    """Dub video with Vietnamese voice using VoiceStudio.
 
     Synthesizes Vietnamese speech for each subtitle segment and mixes it with
     the original video audio. Supports preset voices and voice cloning.
@@ -600,8 +599,8 @@ def process_video(
     blur_power: int = 4,
     enable_dub: bool = False,
     dub_mode: str = "preset",
-    dub_backend_mode: str = "v3turbo",
-    dub_remote_api_base: str = "http://localhost:23333/v1",
+    dub_backend_mode: str = "voicestudio",
+    dub_remote_api_base: str = "http://127.0.0.1:3900",
     dub_preset_voice: str = "",
     dub_ref_audio: str = "",
     dub_ref_text: str = "",
@@ -755,7 +754,6 @@ def process_video(
         return None
 
     finally:
-        release_tts_resources()
         gc.collect()
         try:
             import torch

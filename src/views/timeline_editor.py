@@ -36,11 +36,11 @@ from PySide6.QtWidgets import (
 from ..helpers.preview_helpers import resolve_latest_srt_output
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
+    get_voicestudio_error,
     is_voicestudio_available,
     list_preset_voices,
     synthesize_speech as synthesize_voicestudio_speech,
 )
-from ..modules.tts.vieneu_engine import synthesize_speech as synthesize_vieneu_speech
 from ..modules.video_processing.ffmpeg_wrapper import probe_duration
 from ..timeline.commands import (
     CommandStack,
@@ -232,26 +232,18 @@ class RegenerateVoiceWorker(QObject):
             out_path = self.dub_dir / out_name
             api_base = str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
             voice = str(self.config.get("dub_preset_voice", "") or "")
-            if is_voicestudio_available(api_base):
-                if not voice:
-                    voices = list_preset_voices(api_base)
-                    voice = voices[0] if voices else ""
-                synthesize_voicestudio_speech(
-                    text=text,
-                    out_path=out_path,
-                    mode="preset",
-                    preset_voice=voice,
-                    remote_api_base=api_base,
-                )
-            else:
-                synthesize_vieneu_speech(
-                    text=text,
-                    out_path=out_path,
-                    mode=str(self.config.get("dub_mode", "preset") or "preset"),
-                    preset_voice=voice,
-                    ref_audio=str(self.config.get("dub_ref_audio", "") or ""),
-                    ref_text=str(self.config.get("dub_ref_text", "") or ""),
-                )
+            if not is_voicestudio_available(api_base):
+                raise RuntimeError(f"VoiceStudio chưa sẵn sàng: {get_voicestudio_error(api_base)}")
+            if not voice:
+                voices = list_preset_voices(api_base)
+                voice = voices[0] if voices else ""
+            synthesize_voicestudio_speech(
+                text=text,
+                out_path=out_path,
+                mode="preset",
+                preset_voice=voice,
+                remote_api_base=api_base,
+            )
             dur_ms = max(40, int(round(probe_duration(out_path) * 1000.0)))
             self.done.emit(self.clip_id, out_name, dur_ms)
         except Exception as exc:
