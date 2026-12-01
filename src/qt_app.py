@@ -9,17 +9,16 @@ import json
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, QTimer, Qt, Signal, QUrl
-from PySide6.QtGui import QColor, QPalette, QPixmap
+from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, QSize, QTimer, Qt, Signal, QUrl
+from PySide6.QtGui import QColor, QPainterPath, QPalette, QPixmap, QRegion
 from PySide6.QtMultimedia import QAudioOutput, QMediaPlayer
 from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
-    QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QPushButton, QSlider, QSpinBox, QStackedWidget, QTextEdit, QTableWidget,
-    QTableWidgetItem,
-    QStyle,
-    QVBoxLayout, QWidget,
+    QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSlider, QSpinBox,
+    QStackedWidget, QStyledItemDelegate, QTextEdit, QTableWidget, QTableWidgetItem,
+    QStyle, QVBoxLayout, QWidget,
 )
 
 from .components.machine_status import collect_machine_status
@@ -92,10 +91,38 @@ class GlassPanel(QFrame):
         super().__init__(parent)
         self.setObjectName("glassProminent" if prominent else "glassPanel")
         shadow = QGraphicsDropShadowEffect(self)
-        shadow.setBlurRadius(28 if prominent else 22)
+        shadow.setBlurRadius(30 if prominent else 22)
         shadow.setOffset(0, 8 if prominent else 5)
-        shadow.setColor(QColor(15, 35, 72, 26 if prominent else 18))
+        shadow.setColor(QColor(15, 35, 72, 24 if prominent else 16))
         self.setGraphicsEffect(shadow)
+
+
+class _ComboPopupFilter(QObject):
+    """Ensure QComboBox popup window stays translucent with clean rounded corners on Windows."""
+
+    def eventFilter(self, obj, event):
+        if event.type() in (QEvent.Show, QEvent.Resize):
+            obj.setAttribute(Qt.WA_TranslucentBackground, True)
+            pal = obj.palette()
+            pal.setColor(QPalette.Window, Qt.transparent)
+            obj.setPalette(pal)
+            path = QPainterPath()
+            path.addRoundedRect(QRectF(obj.rect()), 16, 16)
+            obj.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        return False
+
+
+def style_combo_popup(combo: QComboBox) -> QComboBox:
+    """Apply rounded translucent Apple-style popup framing on Windows Qt6."""
+    combo.setItemDelegate(QStyledItemDelegate(combo))
+    view = combo.view()
+    view.setAttribute(Qt.WA_StyledBackground, True)
+    popup = view.window()
+    popup.setWindowFlags(Qt.Popup | Qt.FramelessWindowHint | Qt.NoDropShadowWindowHint)
+    popup.setAttribute(Qt.WA_TranslucentBackground, True)
+    popup_filter = _ComboPopupFilter(popup)
+    popup.installEventFilter(popup_filter)
+    return combo
 
 
 class Worker(QObject):
@@ -244,9 +271,25 @@ class StudioWindow(QMainWindow):
         layout.addLayout(content, 1)
 
     def _switch_page(self, index: int):
+        prev_index = self.pages.currentIndex()
         self.pages.setCurrentIndex(index)
         if index == 3 and self.timeline_editor.project is None:
             self.timeline_editor.load()
+        if prev_index == index or index == 3:
+            return
+        page = self.pages.widget(index)
+        if page is None or not page.isVisible():
+            return
+        effect = QGraphicsOpacityEffect(page)
+        page.setGraphicsEffect(effect)
+        anim = QPropertyAnimation(effect, b"opacity", self)
+        anim.setDuration(190)
+        anim.setStartValue(0.35)
+        anim.setEndValue(1.0)
+        anim.setEasingCurve(QEasingCurve.OutCubic)
+        anim.finished.connect(lambda p=page: p.setGraphicsEffect(None))
+        self._page_anim = anim
+        anim.start()
 
     def _title(self, title, text):
         box = QWidget()
@@ -262,9 +305,12 @@ class StudioWindow(QMainWindow):
         return box
 
     def _set_icon(self, button, icon_type):
-        """Use platform-standard icons instead of emoji or text glyph stand-ins."""
+        """Use platform-standard icons with clean spacing before button text."""
         button.setIcon(self.style().standardIcon(icon_type))
-        button.setIconSize(button.iconSize())
+        button.setIconSize(QSize(15, 15))
+        text = button.text().lstrip()
+        if text:
+            button.setText(f" {text}")
 
     def _studio_page(self):
         page = QWidget()
@@ -273,12 +319,15 @@ class StudioWindow(QMainWindow):
         canvas = QWidget()
         grid = QGridLayout(canvas)
         grid.setContentsMargins(0, 0, 0, 0)
-        grid.setSpacing(14)
+        grid.setSpacing(16)
+        grid.setColumnStretch(0, 3)
+        grid.setColumnStretch(1, 2)
         source = GlassPanel(prominent=True)
         source_layout = QVBoxLayout(source)
         source_layout.setContentsMargins(22, 22, 22, 22)
         source_layout.addWidget(self._title("Nguồn video", "Dán liên kết hoặc chọn video trong máy."))
         row = QHBoxLayout()
+        row.setSpacing(10)
         self.source = QLineEdit(self.config.get("source_input", ""))
         self.source.setPlaceholderText("YouTube, Bilibili, Douyin hoặc đường dẫn video")
         row.addWidget(self.source, 1)
@@ -294,10 +343,12 @@ class StudioWindow(QMainWindow):
         render_layout.setContentsMargins(22, 22, 22, 22)
         render_layout.addWidget(self._title("Xuất video", "Thông số áp dụng sau khi tải, video nguồn không bị thay đổi."))
         form = QGridLayout()
-        self.model = QComboBox()
+        form.setHorizontalSpacing(18)
+        form.setVerticalSpacing(8)
+        self.model = style_combo_popup(QComboBox())
         self.model.addItems(["tiny", "base", "small", "medium", "large"])
         self.model.setCurrentText(self.config.get("whisper_model", "base"))
-        self.cover = QComboBox()
+        self.cover = style_combo_popup(QComboBox())
         self.cover.addItem("Làm mờ phụ đề gốc", "blur")
         self.cover.addItem("Thanh đen", "blackbar")
         self.cover.addItem("Giữ phụ đề gốc", "none")
@@ -348,6 +399,8 @@ class StudioWindow(QMainWindow):
         self.ai_enabled.setChecked(bool(self.config.get("ai_translation_enabled", False)))
         ai_layout.addWidget(self.ai_enabled)
         ai_form = QGridLayout()
+        ai_form.setHorizontalSpacing(16)
+        ai_form.setVerticalSpacing(8)
         self.ai_base_url = QLineEdit(self.config.get("ai_translation_base_url", "http://localhost:20128/v1"))
         self.ai_base_url.setPlaceholderText("http://localhost:20128/v1")
         self.ai_model = QLineEdit(self.config.get("ai_translation_model", ""))
@@ -379,8 +432,9 @@ class StudioWindow(QMainWindow):
         self.dub.setChecked(bool(self.config.get("enable_dub", False)))
         card_layout.addWidget(self.dub)
         row = QHBoxLayout()
+        row.setSpacing(10)
         row.addWidget(QLabel("Giọng VoiceStudio"))
-        self.voice = QComboBox()
+        self.voice = style_combo_popup(QComboBox())
         self.voice.setEditable(True)
         row.addWidget(self.voice, 1)
         refresh = QPushButton("Tải lại giọng")
@@ -946,19 +1000,19 @@ QWidget { color:#0f1d32; font-family:'SF Pro Display','Segoe UI Variable','Segoe
 }
 #glassPanel, #glassProminent {
   background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(255,255,255,244), stop:0.14 rgba(249,252,255,222), stop:1 rgba(238,246,255,204));
+    stop:0 rgba(255,255,255,248), stop:0.12 rgba(249,252,255,222), stop:1 rgba(238,246,255,204));
   border:1px solid rgba(255,255,255,248);
   border-radius:24px;
 }
 #glassProminent {
   background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(255,255,255,252), stop:0.16 rgba(252,254,255,238), stop:1 rgba(244,249,255,224));
+    stop:0 rgba(255,255,255,254), stop:0.14 rgba(252,254,255,240), stop:1 rgba(244,249,255,226));
 }
 #sidebar {
   background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(22,33,54,238), stop:0.5 rgba(16,26,44,242), stop:1 rgba(11,18,32,248));
-  border:1px solid rgba(255,255,255,58);
-  border-radius:26px;
+    stop:0 rgba(24,36,58,238), stop:0.5 rgba(16,26,44,242), stop:1 rgba(11,18,32,248));
+  border:1px solid rgba(255,255,255,66);
+  border-radius:28px;
 }
 #brand { color:#ffffff; font-size:25px; font-weight:700; letter-spacing:-0.8px; }
 #eyebrow { color:#7ab8ff; font-size:10px; font-weight:700; letter-spacing:1.6px; }
@@ -966,70 +1020,82 @@ QWidget { color:#0f1d32; font-family:'SF Pro Display','Segoe UI Variable','Segoe
 #muted { color:#5a6e87; }
 #machine {
   color:#2b4160; font-size:11px; font-family:Consolas,'Segoe UI';
-  background:rgba(255,255,255,196); border:1px solid rgba(255,255,255,240);
-  border-radius:16px; padding:8px 14px; min-width:236px;
+  background:rgba(255,255,255,204); border:1px solid rgba(255,255,255,248);
+  border-radius:18px; padding:8px 14px; min-width:236px;
 }
 #sectionTitle { font-size:17px; font-weight:650; color:#0f1d32; }
 #statusIdle {
   background:rgba(10,132,255,20); color:#0058cc;
-  border:1px solid rgba(10,132,255,46); border-radius:14px;
-  padding:8px 12px; font-weight:600;
+  border:1px solid rgba(10,132,255,46); border-radius:16px;
+  padding:8px 14px; font-weight:600;
 }
 #navButton {
   color:#b6c6dc; background:transparent; border:1px solid transparent;
   border-radius:16px; text-align:left; padding:11px 14px; font-weight:600;
 }
 #navButton:hover {
-  background:rgba(255,255,255,24); border:1px solid rgba(255,255,255,34); color:#ffffff;
+  background:rgba(255,255,255,26); border:1px solid rgba(255,255,255,42); color:#ffffff;
 }
 #navButton:checked {
   color:#ffffff;
   background:qlineargradient(x1:0,y1:0,x2:1,y2:1,
-    stop:0 rgba(255,255,255,52), stop:1 rgba(10,132,255,78));
-  border:1px solid rgba(255,255,255,95);
+    stop:0 rgba(255,255,255,58), stop:1 rgba(10,132,255,86));
+  border:1px solid rgba(255,255,255,110);
 }
 QLineEdit, QComboBox, QAbstractSpinBox {
-  background:rgba(255,255,255,220); border:1px solid rgba(188,208,233,205);
-  border-radius:14px; padding:8px 13px; min-height:20px;
+  background:rgba(255,255,255,228); border:1px solid rgba(188,208,233,210);
+  border-radius:14px; padding:8px 14px; min-height:20px;
   selection-background-color:#0a84ff; color:#0f1d32;
 }
+QComboBox { padding-right:34px; combobox-popup:0; }
+QAbstractSpinBox { padding-right:30px; }
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {
-  border:2px solid #0a84ff; padding:7px 12px; background:#ffffff;
+  border:2px solid #0a84ff; padding:7px 13px; background:#ffffff;
 }
+QComboBox:focus { padding-right:33px; }
+QAbstractSpinBox:focus { padding-right:29px; }
 QComboBox::drop-down {
-  width:34px; border:0; border-left:1px solid rgba(196,214,236,170);
-  border-top-right-radius:13px; border-bottom-right-radius:13px;
-  background:rgba(232,242,255,190);
+  subcontrol-origin:padding; subcontrol-position:center right;
+  width:28px; margin-right:4px; border:0; border-radius:10px;
+  background:transparent;
 }
-QComboBox::drop-down:hover { background:rgba(212,231,255,220); }
-QComboBox::down-arrow { image:url(__ICON_DIR__/chevron-down.svg); width:9px; height:6px; }
+QComboBox::drop-down:hover { background:rgba(10,132,255,24); }
+QComboBox::down-arrow { image:url(__ICON_DIR__/chevron-down.svg); width:10px; height:7px; }
 QComboBox QLineEdit { background:transparent; border:0; border-radius:0; padding:0; }
+QComboBoxPrivateContainer {
+  background:transparent; border:0;
+}
 QComboBox QAbstractItemView, QComboBox QListView {
-  background:rgba(249,252,255,248); border:1px solid #b6cae0; border-radius:16px;
-  outline:0; padding:6px; color:#0f1d32;
-  selection-background-color:#d7e9ff; selection-color:#004eb3;
+  background:rgba(252,254,255,246); border:1px solid rgba(176,199,226,230); border-radius:16px;
+  outline:0; padding:6px; margin-top:4px; color:#0f1d32;
+  selection-background-color:#dcebff; selection-color:#004eb3;
+  show-decoration-selected:1;
 }
 QComboBox QAbstractItemView::item, QComboBox QListView::item {
-  min-height:30px; border-radius:10px; padding:3px 10px;
+  min-height:32px; border-radius:10px; padding:4px 12px; margin:1px 0;
 }
-QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover { background:#eaf3ff; }
-QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected { background:#d0e5ff; color:#0046a3; }
+QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover {
+  background:rgba(10,132,255,22); color:#0f1d32;
+}
+QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {
+  background:#d6e9ff; color:#0049ad;
+}
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
-  width:26px; border:0; border-left:1px solid rgba(196,214,236,165);
-  background:rgba(232,242,255,180);
+  subcontrol-origin:border; width:24px; border:0; margin:2px 4px 2px 0;
+  border-radius:7px; background:rgba(232,242,255,190);
 }
-QAbstractSpinBox::up-button { border-top-right-radius:12px; image:url(__ICON_DIR__/chevron-up.svg); }
-QAbstractSpinBox::down-button { border-bottom-right-radius:12px; image:url(__ICON_DIR__/chevron-down.svg); }
-QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background:#d4e7ff; }
+QAbstractSpinBox::up-button { subcontrol-position:top right; image:url(__ICON_DIR__/chevron-up.svg); }
+QAbstractSpinBox::down-button { subcontrol-position:bottom right; image:url(__ICON_DIR__/chevron-down.svg); }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background:rgba(10,132,255,36); }
 QCheckBox { spacing:9px; font-weight:550; color:#19304d; }
 QCheckBox::indicator {
   width:20px; height:20px; border:1px solid #a8bdd6; border-radius:7px;
-  background:rgba(255,255,255,230);
+  background:rgba(255,255,255,235);
 }
 QCheckBox::indicator:hover { border-color:#0a84ff; }
 QCheckBox::indicator:checked { background:#0a84ff; border-color:#0a84ff; }
-QPushButton { border:0; border-radius:16px; padding:9px 16px; font-weight:650; }
-QPushButton::icon { margin-right:5px; }
+QPushButton { border:0; border-radius:18px; padding:9px 18px; font-weight:650; }
+QPushButton::icon { margin-right:6px; }
 #primaryButton {
   color:#ffffff;
   background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a8dff, stop:1 #006be6);

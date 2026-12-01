@@ -326,13 +326,15 @@ class TimelineEditor(QWidget):
         # Top 3-column workspace (left clip list | center video+transport | right inspector)
         top_split = QSplitter(Qt.Horizontal)
         top_split.setChildrenCollapsible(False)
+        top_split.setHandleWidth(10)
+        top_split.setStyleSheet("QSplitter::handle { background:transparent; }")
 
         # Left panel: clip list + filter
         left_box = QFrame()
         left_box.setObjectName("glassPanel")
         left_l = QVBoxLayout(left_box)
-        left_l.setContentsMargins(10, 10, 10, 10)
-        left_l.setSpacing(6)
+        left_l.setContentsMargins(12, 12, 12, 12)
+        left_l.setSpacing(8)
         filter_row = QHBoxLayout()
         self.only_issues_chk = QCheckBox("Chỉ cụm lệch")
         self.only_issues_chk.setAccessibleName("Lọc chỉ cụm lệch")
@@ -351,10 +353,10 @@ class TimelineEditor(QWidget):
         self.clip_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.clip_list.setTextElideMode(Qt.ElideRight)
         self.clip_list.setStyleSheet(
-            "QListView { background:#f5f9ff; color:#13233a; border:1px solid #c2d2e6; "
-            "border-radius:12px; padding:4px; font-family:Consolas,'Segoe UI'; font-size:11px; }"
-            "QListView::item { padding:4px 6px; border-radius:6px; }"
-            "QListView::item:selected { background:#cfe4ff; color:#0f3f75; }"
+            "QListView { background:rgba(255,255,255,228); color:#0f1d32; border:1px solid rgba(188,208,233,210); "
+            "border-radius:14px; padding:5px; font-family:Consolas,'Segoe UI'; font-size:11px; }"
+            "QListView::item { padding:4px 8px; border-radius:8px; }"
+            "QListView::item:selected { background:#d6e9ff; color:#0049ad; }"
         )
         self.clip_list.clicked.connect(self._on_list_clicked)
         left_l.addWidget(self.clip_list, 1)
@@ -364,12 +366,12 @@ class TimelineEditor(QWidget):
         center_box = QFrame()
         center_box.setObjectName("glassPanel")
         center_l = QVBoxLayout(center_box)
-        center_l.setContentsMargins(10, 10, 10, 10)
-        center_l.setSpacing(6)
+        center_l.setContentsMargins(12, 12, 12, 12)
+        center_l.setSpacing(8)
 
         self.video_widget = QVideoWidget()
         self.video_widget.setMinimumSize(360, 180)
-        self.video_widget.setStyleSheet("background:#0b1320; border-radius:16px;")
+        self.video_widget.setStyleSheet("background:#0b1320; border-radius:14px;")
         self.playback.set_video_output(self.video_widget)
         center_l.addWidget(self.video_widget, 1)
 
@@ -485,9 +487,9 @@ class TimelineEditor(QWidget):
         self.text_edit.setFixedHeight(78)
         self.text_edit.setAccessibleName("Lời đọc clip")
         self.text_edit.setStyleSheet(
-            "QTextEdit { background:#f5f9ff; color:#13233a; border:1px solid #c2d2e6; "
-            "border-radius:12px; padding:6px 8px; }"
-            "QTextEdit:focus { border:2px solid #1976f3; background:#ffffff; }"
+            "QTextEdit { background:rgba(255,255,255,228); color:#0f1d32; border:1px solid rgba(188,208,233,210); "
+            "border-radius:14px; padding:8px 10px; }"
+            "QTextEdit:focus { border:2px solid #0a84ff; background:#ffffff; }"
         )
         self.text_edit.textChanged.connect(self._on_inspector_changed)
         insp_l.addWidget(self.text_edit)
@@ -566,6 +568,8 @@ class TimelineEditor(QWidget):
 
         main_split = QSplitter(Qt.Vertical)
         main_split.setChildrenCollapsible(False)
+        main_split.setHandleWidth(10)
+        main_split.setStyleSheet("QSplitter::handle { background:transparent; }")
         main_split.addWidget(top_split)
         main_split.addWidget(bottom_box)
         main_split.setSizes([340, 280])

@@ -72,6 +72,17 @@ class QtAppTests(unittest.TestCase):
             qt_app.launch_qt()
             mock_win_cls.return_value.showMaximized.assert_called_once()
 
+    def test_style_combo_popup_enables_translucent_rounded_menu(self):
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication, QComboBox
+        from src.qt_app import style_combo_popup
+
+        QApplication.instance() or QApplication([])
+        combo = style_combo_popup(QComboBox())
+        popup = combo.view().window()
+        self.assertTrue(popup.testAttribute(Qt.WA_TranslucentBackground))
+        self.assertTrue(bool(popup.windowFlags() & Qt.FramelessWindowHint))
+
 
 if __name__ == "__main__":
     unittest.main()
