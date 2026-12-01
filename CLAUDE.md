@@ -19,7 +19,8 @@ venv\Scripts\python.exe main.py
 - Dùng PowerShell để gọi: `powershell.exe -Command "& 'C:\Users\xhiep\Downloads\dubbing-extractor\bin\ffmpeg\ffmpeg.exe' ..."`
 
 ## Cấu trúc chính
-- `main.py` — entry point + window setup + application logic (~2,043 dòng)
+- `main.py` — legacy entry point; launches the current Qt shell
+- `src/qt_app.py` — current PySide6 window and stable tabs
 - `src/views/` — tab UI components (LogView, DubView, SourceView, AdjustView) - Phase 5
 - `src/controllers/` — event handlers (Phase 2 extraction)
 - `src/modules/workflow.py` — pipeline xử lý video (download → transcribe → translate → render, ~567 dòng)
@@ -61,13 +62,13 @@ Bước 7: Lồng tiếng VieNeu-TTS (optional)
 
 ## View Extraction (Phase 5)
 
-**Views (src/views/):**
+**Legacy Views (src/views/):**
 - Extracted all tab UI code from main.py to separate view classes
 - Each view builds and returns a configured tk.Frame
 - Views are pure UI - no business logic
 
-**Architecture:**
-- main.py: Window setup + application logic (~2,043 lines)
+**Legacy architecture:**
+- main.py: legacy Tk window code retained for reference
 - Views: Tab UI structure (LogView, DubView, SourceView, AdjustView)
 - Controllers: Event handlers (thin wrappers)
 - Modules: Business logic (workflow, TTS, downloader)
