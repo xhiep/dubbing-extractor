@@ -1,6 +1,31 @@
+"""Pure-Python timeline domain model (v2) and v1->v2 migration."""
 from __future__ import annotations
 
+import json
+import shutil
 from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+SPEED_MIN_SAFE = 0.85
+SPEED_MAX_SAFE = 1.30
+SPEED_MIN_HARD = 0.25
+SPEED_MAX_HARD = 4.0
+MIN_CLIP_DURATION_MS = 40
+
+
+def sec_to_ms(value: Any) -> int:
+    return max(0, int(round(float(value) * 1000.0)))
+
+
+def ms_to_sec(ms: int) -> float:
+    return max(0, int(ms)) / 1000.0
+
+
+def format_ms_timecode(ms: int) -> str:
+    ms = max(0, int(ms))
+    minutes, rem = divmod(ms, 60_000)
+    return f"{minutes:02d}:{rem // 1000:02d}.{rem % 1000:03d}"
 
 
 @dataclass
@@ -12,17 +37,118 @@ class Clip:
     speed: float = 1.0
     volume: float = 1.0
     mute: bool = False
-    end_ms: int | None = None
+    trim_in_ms: int = 0
+    trim_out_ms: int = 0
+    target_start_ms: int | None = None
+    target_end_ms: int | None = None
     text: str = ""
 
-    def __post_init__(self):
-        self.start_ms = max(0, int(self.start_ms)); self.raw_duration_ms = max(1, int(self.raw_duration_ms))
-        self.speed = max(0.01, float(self.speed)); self.volume = max(0.0, float(self.volume))
-        if self.end_ms is None: self.end_ms = self.start_ms + round(self.raw_duration_ms / self.speed)
-        self.end_ms = max(self.start_ms + 1, int(self.end_ms))
+    def __post_init__(self) -> None:
+        self.id = int(self.id)
+        self.start_ms = max(0, int(self.start_ms))
+        self.raw_duration_ms = max(1, int(self.raw_duration_ms))
+        self.speed = max(SPEED_MIN_HARD, min(SPEED_MAX_HARD, float(self.speed)))
+        self.volume = max(0.0, min(3.0, float(self.volume)))
+        self.mute = bool(self.mute)
+        self.trim_in_ms = max(0, int(self.trim_in_ms))
+        self.trim_out_ms = max(0, int(self.trim_out_ms))
+        if self.trim_in_ms + self.trim_out_ms >= self.raw_duration_ms:
+            self.trim_in_ms = min(self.trim_in_ms, max(0, self.raw_duration_ms - 1))
+            self.trim_out_ms = min(self.trim_out_ms, max(0, self.raw_duration_ms - 1 - self.trim_in_ms))
+        if self.target_start_ms is None:
+            self.target_start_ms = self.start_ms
+        else:
+            self.target_start_ms = max(0, int(self.target_start_ms))
+        if self.target_end_ms is None:
+            self.target_end_ms = self.target_start_ms + self.duration_ms
+        else:
+            self.target_end_ms = max(self.target_start_ms + 1, int(self.target_end_ms))
 
     @property
-    def duration_ms(self): return self.end_ms - self.start_ms
+    def trimmed_raw_ms(self) -> int:
+        return max(1, self.raw_duration_ms - self.trim_in_ms - self.trim_out_ms)
+
+    @property
+    def duration_ms(self) -> int:
+        return max(MIN_CLIP_DURATION_MS, int(round(self.trimmed_raw_ms / self.speed)))
+
+    @property
+    def end_ms(self) -> int:
+        return self.start_ms + self.duration_ms
+
+    @property
+    def target_duration_ms(self) -> int:
+        return max(1, int(self.target_end_ms) - int(self.target_start_ms))
+
+    @property
+    def overflows_target(self) -> bool:
+        return self.end_ms > int(self.target_end_ms) or self.start_ms < int(self.target_start_ms)
+
+    @property
+    def speed_warning(self) -> bool:
+        return self.speed < SPEED_MIN_SAFE or self.speed > SPEED_MAX_SAFE
+
+    def clone(self) -> "Clip":
+        return Clip(
+            id=self.id,
+            raw_audio=self.raw_audio,
+            start_ms=self.start_ms,
+            raw_duration_ms=self.raw_duration_ms,
+            speed=self.speed,
+            volume=self.volume,
+            mute=self.mute,
+            trim_in_ms=self.trim_in_ms,
+            trim_out_ms=self.trim_out_ms,
+            target_start_ms=self.target_start_ms,
+            target_end_ms=self.target_end_ms,
+            text=self.text,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "raw_audio": self.raw_audio,
+            "start_ms": self.start_ms,
+            "raw_duration_ms": self.raw_duration_ms,
+            "speed": round(self.speed, 4),
+            "volume": round(self.volume, 3),
+            "mute": self.mute,
+            "target": {
+                "start_ms": int(self.target_start_ms),
+                "end_ms": int(self.target_end_ms),
+            },
+            "text": self.text,
+        }
+        if self.trim_in_ms:
+            payload["trim_in_ms"] = self.trim_in_ms
+        if self.trim_out_ms:
+            payload["trim_out_ms"] = self.trim_out_ms
+        return payload
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], default_id: int = 1) -> "Clip":
+        target = raw.get("target") or {}
+        start_ms = int(raw.get("start_ms", target.get("start_ms", 0)))
+        t_start = target.get("start_ms", start_ms)
+        t_end = target.get("end_ms")
+        raw_dur = int(raw.get("raw_duration_ms", 1))
+        speed = float(raw.get("speed", 1.0))
+        if t_end is None:
+            t_end = int(t_start) + max(MIN_CLIP_DURATION_MS, int(round(raw_dur / max(SPEED_MIN_HARD, speed))))
+        return cls(
+            id=int(raw.get("id", default_id)),
+            raw_audio=str(raw.get("raw_audio", "")),
+            start_ms=start_ms,
+            raw_duration_ms=raw_dur,
+            speed=speed,
+            volume=float(raw.get("volume", 1.0)),
+            mute=bool(raw.get("mute", False)),
+            trim_in_ms=int(raw.get("trim_in_ms", 0)),
+            trim_out_ms=int(raw.get("trim_out_ms", 0)),
+            target_start_ms=int(t_start),
+            target_end_ms=int(t_end),
+            text=str(raw.get("text", "")),
+        )
 
 
 @dataclass
@@ -30,24 +156,194 @@ class Track:
     id: str
     type: str
     clips: list[Clip] = field(default_factory=list)
+    mute: bool = False
+    solo: bool = False
+
+    def clip_by_id(self, clip_id: int) -> Clip | None:
+        for clip in self.clips:
+            if clip.id == clip_id:
+                return clip
+        return None
+
+    def next_clip_id(self) -> int:
+        return max((clip.id for clip in self.clips), default=0) + 1
+
+    def sorted_clips(self) -> list[Clip]:
+        return sorted(self.clips, key=lambda c: (c.start_ms, c.id))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "id": self.id,
+            "type": self.type,
+            "mute": self.mute,
+            "solo": self.solo,
+            "clips": [c.to_dict() for c in self.clips],
+        }
+
+
+@dataclass
+class Marker:
+    time_ms: int
+    label: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {"time_ms": int(self.time_ms), "label": self.label}
 
 
 @dataclass
 class Project:
     video: str
     fps: float = 30.0
+    audio_track: str = ""
+    source_volume: float = 0.0
+    dub_volume: float = 1.0
+    ducking: bool = False
     tracks: list[Track] = field(default_factory=list)
+    markers: list[Marker] = field(default_factory=list)
+    scene_cuts: list[int] = field(default_factory=list)
+
+    @property
+    def dub_track(self) -> Track:
+        for track in self.tracks:
+            if track.type == "dub":
+                return track
+        track = Track(id="A2", type="dub", clips=[])
+        self.tracks.append(track)
+        return track
+
+    def audible_dub_tracks(self) -> list[Track]:
+        dub_tracks = [t for t in self.tracks if t.type == "dub"]
+        if any(t.solo for t in dub_tracks):
+            return [t for t in dub_tracks if t.solo and not t.mute]
+        return [t for t in dub_tracks if not t.mute]
+
+    def duration_ms(self, video_duration_ms: int = 0) -> int:
+        clip_end = max((c.end_ms for t in self.tracks for c in t.clips), default=0)
+        target_end = max((int(c.target_end_ms or 0) for t in self.tracks for c in t.clips), default=0)
+        return max(1, int(video_duration_ms), clip_end, target_end)
 
     @classmethod
-    def from_dict(cls, data: dict) -> "Project":
-        tracks = []
-        for raw_track in data.get("tracks", []):
-            clips = []
-            for raw in raw_track.get("clips", []):
-                target = raw.get("target", {})
-                clips.append(Clip(raw.get("id", len(clips) + 1), raw.get("raw_audio", ""), target.get("start_ms", raw.get("start_ms", 0)), raw.get("raw_duration_ms", 1), raw.get("speed", 1), raw.get("volume", 1), raw.get("mute", False), target.get("end_ms"), raw.get("text", "")))
-            tracks.append(Track(raw_track.get("id", "A2"), raw_track.get("type", "dub"), clips))
-        return cls(data.get("video", ""), float(data.get("fps", 30)), tracks)
+    def from_dict(cls, data: dict[str, Any]) -> "Project":
+        v2 = migrate_v1_dict(data)
+        tracks: list[Track] = []
+        for raw_track in v2.get("tracks", []):
+            clips = [
+                Clip.from_dict(raw_clip, default_id=idx + 1)
+                for idx, raw_clip in enumerate(raw_track.get("clips", []))
+            ]
+            tracks.append(
+                Track(
+                    id=str(raw_track.get("id", "A2")),
+                    type=str(raw_track.get("type", "dub")),
+                    clips=clips,
+                    mute=bool(raw_track.get("mute", False)),
+                    solo=bool(raw_track.get("solo", False)),
+                )
+            )
+        if not tracks:
+            tracks.append(Track(id="A2", type="dub", clips=[]))
+        markers = [
+            Marker(time_ms=max(0, int(m.get("time_ms", 0))), label=str(m.get("label", "")))
+            for m in v2.get("markers", [])
+        ]
+        scene_cuts = sorted({max(0, int(ms)) for ms in v2.get("scene_cuts", [])})
+        return cls(
+            video=str(v2.get("video", "")),
+            fps=max(1.0, float(v2.get("fps", 30.0))),
+            audio_track=str(v2.get("audio_track", "")),
+            source_volume=max(0.0, min(1.0, float(v2.get("source_volume", 0.0)))),
+            dub_volume=max(0.0, min(3.0, float(v2.get("dub_volume", 1.0)))),
+            ducking=bool(v2.get("ducking", False)),
+            tracks=tracks,
+            markers=markers,
+            scene_cuts=scene_cuts,
+        )
 
-    def to_dict(self) -> dict:
-        return {"version": 2, "video": self.video, "fps": self.fps, "tracks": [{"id": t.id, "type": t.type, "clips": [{"id": c.id, "raw_audio": c.raw_audio, "start_ms": c.start_ms, "raw_duration_ms": c.raw_duration_ms, "speed": c.speed, "volume": c.volume, "mute": c.mute, "target": {"start_ms": c.start_ms, "end_ms": c.end_ms}, "text": c.text} for c in t.clips]} for t in self.tracks]}
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": 2,
+            "video": self.video,
+            "fps": self.fps,
+            "audio_track": self.audio_track,
+            "source_volume": round(self.source_volume, 3),
+            "dub_volume": round(self.dub_volume, 3),
+            "ducking": self.ducking,
+            "tracks": [t.to_dict() for t in self.tracks],
+            "markers": [m.to_dict() for m in self.markers],
+            "scene_cuts": list(self.scene_cuts),
+        }
+
+
+def migrate_v1_dict(data: dict[str, Any]) -> dict[str, Any]:
+    """Migrate dub_timeline.json v1 -> v2 in memory (idempotent on v2)."""
+    if int(data.get("version", 1)) >= 2 or "tracks" in data:
+        return data
+    clips: list[dict[str, Any]] = []
+    for idx, entry in enumerate(data.get("entries", []), start=1):
+        start_ms = sec_to_ms(entry.get("start", 0))
+        end_ms = max(start_ms + MIN_CLIP_DURATION_MS, sec_to_ms(entry.get("end", 0)))
+        slot_ms = max(1, end_ms - start_ms)
+        raw_ms = max(1, sec_to_ms(entry.get("raw_duration", entry.get("duration", slot_ms / 1000.0))))
+        speed = max(SPEED_MIN_HARD, min(SPEED_MAX_HARD, round(raw_ms / slot_ms, 4)))
+        clips.append(
+            {
+                "id": int(entry.get("id", idx)),
+                "raw_audio": str(entry.get("raw_audio", entry.get("audio", ""))),
+                "start_ms": start_ms,
+                "raw_duration_ms": raw_ms,
+                "speed": speed,
+                "volume": 1.0,
+                "mute": False,
+                "target": {"start_ms": start_ms, "end_ms": end_ms},
+                "text": str(entry.get("text", "")),
+            }
+        )
+    return {
+        "version": 2,
+        "video": str(data.get("video", "")),
+        "fps": float(data.get("fps", 30.0)),
+        "audio_track": str(data.get("audio_track", "")),
+        "source_volume": float(data.get("source_volume", 0.0)),
+        "dub_volume": float(data.get("dub_volume", 1.0)),
+        "ducking": bool(data.get("ducking", False)),
+        "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": clips}],
+        "markers": [],
+        "scene_cuts": [],
+    }
+
+
+def load_project(path: Path, backup_v1: bool = True) -> tuple[Project, bool]:
+    """Load dub_timeline.json (v1 or v2). Returns (Project, was_migrated)."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    was_v1 = int(raw.get("version", 1)) < 2
+    if was_v1 and backup_v1:
+        bak = path.with_suffix(path.suffix + ".bak")
+        if not bak.exists():
+            shutil.copy2(path, bak)
+    project = Project.from_dict(raw)
+    if was_v1 and backup_v1:
+        save_project(project, path)
+    return project, was_v1
+
+
+def save_project(project: Project, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(project.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def find_overlapping_clip_ids(clips: list[Clip]) -> set[int]:
+    """Return clip IDs that overlap another clip on the same track (yellow warning)."""
+    ordered = sorted(clips, key=lambda c: (c.start_ms, c.id))
+    overlaps: set[int] = set()
+    for i in range(len(ordered) - 1):
+        curr = ordered[i]
+        nxt = ordered[i + 1]
+        if curr.end_ms > nxt.start_ms:
+            overlaps.add(curr.id)
+            overlaps.add(nxt.id)
+    return overlaps
+
+
+def find_red_clip_ids(clips: list[Clip]) -> set[int]:
+    """Return clip IDs whose speech exceeds their target window (red alert)."""
+    return {clip.id for clip in clips if clip.overflows_target}
