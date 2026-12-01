@@ -19,6 +19,33 @@ def _file_key(video_path: Path, tag: str) -> str:
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()[:16]
 
 
+def get_cached_proxy_path(video_path: Path | None, cache_dir: Path) -> Path | None:
+    """Return cached 480p proxy path in O(1) if it already exists."""
+    if not video_path or not video_path.exists():
+        return None
+    key = _file_key(video_path, "proxy480_g15")
+    proxy_path = cache_dir / f"proxy_480p_{key}.mp4"
+    if proxy_path.exists() and proxy_path.stat().st_size > 1024:
+        return proxy_path
+    return None
+
+
+def get_cached_scene_cuts(video_path: Path | None, cache_dir: Path, threshold: float = 0.35) -> list[int] | None:
+    """Return cached scene cuts if already computed, else None."""
+    if not video_path or not video_path.exists():
+        return []
+    key = _file_key(video_path, f"scenes_{threshold:.2f}")
+    json_path = cache_dir / f"scenes_{key}.json"
+    if json_path.exists():
+        try:
+            data = json.loads(json_path.read_text(encoding="utf-8"))
+            if isinstance(data, list):
+                return [max(0, int(x)) for x in data]
+        except Exception:
+            pass
+    return None
+
+
 def ensure_preview_proxy(
     video_path: Path,
     cache_dir: Path,
@@ -65,24 +92,22 @@ def detect_scene_cuts(
     video_path: Path,
     cache_dir: Path,
     threshold: float = 0.35,
+    source_for_decode: Path | None = None,
 ) -> list[int]:
     """Detect visual scene cuts in integer milliseconds, cached as JSON."""
     if not video_path.exists():
         return []
+    cached = get_cached_scene_cuts(video_path, cache_dir, threshold)
+    if cached is not None:
+        return cached
     cache_dir.mkdir(parents=True, exist_ok=True)
     key = _file_key(video_path, f"scenes_{threshold:.2f}")
     json_path = cache_dir / f"scenes_{key}.json"
-    if json_path.exists():
-        try:
-            data = json.loads(json_path.read_text(encoding="utf-8"))
-            if isinstance(data, list):
-                return [max(0, int(x)) for x in data]
-        except Exception:
-            pass
 
+    decode_target = source_for_decode if (source_for_decode and source_for_decode.exists()) else video_path
     cmd = [
         ffmpeg_cmd(),
-        "-i", str(video_path),
+        "-i", str(decode_target),
         "-vf", f"select='gt(scene,{threshold:.2f})',showinfo",
         "-vsync", "vfr",
         "-f", "null",

@@ -48,6 +48,7 @@ class SyncPlaybackEngine(QObject):
         self._muted_out.setVolume(0.0)
         self.video_player.setAudioOutput(self._muted_out)
         self._primed = False
+        self._current_source: Optional[Path] = None
         self.video_player.mediaStatusChanged.connect(self._on_media_status)
 
         self._timer = QTimer(self)
@@ -73,33 +74,46 @@ class SyncPlaybackEngine(QObject):
     def channels(self) -> int:
         return max(1, int(self._audio_format.channelCount() or 2))
 
+    @property
+    def current_source(self) -> Optional[Path]:
+        return self._current_source
+
     def set_video_output(self, widget) -> None:
         self.video_player.setVideoOutput(widget)
 
     def load_media(self, video_path: Path | None, mixer: TimelineAudioMixer, duration_ms: int) -> None:
-        self.stop()
+        self.pause()
         self.mixer = mixer
         self.duration_ms = max(1, int(duration_ms))
         self.playhead_ms = 0
-        self._primed = False
-        if video_path and video_path.exists():
-            self.video_player.setSource(QUrl.fromLocalFile(str(video_path.resolve())))
-        else:
-            self.video_player.setSource(QUrl())
+
+        target = video_path.resolve() if (video_path and video_path.exists()) else None
+        if target != self._current_source:
+            self._primed = False
+            self._current_source = target
+            # Replace source directly without synchronous QMediaPlayer.stop() to avoid Qt6 FFmpeg decoder deadlock.
+            self.video_player.setSource(QUrl.fromLocalFile(str(target)) if target else QUrl())
+        elif self._current_source is not None:
+            self.video_player.setPosition(0)
         self.positionChanged.emit(0)
 
     def _on_media_status(self, status: QMediaPlayer.MediaStatus) -> None:
-        # Qt6 QVideoWidget stays black in StoppedState until primed into PausedState.
+        # Defer priming out of mediaStatusChanged signal so Qt6 FFmpeg backend never re-enters deadlocks.
         if (
             not self._primed
             and not self.playing
             and status in (QMediaPlayer.LoadedMedia, QMediaPlayer.BufferedMedia)
         ):
-            self._primed = True
-            self.video_player.setPlaybackRate(1.0)
-            self.video_player.play()
-            self.video_player.pause()
-            self.video_player.setPosition(self.playhead_ms)
+            QTimer.singleShot(20, self._prime_preview_frame)
+
+    def _prime_preview_frame(self) -> None:
+        if self._primed or self.playing or not self.video_player.source().isValid():
+            return
+        self._primed = True
+        self.video_player.setPlaybackRate(1.0)
+        self.video_player.play()
+        self.video_player.pause()
+        self.video_player.setPosition(self.playhead_ms)
 
     def toggle(self) -> None:
         if self.playing:
@@ -134,14 +148,17 @@ class SyncPlaybackEngine(QObject):
 
     def stop(self) -> None:
         self.pause()
-        self.video_player.stop()
+        if self.video_player.playbackState() != QMediaPlayer.StoppedState:
+            self.video_player.pause()
+            self.video_player.setPosition(0)
         self.playhead_ms = 0
         self.positionChanged.emit(0)
 
     def unload(self) -> None:
-        self.stop()
+        self.pause()
         self.mixer = None
         self._primed = False
+        self._current_source = None
         self.video_player.setSource(QUrl())
 
     def seek(self, ms: int) -> None:

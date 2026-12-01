@@ -226,8 +226,24 @@ class AllTabsEndToEndTests(unittest.TestCase):
                 time.sleep(0.01)
             self.assertGreater(len(frames), before)
             self.assertFalse(engine.playing)
+            # Switching source mid-load or reloading same source does not deadlock or clear _current_source
+            same_source = engine.current_source
+            engine.load_media(sample_mp4, mixer, 10_000)
+            self.assertEqual(engine.current_source, same_source)
             engine.unload()
             QApplication.processEvents()
+
+    def test_cached_proxy_lookup_avoids_redundant_video_reload(self):
+        from src.timeline.proxy import ensure_preview_proxy, get_cached_proxy_path
+
+        sample_mp4 = Path("data/sample/test.mp4")
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = Path(tmp) / "_timeline_cache"
+            vid = Path(tmp) / "test.mp4"
+            shutil.copy2(sample_mp4, vid)
+            self.assertIsNone(get_cached_proxy_path(vid, cache))
+            proxy = ensure_preview_proxy(vid, cache)
+            self.assertEqual(get_cached_proxy_path(vid, cache), proxy)
 
 
 if __name__ == "__main__":

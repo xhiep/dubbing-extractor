@@ -67,7 +67,7 @@ from ..timeline.model import (
 )
 from ..timeline.peaks import extract_peaks
 from ..timeline.playback import SyncPlaybackEngine
-from ..timeline.proxy import detect_scene_cuts, ensure_preview_proxy
+from ..timeline.proxy import detect_scene_cuts, ensure_preview_proxy, get_cached_proxy_path, get_cached_scene_cuts
 from .timeline_canvas import TimelineCanvas
 
 import threading
@@ -125,9 +125,10 @@ class ClipListModel(QAbstractListModel):
 
 
 class MediaPrepWorker(QObject):
-    """Background preparation: 480p proxy, scene cuts, waveform peaks, A1 PCM memmap."""
+    """Background preparation: 480p proxy, waveform peaks, A1 PCM memmap, then scene cuts."""
 
-    ready = Signal(object)   # dict payload
+    ready = Signal(object)       # dict payload (proxy + waveforms + A1 memmap)
+    scenesReady = Signal(object) # list[int] scene cut timestamps in ms
     status = Signal(str)
 
     def __init__(self, video_path: Path, dub_dir: Path, cache_dir: Path, raw_names: list[str], need_scenes: bool) -> None:
@@ -163,19 +164,21 @@ class MediaPrepWorker(QObject):
                 if wav_path.exists():
                     clip_peaks[name] = extract_peaks(wav_path, self.cache_dir)
 
-            scenes: list[int] = []
-            if self.need_scenes and self.video_path.exists() and not self._cancelled:
-                scenes = detect_scene_cuts(self.video_path, self.cache_dir)
-
             a1_mm = ensure_pcm_f32_memmap(self.video_path, self.cache_dir) if self.video_path.exists() else None
+            cached_scenes = get_cached_scene_cuts(self.video_path, self.cache_dir) if self.need_scenes else []
             if not self._cancelled:
                 self.ready.emit({
                     "proxy": proxy,
                     "a1_peaks": a1_peaks,
                     "clip_peaks": clip_peaks,
-                    "scene_cuts": scenes,
+                    "scene_cuts": cached_scenes or [],
                     "a1_mm": a1_mm,
                 })
+
+            if self.need_scenes and cached_scenes is None and self.video_path.exists() and not self._cancelled:
+                scenes = detect_scene_cuts(self.video_path, self.cache_dir, source_for_decode=proxy)
+                if not self._cancelled and scenes:
+                    self.scenesReady.emit(scenes)
         except Exception as exc:
             self.status.emit(f"Chuẩn bị media lỗi: {exc}")
 
@@ -666,7 +669,8 @@ class TimelineEditor(QWidget):
                 sample_rate=self.playback.sample_rate,
                 channels=self.playback.channels,
             )
-            self.playback.load_media(self.video, self.mixer, self.duration_ms)
+            initial_video = get_cached_proxy_path(self.video, cache_dir) or self.video
+            self.playback.load_media(initial_video, self.mixer, self.duration_ms)
             self.canvas.set_project(project, self.duration_ms)
             self._sync_zoom_controls(self.canvas.zoom)
             self._refresh_clip_list()
@@ -690,6 +694,7 @@ class TimelineEditor(QWidget):
             )
             self._prep_worker.status.connect(self._set_status)
             self._prep_worker.ready.connect(self._on_media_ready)
+            self._prep_worker.scenesReady.connect(self._on_scenes_ready)
             self._prep_worker.start()
         except Exception as exc:
             self._set_status(f"Lỗi tải: {exc}")
@@ -707,12 +712,26 @@ class TimelineEditor(QWidget):
         if self.mixer is not None:
             self.mixer.source_audio = payload.get("a1_mm")
         proxy = payload.get("proxy")
-        if proxy and self.mixer is not None and not self.playback.playing:
+        if (
+            proxy
+            and Path(proxy).exists()
+            and self.mixer is not None
+            and not self.playback.playing
+            and self.playback.current_source != Path(proxy).resolve()
+        ):
             cur_pos = self.playback.playhead_ms
             self.playback.load_media(proxy, self.mixer, self.duration_ms)
             self.playback.seek(cur_pos)
         self.canvas.update()
         self._set_status("Sẵn sàng phát đồng bộ")
+
+    def _on_scenes_ready(self, scenes: list[int]) -> None:
+        if not self.project or not scenes or self.project.scene_cuts:
+            return
+        self.project.scene_cuts = scenes
+        if self.path:
+            save_project(self.project, self.path)
+        self.canvas.update()
 
     def save(self) -> None:
         if not self.project or not self.path:
