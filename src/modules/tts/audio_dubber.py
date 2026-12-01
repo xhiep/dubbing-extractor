@@ -353,7 +353,18 @@ def render_timeline_outputs(
     dub_volume: float = 1.35,
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Path]:
-    """Rebuild dubbed media from hand-edited timeline entries without re-running TTS."""
+    """Rebuild dubbed media from hand-edited timeline entries (v1 or v2) without re-running TTS."""
+    if int(timeline.get("version", 1)) >= 2 or "tracks" in timeline:
+        from ...timeline.export import export_timeline_project
+        from ...timeline.model import Project
+
+        project = Project.from_dict(timeline)
+        if "source_volume" not in timeline:
+            project.source_volume = source_volume
+        if "dub_volume" not in timeline:
+            project.dub_volume = dub_volume
+        return export_timeline_project(video_path, out_dir, project, log_cb=log_cb)
+
     entries = timeline.get("entries", [])
     dub_dir = out_dir / "dub_segments"
     placements: list[tuple[Path, float]] = []
