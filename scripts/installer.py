@@ -43,7 +43,7 @@ TORCH_PACKAGES = ["torch", "torchvision", "torchaudio"]
 
 REQUIRED_PACKAGES = [
     "openai-whisper==20250625",
-    "yt-dlp==2026.3.17",
+    "yt-dlp==2026.11.23",
     "opencv-python-headless==4.13.0.92",
     "numpy>=1.26,<3.0",
     "requests>=2.32.0",
