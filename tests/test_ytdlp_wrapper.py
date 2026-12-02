@@ -30,8 +30,15 @@ class CookieFormatTests(unittest.TestCase):
     def test_normalizes_bilibili_locale_url(self):
         self.assertEqual(
             ytdlp_wrapper.normalize_bilibili_url("https://www.bilibili.com/vi/video/BV1Z9xS6zEN5/?trackid=x"),
-            "https://www.bilibili.com/video/BV1Z9xS6zEN5/?trackid=x",
+            "https://www.bilibili.com/video/BV1Z9xS6zEN5/",
         )
+
+    def test_bilibili_url_keeps_part_and_drops_tracking(self):
+        self.assertEqual(
+            ytdlp_wrapper.normalize_bilibili_url("https://bilibili.com/video/BV1nisA6kEzp?p=2&vd_source=abc"),
+            "https://www.bilibili.com/video/BV1nisA6kEzp?p=2",
+        )
+        self.assertEqual(ytdlp_wrapper.normalize_bilibili_url("https://b23.tv/abc?x=1"), "https://b23.tv/abc?x=1")
 
 
 if __name__ == "__main__":

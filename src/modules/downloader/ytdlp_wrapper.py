@@ -5,6 +5,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from typing import Optional, Callable, Tuple
 
 logger = logging.getLogger(__name__)
@@ -73,8 +74,20 @@ def resolve_short_douyin_url(url: str, log_cb=None) -> str:
 
 
 def normalize_bilibili_url(url: str) -> str:
-    """Remove locale prefixes unsupported by yt-dlp's Bilibili extractor."""
-    return re.sub(r"(bilibili\.com)/[a-z]{2}/video/", r"\1/video/", url, flags=re.IGNORECASE)
+    """Remove locale prefixes and tracking query params from Bilibili video URLs.
+
+    yt-dlp sends the input URL as Referer, so only the meaningful params
+    (p = part number, t = start time) are kept on /video/ pages.
+    """
+    url = re.sub(r"(bilibili\.com)/[a-z]{2}/video/", r"\1/video/", url, flags=re.IGNORECASE)
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host not in ("bilibili.com", "www.bilibili.com", "m.bilibili.com"):
+        return url
+    if not parts.path.startswith("/video/"):
+        return url
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query) if k in ("p", "t")])
+    return urlunsplit(("https", "www.bilibili.com", parts.path, query, ""))
 
 
 def normalize_douyin_url(url: str) -> str:
@@ -350,7 +363,7 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
     url        = normalize_douyin_url(url)
     url        = normalize_bilibili_url(url)
     if url != orig_url:
-        _log(f"-> Douyin: chuyen ve URL video chuan")
+        _log(f"-> Chuyen ve URL video chuan")
         _log(f"   {url}")
     platform   = detect_platform(url)
     headers    = _build_ydl_headers(platform)
