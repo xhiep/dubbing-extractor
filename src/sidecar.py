@@ -26,7 +26,7 @@ from .modules.tts import (
 )
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .modules.workflow import process_video
-from .qt_app import build_options, configure_ai_translation, subtitle_at
+from .utils.run_options import build_options, configure_ai_translation, render_settings, subtitle_at
 from .timeline.autofit import autofit_track
 from .timeline.export import export_timeline_project
 from .timeline.mixer import prepare_atempo_clip
@@ -165,6 +165,7 @@ class SidecarServer:
             "ai_translation_base_url": str(params.get("ai_translation_base_url", "")).strip(),
             "ai_translation_api_key": str(params.get("ai_translation_api_key", "")),
             "ai_translation_model": str(params.get("ai_translation_model", "")).strip(),
+            **render_settings(params),
         })
         config["whisper_model"] = str(params.get("whisper_model", "base"))
         options = build_options(params)

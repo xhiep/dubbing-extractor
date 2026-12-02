@@ -105,11 +105,12 @@ Current branch `feature/timeline-editor`. Multi-track CapCut-style editor is imp
 - Tách rạch ròi `Clip.start_ms` và `target.{start_ms, end_ms}` trong domain model v2 để giữ nguyên cửa sổ subtitle gốc khi kéo/trim/autofit clip.
 
 ## UI Tauri (ui/) — test headless
-- `cd tests/ui && npm install && npm test` — chạy jsdom smoke test cho `ui/app.js` (12 test: tab, nút, voice, preview, timeline, snap/ripple, nhật ký).
+- `cd tests/ui && npm install && npm test` — chạy jsdom smoke test cho `ui/app.js` (18 test: tab, nút, voice, preview, timeline, snap/ripple, multi-select, phím tắt, nghe thử A2, nhật ký).
 - Chạy lại sau MỖI lần sửa `ui/app.js`. Đừng commit khi test fail.
 
 📝 Lesson learned (Tauri UI):
 - Commit `6d2c6a5` làm mất toàn bộ phần đầu `ui/app.js` (`$`, `A`, `rpc`, `toast`, canvas...) → `ReferenceError` ở top-level module khiến mọi nút chết mà không có cảnh báo nào khác. Luôn smoke test headless trước khi commit.
 - Khi chọn ứng viên snap, chỉ xét ứng viên thật sự bắt dính; chọn "gần vị trí gốc nhất" sẽ luôn trúng ứng viên không snap.
-- Preview A2 (lồng tiếng) chưa phát trong UI Tauri: Mute/Solo/Ducking/âm lượng được lưu vào project và áp dụng khi xuất, chưa nghe thử trực tiếp.
+- Nghe thử A2 trong UI Tauri dùng Web Audio (clip qua RPC `timeline_prepare_clip_audio` = atempo giữ cao độ; Mute/âm lượng/Ducking 0.25 áp dụng khi phát). Đồng bộ audio↔video theo đồng hồ riêng, có thể lệch nhẹ khi video giật; Qt dùng audio làm master clock.
+- `build_options`/`configure_ai_translation`/`subtitle_at` nằm ở `src/utils/run_options.py` (không phụ thuộc Qt); thiếu thông số phụ đề từng gây `KeyError` làm hỏng tác vụ từ UI Tauri. Test: `python -m unittest tests.test_run_options`.
 
