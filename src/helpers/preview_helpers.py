@@ -1,6 +1,7 @@
 """Preview and rendering helper functions."""
 import json
 import subprocess
+import tkinter as tk
 from pathlib import Path
 from typing import Optional
 

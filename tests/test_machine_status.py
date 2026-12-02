@@ -1,6 +1,6 @@
 import unittest
 
-from src.utils.machine_status import collect_machine_status
+from src.components.machine_status import collect_machine_status
 
 
 class _Memory:

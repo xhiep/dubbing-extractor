@@ -1,4 +1,4 @@
-"""Audio dubbing helpers using FFmpeg + VoiceStudio."""
+"""Audio dubbing helpers using FFmpeg + VieNeu-TTS."""
 from __future__ import annotations
 
 import json
@@ -15,7 +15,8 @@ import numpy as np
 
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from ..transcription.srt_generator import write_srt
-from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
+from .vieneu_engine import synthesize_speech as synthesize_vieneu_speech
+from .voicestudio_engine import synthesize_speech as synthesize_voicestudio_speech
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -428,19 +429,19 @@ def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
     out_dir: Path,
-    mode: str = "preset",
-    engine_mode: str = "voicestudio",
-    remote_api_base: str = DEFAULT_API_BASE,
-    preset_voice: str = "",
-    ref_audio: str = "",
-    ref_text: str = "",
+    mode: str,
+    engine_mode: str,
+    remote_api_base: str,
+    preset_voice: str,
+    ref_audio: str,
+    ref_text: str,
     dub_volume: float = 1.35,
     source_volume: float = 0.18,
     mix_mode: str = "nen_nho",
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Path]:
-    """Render dubbed video with Vietnamese VoiceStudio TTS mixed with original.
+    """Render dubbed video with Vietnamese TTS audio mixed with original.
 
     Synthesizes speech for each subtitle segment, adjusts timing to match segment
     duration, builds a complete dubbed audio track, and mixes it with the original
@@ -500,12 +501,13 @@ def render_dubbed_outputs(
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
-        synthesize_voicestudio_speech(
+        synthesize = synthesize_voicestudio_speech if engine_mode == "voicestudio" else synthesize_vieneu_speech
+        synthesize(
             text=text,
             out_path=raw_wav,
-            mode="preset",
-            engine_mode="voicestudio",
-            remote_api_base=remote_api_base or DEFAULT_API_BASE,
+            mode=mode,
+            engine_mode=engine_mode,
+            remote_api_base="http://127.0.0.1:3900" if engine_mode == "voicestudio" else remote_api_base,
             preset_voice=preset_voice,
             ref_audio=ref_audio,
             ref_text=ref_text,

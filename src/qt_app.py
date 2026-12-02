@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
     QStyle, QVBoxLayout, QWidget,
 )
 
-from .utils.machine_status import collect_machine_status
+from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
 from .modules.workflow import process_video
@@ -33,7 +33,51 @@ from .helpers.preview_helpers import (
     resolve_latest_srt_output, wrap_preview_text, extract_local_preview_frame,
 )
 from .views.timeline_editor import TimelineEditor
-from .utils.run_options import build_options, configure_ai_translation, subtitle_at  # noqa: F401  (re-export; logic nằm ở utils/run_options.py)
+
+
+def build_options(values: dict[str, Any]) -> dict[str, Any]:
+    """Keep the Qt layer a thin adapter over the existing pipeline."""
+    return {
+        "source_input": values["source"].strip(), "cover_mode": values["cover_mode"],
+        "video_speed": values["video_speed"],
+        "subtitle_offset_sec": values["subtitle_offset_sec"],
+        "subtitle_timing_scale": values["subtitle_timing_scale"],
+        "srt_max_chars_per_line": values["srt_max_chars_per_line"],
+        "subtitle_font_scale": values["subtitle_font_scale"],
+        "subtitle_font_size": values["subtitle_font_size"],
+        "subtitle_margin_px": values["subtitle_margin_px"],
+        "blur_padding_px": values["blur_padding_px"],
+        "cover_offset_px": values["cover_offset_px"],
+        "blur_power": values["blur_power"],
+        "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
+        "dub_backend_mode": "voicestudio", "dub_mode": "preset",
+        "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
+        "dub_mix_mode": "tat_goc",
+    }
+
+
+def configure_ai_translation(enabled: bool, base_url: str, api_key: str, model: str) -> str | None:
+    """Apply AI translation credentials to this process only; never persist secrets."""
+    os.environ["AI_TRANSLATION_ENABLED"] = "true" if enabled else "false"
+    if not enabled:
+        return None
+    values = {
+        "AI_TRANSLATION_BASE_URL": base_url.strip() or os.getenv("AI_TRANSLATION_BASE_URL", "").strip(),
+        "AI_TRANSLATION_API_KEY": api_key.strip() or os.getenv("AI_TRANSLATION_API_KEY", "").strip(),
+        "AI_TRANSLATION_MODEL": model.strip() or os.getenv("AI_TRANSLATION_MODEL", "").strip(),
+    }
+    if not all(values.values()):
+        return "Bật dịch AI cần Endpoint, API key và Model."
+    os.environ.update(values)
+    return None
+
+
+def subtitle_at(segments: list[dict], timestamp: float) -> str:
+    """Return the subtitle visible at timestamp, matching the SRT timeline."""
+    for segment in segments:
+        if float(segment["start"]) <= timestamp <= float(segment["end"]):
+            return segment["text"]
+    return ""
 
 
 def format_timecode(seconds: float) -> str:
