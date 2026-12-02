@@ -103,3 +103,13 @@ Current branch `feature/timeline-editor`. Multi-track CapCut-style editor is imp
 - Sửa drift bằng `QMediaPlayer.setPosition()` liên tục gây re-seek khựng video; dùng `QAudioSink` master clock (`processedUSecs() - latency`) + `setPlaybackRate(0.98..1.02)` theo EMA giữ drift <=40ms qua 5 phút chỉ với 1 lần điều chỉnh.
 - `numpy.load(..., mmap_mode="r")` giữ file lock `WinError 32` trên Windows nếu dtype trùng khớp; mảng peaks kích thước nhỏ nên load trực tiếp vào RAM.
 - Tách rạch ròi `Clip.start_ms` và `target.{start_ms, end_ms}` trong domain model v2 để giữ nguyên cửa sổ subtitle gốc khi kéo/trim/autofit clip.
+
+## UI Tauri (ui/) — test headless
+- `cd tests/ui && npm install && npm test` — chạy jsdom smoke test cho `ui/app.js` (12 test: tab, nút, voice, preview, timeline, snap/ripple, nhật ký).
+- Chạy lại sau MỖI lần sửa `ui/app.js`. Đừng commit khi test fail.
+
+📝 Lesson learned (Tauri UI):
+- Commit `6d2c6a5` làm mất toàn bộ phần đầu `ui/app.js` (`$`, `A`, `rpc`, `toast`, canvas...) → `ReferenceError` ở top-level module khiến mọi nút chết mà không có cảnh báo nào khác. Luôn smoke test headless trước khi commit.
+- Khi chọn ứng viên snap, chỉ xét ứng viên thật sự bắt dính; chọn "gần vị trí gốc nhất" sẽ luôn trúng ứng viên không snap.
+- Preview A2 (lồng tiếng) chưa phát trong UI Tauri: Mute/Solo/Ducking/âm lượng được lưu vào project và áp dụng khi xuất, chưa nghe thử trực tiếp.
+

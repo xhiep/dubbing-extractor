@@ -46,3 +46,6 @@ bin/
 src-tauri/target/
 src-tauri/gen/
 
+
+# Node (UI tests)
+node_modules/
