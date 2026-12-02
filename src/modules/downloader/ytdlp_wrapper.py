@@ -326,7 +326,12 @@ def _build_extra_ydl_opts(platform: str, log_cb=None) -> dict:
         opts.update(_resolve_douyin_cookies(log_cb))
         return opts
     if platform == "bilibili":
-        return _bilibili_cookiefile(log_cb)
+        opts = _bilibili_cookiefile(log_cb)
+        # Mirror Bilibili (akamai/upos) tra 403 neu xin ca file mot lan khong co Range.
+        # Tai theo tung khuc 10MiB (gui Range) thi 206 binh thuong.
+        opts["http_chunk_size"] = 10 * 1024 * 1024
+        opts["concurrent_fragment_downloads"] = 1
+        return opts
     return {}
 
 # ─── FFMPEG HELPERS ───────────────────────────────────────────────────────────
@@ -416,7 +421,12 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
 
     try:
         with yt_dlp.YoutubeDL({
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "format": (
+                "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+                if platform == "bilibili" else
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+            ),
             "outtmpl": str(video_path),
             "merge_output_format": "mp4",
             "progress_hooks": [video_hook],
