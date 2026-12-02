@@ -7,6 +7,7 @@ from typing import Any, Optional
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QEvent,
     QModelIndex,
     QObject,
     Qt,
@@ -53,6 +54,7 @@ from ..timeline.commands import (
     make_trim_clip_command,
 )
 from ..timeline.export import export_timeline_project
+from ..timeline.subtitles import subtitle_at
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
     SPEED_MAX_SAFE,
@@ -375,6 +377,19 @@ class TimelineEditor(QWidget):
         self.playback.set_video_output(self.video_widget)
         center_l.addWidget(self.video_widget, 1)
 
+        # Subtitle overlay drawn on top of the video preview (follows each clip's target window).
+        self.sub_overlay = QLabel("", self.video_widget)
+        self.sub_overlay.setObjectName("videoSubtitle")
+        self.sub_overlay.setAlignment(Qt.AlignCenter)
+        self.sub_overlay.setWordWrap(True)
+        self.sub_overlay.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.sub_overlay.setStyleSheet(
+            "QLabel#videoSubtitle { background:rgba(0,0,0,170); color:#ffffff; border-radius:8px; "
+            "padding:4px 12px; font-size:16px; font-weight:700; }"
+        )
+        self.sub_overlay.hide()
+        self.video_widget.installEventFilter(self)
+
         compact_btn_qss = "padding:5px 8px; border-radius:12px; font-size:11.5px; min-height:16px;"
         transport = QHBoxLayout()
         transport.setSpacing(3)
@@ -527,8 +542,30 @@ class TimelineEditor(QWidget):
         self.mute_clip_chk = QCheckBox("Tắt tiếng clip này")
         self.mute_clip_chk.toggled.connect(self._on_inspector_changed)
 
+        # Subtitle display window on the video (independent from the dub audio start).
+        self.sub_start_spin = QDoubleSpinBox()
+        self.sub_start_spin.setRange(0, 99999)
+        self.sub_start_spin.setDecimals(3)
+        self.sub_start_spin.setSingleStep(0.05)
+        self.sub_start_spin.setAccessibleName("Sub hiện lúc (giây)")
+        self.sub_start_spin.valueChanged.connect(self._on_inspector_changed)
+
+        self.sub_end_spin = QDoubleSpinBox()
+        self.sub_end_spin.setRange(0, 99999)
+        self.sub_end_spin.setDecimals(3)
+        self.sub_end_spin.setSingleStep(0.05)
+        self.sub_end_spin.setAccessibleName("Sub ẩn lúc (giây)")
+        self.sub_end_spin.valueChanged.connect(self._on_inspector_changed)
+
+        self.show_sub_chk = QCheckBox("Hiện sub trên video")
+        self.show_sub_chk.setChecked(True)
+        self.show_sub_chk.toggled.connect(lambda _v: self._update_sub_overlay(self.playback.playhead_ms))
+
         form.addRow("Bắt đầu (s)", self.start_spin)
+        form.addRow("Sub hiện (s)", self.sub_start_spin)
+        form.addRow("Sub ẩn (s)", self.sub_end_spin)
         form.addRow("Cửa sổ mục tiêu", self.target_end_lbl)
+        form.addRow("", self.show_sub_chk)
         form.addRow("Tốc độ (x)", self.speed_spin)
         form.addRow("Âm lượng", self.vol_spin)
         form.addRow("", self.mute_clip_chk)
@@ -629,6 +666,7 @@ class TimelineEditor(QWidget):
     def _on_command_stack_changed(self) -> None:
         self.undo_btn.setEnabled(self.commands.can_undo)
         self.redo_btn.setEnabled(self.commands.can_redo)
+        self._update_sub_overlay(self.playback.playhead_ms)
 
     # --- Load / Save / Export ---
     def load(self) -> None:
@@ -907,6 +945,8 @@ class TimelineEditor(QWidget):
             self.insp_warning.hide()
             self.text_edit.setPlainText("")
             self.target_end_lbl.setText("—")
+            self.sub_start_spin.setValue(0.0)
+            self.sub_end_spin.setValue(0.0)
             self._inspector_guard = False
             return
 
@@ -928,6 +968,8 @@ class TimelineEditor(QWidget):
         ts = int(clip.target_start_ms or 0)
         te = int(clip.target_end_ms or clip.end_ms)
         self.target_end_lbl.setText(f"{format_ms_timecode(ts)} → {format_ms_timecode(te)} ({(te - ts) / 1000.0:.2f}s)")
+        self.sub_start_spin.setValue(ts / 1000.0)
+        self.sub_end_spin.setValue(te / 1000.0)
         self.speed_spin.setValue(clip.speed)
         self.vol_spin.setValue(int(round(clip.volume * 100)))
         self.mute_clip_chk.setChecked(clip.mute)
@@ -944,6 +986,11 @@ class TimelineEditor(QWidget):
         new_vol = float(self.vol_spin.value()) / 100.0
         new_mute = self.mute_clip_chk.isChecked()
         new_text = self.text_edit.toPlainText()
+        new_sub_start = int(round(self.sub_start_spin.value() * 1000))
+        new_sub_end = int(round(self.sub_end_spin.value() * 1000))
+        if new_sub_end <= new_sub_start:
+            # Keep the window valid: hide time must stay after show time.
+            new_sub_end = new_sub_start + 1
         cmd = make_edit_clip_command(
             clip,
             start_ms=new_start,
@@ -951,6 +998,8 @@ class TimelineEditor(QWidget):
             volume=new_vol,
             mute=new_mute,
             text=new_text,
+            target_start_ms=new_sub_start,
+            target_end_ms=new_sub_end,
         )
         self.commands.execute(cmd)
         if self.mixer:
@@ -977,6 +1026,34 @@ class TimelineEditor(QWidget):
         self.canvas.update()
         self._mark_dirty()
 
+    # --- Subtitle overlay on the video preview ---
+    def eventFilter(self, obj, event):  # noqa: N802 (Qt API)
+        if obj is self.video_widget and event.type() in (QEvent.Resize, QEvent.Show):
+            self._layout_sub_overlay()
+        return super().eventFilter(obj, event)
+
+    def _layout_sub_overlay(self) -> None:
+        w = self.video_widget.width()
+        h = self.video_widget.height()
+        max_w = max(120, int(w * 0.86))
+        self.sub_overlay.setMaximumWidth(max_w)
+        self.sub_overlay.adjustSize()
+        x = max(0, (w - self.sub_overlay.width()) // 2)
+        y = max(0, h - self.sub_overlay.height() - max(12, int(h * 0.06)))
+        self.sub_overlay.move(x, y)
+        self.sub_overlay.raise_()
+
+    def _update_sub_overlay(self, ms: int) -> None:
+        text = ""
+        if self.project and self.show_sub_chk.isChecked():
+            text = subtitle_at(self.project.dub_track.clips, int(ms))
+        if text == self.sub_overlay.text() and self.sub_overlay.isVisible() == bool(text):
+            return
+        self.sub_overlay.setText(text)
+        self.sub_overlay.setVisible(bool(text))
+        if text:
+            self._layout_sub_overlay()
+
     # --- Playback, Scrubbing, Zoom, Frame Step ---
     def _on_canvas_scrub(self, ms: int) -> None:
         self.playback.seek(ms)
@@ -984,6 +1061,7 @@ class TimelineEditor(QWidget):
     def _on_playback_pos(self, ms: int) -> None:
         self.canvas.set_playhead(ms)
         self.timecode_lbl.setText(f"{format_ms_timecode(ms)} / {format_ms_timecode(self.duration_ms)}")
+        self._update_sub_overlay(ms)
         if self.playback.playing:
             vis_s, vis_e = self.canvas.viewport_ms_span()
             if ms > vis_e - 300 or ms < vis_s:

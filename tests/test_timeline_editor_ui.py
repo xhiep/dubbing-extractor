@@ -87,5 +87,59 @@ class TimelineEditorUITests(unittest.TestCase):
             self.app.processEvents()
 
 
+    def test_subtitle_overlay_follows_target_window_and_is_editable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            job = Path(tmp) / "job"
+            (job / "dub_segments").mkdir(parents=True)
+            entries = [
+                {
+                    "id": 1, "start": 1.0, "end": 3.0, "text": "Xin chào",
+                    "audio": "seg_0001.wav", "raw_audio": "seg_0001_raw.wav",
+                    "raw_duration": 1.8, "duration": 2.0,
+                }
+            ]
+            json_path = job / "dub_timeline.json"
+            json_path.write_text(json.dumps({"version": 1, "video": "missing.mp4", "entries": entries}), encoding="utf-8")
+
+            editor = TimelineEditor({})
+            editor.resize(1200, 720)
+            editor.show()
+            editor.load_path(json_path)
+            if editor._prep_worker:
+                editor._prep_worker.cancel()
+
+            editor._on_playback_pos(500)
+            self.assertFalse(editor.sub_overlay.isVisible())
+            editor._on_playback_pos(1500)
+            self.assertTrue(editor.sub_overlay.isVisible())
+            self.assertEqual(editor.sub_overlay.text(), "Xin chào")
+
+            # Edit display window from the inspector: show at 2.0s, hide at 2.5s.
+            editor.canvas.selected_ids = {1}
+            editor._on_canvas_selection([1])
+            editor.sub_start_spin.setValue(2.0)
+            editor.sub_end_spin.setValue(2.5)
+            clip = editor.project.dub_track.clip_by_id(1)
+            self.assertEqual((clip.target_start_ms, clip.target_end_ms), (2000, 2500))
+            editor._on_playback_pos(1500)
+            self.assertFalse(editor.sub_overlay.isVisible())
+            editor._on_playback_pos(2200)
+            self.assertEqual(editor.sub_overlay.text(), "Xin chào")
+
+            # Undo restores the original window and the overlay follows.
+            editor.undo()
+            editor.undo()
+            editor._on_playback_pos(1500)
+            self.assertEqual(editor.sub_overlay.text(), "Xin chào")
+
+            # Toggle off hides it.
+            editor.show_sub_chk.setChecked(False)
+            self.assertFalse(editor.sub_overlay.isVisible())
+
+            editor.playback.stop()
+            editor.deleteLater()
+            self.app.processEvents()
+
+
 if __name__ == "__main__":
     unittest.main()
