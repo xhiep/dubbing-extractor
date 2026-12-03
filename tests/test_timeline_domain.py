@@ -13,13 +13,16 @@ from src.timeline.commands import (
     make_autofit_command,
     make_delete_clips_command,
     make_edit_clip_command,
+    make_edit_subtitle_command,
     make_move_clips_command,
+    make_move_subtitles_command,
     make_split_clip_command,
     make_trim_clip_command,
 )
 from src.timeline.model import (
     Clip,
     Project,
+    SubtitleItem,
     Track,
     find_overlapping_clip_ids,
     find_red_clip_ids,
@@ -226,6 +229,71 @@ class TimelineDomainTests(unittest.TestCase):
         snapped, guide = snap_clip_move(2170, 810, pts, threshold_ms=80)
         self.assertEqual((snapped, guide), (2190, 3000))  # right edge 2980 (dist 20) snaps to scene cut 3000
 
+
+    def test_subtitles_seed_from_legacy_roundtrip_and_isolation_from_autofit_and_a2(self):
+        # Old v2 dict without "subtitles" key seeds SubtitleItems from Clip.target_*
+        legacy_v2 = {
+            "version": 2,
+            "video": "v.mp4",
+            "tracks": [
+                {
+                    "id": "A2",
+                    "type": "dub",
+                    "clips": [
+                        {
+                            "id": 1,
+                            "raw_audio": "1.wav",
+                            "start_ms": 1000,
+                            "raw_duration_ms": 1400,
+                            "speed": 1.0,
+                            "target": {"start_ms": 1000, "end_ms": 2000},
+                            "text": "Câu một",
+                        },
+                        {
+                            "id": 2,
+                            "raw_audio": "2.wav",
+                            "start_ms": 3000,
+                            "raw_duration_ms": 900,
+                            "speed": 1.0,
+                            "target": {"start_ms": 3000, "end_ms": 4000},
+                            "text": "Câu hai",
+                        },
+                    ],
+                }
+            ],
+        }
+        project = Project.from_dict(legacy_v2)
+        self.assertEqual(len(project.subtitles), 2)
+        self.assertEqual((project.subtitles[0].start_ms, project.subtitles[0].end_ms, project.subtitles[0].clip_id), (1000, 2000, 1))
+        self.assertEqual(project.duration_ms(), 4000)
+
+        # Edit/move subtitles -> A2 clips, Clip.target_*, red clip IDs, and autofit stay invariant
+        c1 = project.dub_track.clip_by_id(1)
+        c2 = project.dub_track.clip_by_id(2)
+        red_before = find_red_clip_ids(project.dub_track.clips)
+        self.assertEqual(red_before, {1})
+
+        make_move_subtitles_command(project, [1], 5000).apply()
+        make_edit_subtitle_command(project, project.subtitle_by_id(1), start_ms=8000, end_ms=9500).apply()
+        self.assertGreaterEqual(project.duration_ms(), 9500)
+        self.assertEqual((c1.start_ms, c1.target_start_ms, c1.target_end_ms), (1000, 1000, 2000))
+        self.assertEqual(find_red_clip_ids(project.dub_track.clips), red_before)
+
+        # Autofit still fits c1 using original target window [1000, 2000], ignoring subtitle at [8000, 9500]
+        res = autofit_track(project.dub_track.clips, max_speed=1.30, borrow_gap=True)
+        self.assertEqual((project.subtitle_by_id(1).start_ms, project.subtitle_by_id(1).end_ms), (8000, 9500))
+        self.assertLessEqual(c1.end_ms, 2800)
+        self.assertEqual(res.borrowed_count, 1)
+
+        # Moving A2 clip c2 does not move SubtitleItem #2
+        make_move_clips_command(project.dub_track, [2], 1200).apply()
+        self.assertEqual(c2.start_ms, 4200)
+        self.assertEqual((project.subtitle_by_id(2).start_ms, project.subtitle_by_id(2).end_ms), (3000, 4000))
+
+        # Round-trip save/load preserves edited subtitles
+        reloaded = Project.from_dict(project.to_dict())
+        self.assertEqual((reloaded.subtitle_by_id(1).start_ms, reloaded.subtitle_by_id(1).end_ms), (8000, 9500))
+        self.assertEqual((reloaded.subtitle_by_id(2).start_ms, reloaded.subtitle_by_id(2).end_ms), (3000, 4000))
 
 if __name__ == "__main__":
     unittest.main()

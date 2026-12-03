@@ -18,7 +18,6 @@ def get_runtime_dirs() -> dict[str, Path]:
         "torch": cache_root / "torch",
         "pip": cache_root / "pip",
         "uv": cache_root / "uv",
-        "tts": cache_root / "vieneu",
         "preview": PROJECT_ROOT / "output" / "_preview_cache",
     }
 
@@ -41,19 +40,5 @@ def ensure_local_runtime_env() -> dict[str, Path]:
     os.environ.setdefault("TMPDIR", str(dirs["tmp_root"]))
     os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-    # Fix for LMDeploy and llama-cpp-python failing on Windows due to missing CUDA_PATH
-    if os.name == "nt" and "CUDA_PATH" not in os.environ:
-        try:
-            import torch
-            torch_lib = Path(torch.__file__).parent / "lib"
-            if torch_lib.exists():
-                # LMDeploy checks for os.path.join(CUDA_PATH, 'bin')
-                # llama-cpp-python checks for os.path.join(CUDA_PATH, 'lib')
-                dummy_cuda = dirs["cache_root"] / "dummy_cuda"
-                (dummy_cuda / "bin").mkdir(parents=True, exist_ok=True)
-                (dummy_cuda / "lib").mkdir(parents=True, exist_ok=True)
-                os.environ["CUDA_PATH"] = str(dummy_cuda)
-        except Exception:
-            pass
 
     return dirs

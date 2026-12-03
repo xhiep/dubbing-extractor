@@ -44,13 +44,9 @@ from src.modules.downloader.ytdlp_wrapper import check_source_preconditions, fet
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims, probe_duration
 from src.modules.video_processing.subtitle_burner import compute_subtitle_layout
 from src.modules.tts import (
-    get_vieneu_error,
-    is_vieneu_available,
-    list_preset_voices,
     list_voicestudio_voices,
     release_tts_resources,
     render_dubbed_outputs,
-    synthesize_speech,
     synthesize_voicestudio_speech,
     is_voicestudio_available,
     get_voicestudio_error,
@@ -316,7 +312,7 @@ def launch_gui():
     blur_power_state = use_tk_state("int", app_config.get("blur_power", 4))
     enable_dub_state = use_tk_state("bool", app_config.get("enable_dub", False))
     dub_mode_state = use_tk_state("string", app_config.get("dub_mode", "preset"))
-    dub_backend_mode_state = use_tk_state("string", app_config.get("dub_backend_mode", "v3turbo"))
+    dub_backend_mode_state = use_tk_state("string", app_config.get("dub_backend_mode", "voicestudio"))
     dub_remote_api_base_state = use_tk_state("string", app_config.get("dub_remote_api_base", "http://localhost:23333/v1"))
     dub_preset_voice_state = use_tk_state("string", app_config.get("dub_preset_voice", ""))
     dub_ref_audio_state = use_tk_state("string", app_config.get("dub_ref_audio", ""))
@@ -638,12 +634,10 @@ def launch_gui():
 
         # Validate dub nếu target_step == 5
         if target_step == 5 and p["enable_dub"]:
-            backend_mode = p["dub_backend_mode"]
-            remote_api_base = p["dub_remote_api_base"]
-            if not is_vieneu_available(engine_mode=backend_mode, remote_api_base=remote_api_base):
-                error_msg = get_vieneu_error(engine_mode=backend_mode, remote_api_base=remote_api_base)
-                log(f"[ERROR] VieNeu-TTS chưa sẵn sàng: {error_msg}")
-                toast.error(f"VieNeu-TTS chưa sẵn sàng: {error_msg}")
+            if not is_voicestudio_available():
+                error_msg = get_voicestudio_error()
+                log(f"[ERROR] VoiceStudio chưa sẵn sàng: {error_msg}")
+                toast.error(f"VoiceStudio chưa sẵn sàng: {error_msg}")
                 notebook.select(dub_tab)
                 return
 
@@ -1095,41 +1089,19 @@ def launch_gui():
         tts_status_label.config(fg=color)
 
     def refresh_voice_list():
-        backend_mode = dub_backend_mode_state.get()
-        remote_api_base = dub_remote_api_base_state.get().strip()
-        if backend_mode == "voicestudio":
-            if not is_voicestudio_available():
-                _update_tts_status(f"VoiceStudio chua san sang: {get_voicestudio_error()}", "#a33")
-                preset_voice_combo.configure(values=[])
-                return
-            try:
-                voices = list_voicestudio_voices()
-                voice_guard["options"] = voices
-                preset_voice_combo.configure(values=voices)
-                if voices and not dub_preset_voice_state.get():
-                    dub_preset_voice_state.set(voices[0])
-                _update_tts_status(f"VoiceStudio san sang | {len(voices)} voices | localhost:3900", "#275")
-            except Exception as exc:
-                _update_tts_status(f"Tai danh sach VoiceStudio that bai: {exc}", "#a33")
-            return
-        if not is_vieneu_available(engine_mode=backend_mode, remote_api_base=remote_api_base):
-            _update_tts_status(
-                f"VieNeu-TTS chưa sẵn sàng: {get_vieneu_error(engine_mode=backend_mode, remote_api_base=remote_api_base)}",
-                "#a33",
-            )
+        if not is_voicestudio_available():
+            _update_tts_status(f"VoiceStudio chua san sang: {get_voicestudio_error()}", "#a33")
             preset_voice_combo.configure(values=[])
             return
         try:
-            voices = list_preset_voices(engine_mode=backend_mode, remote_api_base=remote_api_base)
+            voices = list_voicestudio_voices()
             voice_guard["options"] = voices
             preset_voice_combo.configure(values=voices)
             if voices and not dub_preset_voice_state.get():
                 dub_preset_voice_state.set(voices[0])
-            _update_tts_status(f"VieNeu-TTS sẵn sàng | mode={backend_mode} | {len(voices)} giọng mẫu", "#275")
+            _update_tts_status(f"VoiceStudio san sang | {len(voices)} voices | localhost:3900", "#275")
         except Exception as exc:
-            _update_tts_status(f"Tải danh sách giọng thất bại: {exc}", "#a33")
-        finally:
-            release_tts_resources()
+            _update_tts_status(f"Tai danh sach VoiceStudio that bai: {exc}", "#a33")
 
     def sync_dub_mode(*_args):
         preset_enabled = dub_mode_state.get() == "preset"
@@ -1150,19 +1122,8 @@ def launch_gui():
 
     def play_tts_preview():
         stop_preview_audio()
-        backend_mode = dub_backend_mode_state.get()
-        remote_api_base = dub_remote_api_base_state.get().strip()
-        if backend_mode == "voicestudio":
-            available = is_voicestudio_available()
-            error = get_voicestudio_error()
-        else:
-            available = is_vieneu_available(engine_mode=backend_mode, remote_api_base=remote_api_base)
-            error = get_vieneu_error(engine_mode=backend_mode, remote_api_base=remote_api_base)
-        if not available:
-            _update_tts_status(
-                f"TTS chua san sang: {error}",
-                "#a33",
-            )
+        if not is_voicestudio_available():
+            _update_tts_status(f"TTS chua san sang: {get_voicestudio_error()}", "#a33")
             return
         text = tts_preview_box.get("1.0", tk.END).strip()
         ref_text = ref_text_box.get("1.0", tk.END).strip()
@@ -1170,16 +1131,12 @@ def launch_gui():
         dub_ref_text_state.set(ref_text)
         try:
             voice_guard["preview_path"].parent.mkdir(parents=True, exist_ok=True)
-            synthesize = synthesize_voicestudio_speech if backend_mode == "voicestudio" else synthesize_speech
-            synthesize(
+            synthesize_voicestudio_speech(
                 text=text,
                 out_path=voice_guard["preview_path"],
-                mode=dub_mode_state.get(),
-                engine_mode=backend_mode,
-                remote_api_base="http://127.0.0.1:3900" if backend_mode == "voicestudio" else remote_api_base,
+                mode="preset",
+                remote_api_base="http://127.0.0.1:3900",
                 preset_voice=dub_preset_voice_state.get(),
-                ref_audio=dub_ref_audio_state.get(),
-                ref_text=ref_text,
                 log_cb=log,
             )
             winsound.PlaySound(str(voice_guard["preview_path"]), winsound.SND_FILENAME | winsound.SND_ASYNC)
@@ -2080,13 +2037,7 @@ def launch_gui():
                 return
 
         if enable_dub_state.get():
-            backend_mode = dub_backend_mode_state.get()
-            remote_api_base = dub_remote_api_base_state.get().strip()
-            if backend_mode == "voicestudio":
-                tts_available, error_msg = is_voicestudio_available(), get_voicestudio_error()
-            else:
-                tts_available = is_vieneu_available(engine_mode=backend_mode, remote_api_base=remote_api_base)
-                error_msg = get_vieneu_error(engine_mode=backend_mode, remote_api_base=remote_api_base)
+            tts_available, error_msg = is_voicestudio_available(), get_voicestudio_error()
             if not tts_available:
                 log(f"[ERROR] TTS chua san sang: {error_msg}")
                 toast.error("TTS chua san sang")

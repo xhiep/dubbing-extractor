@@ -73,22 +73,21 @@ else:
     print("  [FAIL] Whisper not working")
     all_ok = False
 
-print("\n[6/7] Checking VieNeu-TTS + local cache...")
+print("\n[6/7] Checking TorchAudio + local cache...")
 if CACHE_ROOT.exists():
     print("  [OK] Project-local .cache exists")
 else:
     print("  [WARN] .cache not found yet (will be created on first run)")
 result = subprocess.run(
-    [str(VENV_PYTHON), "-c", "import vieneu; print(vieneu.__version__ if hasattr(vieneu, '__version__') else 'installed')"],
+    [str(VENV_PYTHON), "-c", "import torchaudio; print(torchaudio.__version__)"],
     capture_output=True,
     text=True,
     timeout=20,
 )
 if result.returncode == 0:
-    version = result.stdout.strip() or "installed"
-    print(f"  [OK] VieNeu-TTS {version}")
+    print(f"  [OK] TorchAudio {result.stdout.strip()}")
 else:
-    print("  [FAIL] VieNeu-TTS not working")
+    print("  [FAIL] TorchAudio not working")
     all_ok = False
 
 print("\n[7/7] Checking Qt application UI...")

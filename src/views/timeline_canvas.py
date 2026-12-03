@@ -9,12 +9,15 @@ from PySide6.QtGui import QColor, QFont, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QWidget
 
 from ..timeline.model import (
+    MIN_SUBTITLE_DURATION_MS,
     Clip,
     Project,
+    SubtitleItem,
     find_overlapping_clip_ids,
     find_red_clip_ids,
     format_ms_timecode,
 )
+from ..timeline.subtitles import find_overlapping_subtitle_ids
 from ..timeline.peaks import slice_peaks
 from ..timeline.snapping import collect_snap_points, snap_clip_move, snap_ms
 
@@ -37,12 +40,16 @@ class TimelineCanvas(QWidget):
     """Paints only visible ruler ticks, waveforms, target windows, and clips."""
 
     selectionChanged = Signal(list)       # list[int] selected clip IDs
+    subSelectionChanged = Signal(list)    # list[int] selected subtitle IDs
     playheadScrubbed = Signal(int)        # playhead ms
     zoomChanged = Signal(float)           # px per ms
     scrollRequested = Signal(int)         # scroll_ms
     clipsMoveCommitted = Signal(list, int)  # clip_ids, delta_ms
     clipTrimCommitted = Signal(int, int, int, int, int, int, int)  # id, old(s,ti,to), new(s,ti,to)
     liveClipUpdated = Signal(int)         # clip_id during drag
+    subsMoveCommitted = Signal(list, int)   # sub_ids, delta_ms
+    subTrimCommitted = Signal(int, int, int, int, int)  # id, old_s, old_e, new_s, new_e
+    liveSubUpdated = Signal(int)          # sub_id during drag
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -54,14 +61,16 @@ class TimelineCanvas(QWidget):
         self.snap_enabled: bool = True
 
         self.selected_ids: set[int] = set()
+        self.selected_sub_ids: set[int] = set()
         self.a1_peaks: np.ndarray | None = None
         self.clip_peaks: dict[str, np.ndarray] = {}
 
         # Drag / trim / scrub state
-        self._mode: str = ""  # "", "scrub", "move", "trim_l", "trim_r"
+        self._mode: str = ""  # "", "scrub", "move", "trim_l", "trim_r", "sub_move", "sub_trim_l", "sub_trim_r"
         self._drag_start_x: float = 0.0
         self._drag_clip_id: int = -1
         self._drag_initial: dict[int, tuple[int, int, int]] = {}  # id -> (start_ms, trim_in, trim_out)
+        self._sub_drag_initial: dict[int, tuple[int, int]] = {}    # sub_id -> (start_ms, end_ms)
         self._snap_points: list[int] = []
         self._snap_guide_ms: int | None = None
 
@@ -73,6 +82,7 @@ class TimelineCanvas(QWidget):
         self.project = project
         self.duration_ms = max(1000, int(duration_ms))
         self.selected_ids = {cid for cid in self.selected_ids if project and project.dub_track.clip_by_id(cid)}
+        self.selected_sub_ids = {sid for sid in self.selected_sub_ids if project and project.subtitle_by_id(sid)}
         self.update()
 
     def set_playhead(self, ms: int) -> None:
@@ -116,10 +126,13 @@ class TimelineCanvas(QWidget):
         w = max(6.0, clip.duration_ms * self.zoom)
         return QRectF(x1, TRACK_Y["A2"] + 4, w, TRACK_H["A2"] - 8)
 
-    def _target_rect(self, clip: Clip) -> QRectF:
-        ts = int(clip.target_start_ms if clip.target_start_ms is not None else clip.start_ms)
-        te = int(clip.target_end_ms if clip.target_end_ms is not None else clip.end_ms)
-        return QRectF(self.ms_to_x(ts), TRACK_Y["S1"] + 4, max(4.0, (te - ts) * self.zoom), TRACK_H["S1"] - 8)
+    def _sub_rect(self, sub: SubtitleItem) -> QRectF:
+        return QRectF(
+            self.ms_to_x(sub.start_ms),
+            TRACK_Y["S1"] + 4,
+            max(6.0, sub.duration_ms * self.zoom),
+            TRACK_H["S1"] - 8,
+        )
 
     def paintEvent(self, _event) -> None:
         p = QPainter(self)
@@ -176,7 +189,7 @@ class TimelineCanvas(QWidget):
         p.drawText(10, 19, f"{int(round(self.zoom * 1000))} px/s")
         track_labels = (
             ("V1", "V1 · Video"),
-            ("S1", "S1 · Mục tiêu"),
+            ("S1", "S1 · Phụ đề"),
             ("A1", "A1 · Audio gốc"),
             ("A2", "A2 · Lồng tiếng"),
         )
@@ -229,20 +242,31 @@ class TimelineCanvas(QWidget):
 
     def _paint_s1_targets(self, p: QPainter, vis_start: int, vis_end: int) -> None:
         p.setFont(QFont("Segoe UI", 8))
-        for clip in self.project.dub_track.clips:
-            ts = int(clip.target_start_ms if clip.target_start_ms is not None else clip.start_ms)
-            te = int(clip.target_end_ms if clip.target_end_ms is not None else clip.end_ms)
-            if te < vis_start or ts > vis_end:
+        subs = self.project.subtitles
+        overlap_ids = find_overlapping_subtitle_ids(subs)
+        for sub in subs:
+            if sub.end_ms < vis_start or sub.start_ms > vis_end:
                 continue
-            rect = self._target_rect(clip)
-            border = QColor("#e05252") if clip.overflows_target else QColor("#36506e")
-            fill = QColor(224, 82, 82, 36) if clip.overflows_target else QColor(56, 98, 142, 48)
+            rect = self._sub_rect(sub)
+            is_sel = sub.id in self.selected_sub_ids
+            is_overlap = sub.id in overlap_ids
+            if is_overlap:
+                fill = QColor(99, 76, 29, 190)
+                border = QColor("#ffd60a")
+            else:
+                fill = QColor(42, 92, 138, 165)
+                border = QColor("#5ba4e5")
+            if is_sel:
+                border = QColor("#ffffff")
             p.setBrush(fill)
-            p.setPen(QPen(border, 1))
-            p.drawRoundedRect(rect, 3, 3)
-            if rect.width() > 38:
-                p.setPen(QColor("#b8cae0"))
-                p.drawText(rect.adjusted(4, 2, -4, -2), Qt.AlignVCenter, clip.text)
+            p.setPen(QPen(border, 2 if is_sel else 1))
+            p.drawRoundedRect(rect, 5, 5)
+            if rect.width() > 26:
+                p.setPen(QColor("#eef6ff") if is_sel else QColor("#d0e2f5"))
+                p.drawText(rect.adjusted(6, 2, -6, -2), Qt.AlignVCenter | Qt.AlignLeft, sub.text)
+            if is_sel and rect.width() > 16:
+                p.fillRect(QRectF(rect.left(), rect.top() + 3, 4, rect.height() - 6), QColor("#ffffff"))
+                p.fillRect(QRectF(rect.right() - 4, rect.top() + 3, 4, rect.height() - 6), QColor("#ffffff"))
 
     def _paint_a1_waveform(self, p: QPainter, vis_start: int, vis_end: int) -> None:
         if self.a1_peaks is None or len(self.a1_peaks) == 0:
@@ -363,6 +387,14 @@ class TimelineCanvas(QWidget):
             return "scrub", -1
         if not self.project:
             return "scrub", -1
+        for sub in reversed(self.project.subtitles):
+            rect = self._sub_rect(sub)
+            if rect.adjusted(-3, 0, 3, 0).contains(pos):
+                if abs(pos.x() - rect.left()) <= TRIM_HANDLE_PX and rect.width() > 16:
+                    return "sub_trim_l", sub.id
+                if abs(pos.x() - rect.right()) <= TRIM_HANDLE_PX and rect.width() > 16:
+                    return "sub_trim_r", sub.id
+                return "sub_move", sub.id
         for clip in reversed(self.project.dub_track.clips):
             rect = self._clip_rect(clip)
             if rect.adjusted(-3, 0, 3, 0).contains(pos):
@@ -377,10 +409,10 @@ class TimelineCanvas(QWidget):
         self.setFocus()
         if event.button() != Qt.LeftButton:
             return
-        mode, clip_id = self._hit_test(event.position())
+        mode, item_id = self._hit_test(event.position())
         self._mode = mode
         self._drag_start_x = event.position().x()
-        self._drag_clip_id = clip_id
+        self._drag_clip_id = item_id
         self._snap_guide_ms = None
 
         if mode == "scrub":
@@ -389,17 +421,54 @@ class TimelineCanvas(QWidget):
             self.playheadScrubbed.emit(self.playhead_ms)
             return
 
-        if not self.project or clip_id < 0:
+        if not self.project or item_id < 0:
             return
+
+        if mode.startswith("sub_"):
+            if self.selected_ids:
+                self.selected_ids.clear()
+                self.selectionChanged.emit([])
+            if mode == "sub_move":
+                if event.modifiers() & Qt.ControlModifier:
+                    if item_id in self.selected_sub_ids:
+                        self.selected_sub_ids.remove(item_id)
+                    else:
+                        self.selected_sub_ids.add(item_id)
+                elif item_id not in self.selected_sub_ids:
+                    self.selected_sub_ids = {item_id}
+                self.subSelectionChanged.emit(sorted(self.selected_sub_ids))
+                self._sub_drag_initial = {
+                    sid: (s.start_ms, s.end_ms)
+                    for sid in self.selected_sub_ids
+                    if (s := self.project.subtitle_by_id(sid)) is not None
+                }
+                self._snap_points = collect_snap_points(
+                    self.project, self.playhead_ms, exclude_subtitle_ids=set(self.selected_sub_ids)
+                )
+            else:
+                self.selected_sub_ids = {item_id}
+                self.subSelectionChanged.emit([item_id])
+                s = self.project.subtitle_by_id(item_id)
+                if s:
+                    self._sub_drag_initial = {item_id: (s.start_ms, s.end_ms)}
+                    self._snap_points = collect_snap_points(
+                        self.project, self.playhead_ms, exclude_subtitle_ids={item_id}
+                    )
+            self.update()
+            return
+
+        if self.selected_sub_ids:
+            self.selected_sub_ids.clear()
+            self.subSelectionChanged.emit([])
 
         if mode == "move":
             if event.modifiers() & Qt.ControlModifier:
-                if clip_id in self.selected_ids:
-                    self.selected_ids.remove(clip_id)
+                if item_id in self.selected_ids:
+                    self.selected_ids.remove(item_id)
                 else:
-                    self.selected_ids.add(clip_id)
-            elif clip_id not in self.selected_ids:
-                self.selected_ids = {clip_id}
+                    self.selected_ids.add(item_id)
+            elif item_id not in self.selected_ids:
+                self.selected_ids = {item_id}
             self.selectionChanged.emit(sorted(self.selected_ids))
             self._drag_initial = {
                 cid: (c.start_ms, c.trim_in_ms, c.trim_out_ms)
@@ -409,19 +478,21 @@ class TimelineCanvas(QWidget):
             exclude = set(self.selected_ids)
             self._snap_points = collect_snap_points(self.project, self.playhead_ms, exclude)
         else:
-            self.selected_ids = {clip_id}
-            self.selectionChanged.emit([clip_id])
-            c = self.project.dub_track.clip_by_id(clip_id)
+            self.selected_ids = {item_id}
+            self.selectionChanged.emit([item_id])
+            c = self.project.dub_track.clip_by_id(item_id)
             if c:
-                self._drag_initial = {clip_id: (c.start_ms, c.trim_in_ms, c.trim_out_ms)}
-                self._snap_points = collect_snap_points(self.project, self.playhead_ms, {clip_id})
+                self._drag_initial = {item_id: (c.start_ms, c.trim_in_ms, c.trim_out_ms)}
+                self._snap_points = collect_snap_points(self.project, self.playhead_ms, {item_id})
         self.update()
 
     def mouseMoveEvent(self, event) -> None:
         pos = event.position()
         if not self._mode:
             mode, _ = self._hit_test(pos)
-            self.setCursor(Qt.SizeHorCursor if mode in ("trim_l", "trim_r") else Qt.ArrowCursor)
+            self.setCursor(
+                Qt.SizeHorCursor if mode in ("trim_l", "trim_r", "sub_trim_l", "sub_trim_r") else Qt.ArrowCursor
+            )
             return
 
         if not (event.buttons() & Qt.LeftButton):
@@ -433,11 +504,71 @@ class TimelineCanvas(QWidget):
             self.playheadScrubbed.emit(self.playhead_ms)
             return
 
-        if not self.project or self._drag_clip_id not in self._drag_initial:
+        if not self.project:
             return
 
         delta_ms = int(round((pos.x() - self._drag_start_x) / max(self.zoom, 1e-4)))
         thresh_ms = max(20, int(round(9.0 / max(self.zoom, 1e-4))))
+
+        if self._mode.startswith("sub_"):
+            if self._drag_clip_id not in self._sub_drag_initial:
+                return
+            if self._mode == "sub_move":
+                anchor_id = self._drag_clip_id
+                orig_s, orig_e = self._sub_drag_initial[anchor_id]
+                anchor_dur = max(MIN_SUBTITLE_DURATION_MS, orig_e - orig_s)
+                candidate_s = max(0, orig_s + delta_ms)
+                if self.snap_enabled:
+                    snapped_s, guide = snap_clip_move(candidate_s, anchor_dur, self._snap_points, thresh_ms)
+                    self._snap_guide_ms = guide
+                    eff_delta = snapped_s - orig_s
+                else:
+                    self._snap_guide_ms = None
+                    eff_delta = candidate_s - orig_s
+
+                min_orig = min(v[0] for v in self._sub_drag_initial.values())
+                eff_delta = max(-min_orig, eff_delta)
+                for sid, (s0, e0) in self._sub_drag_initial.items():
+                    sub = self.project.subtitle_by_id(sid)
+                    if sub:
+                        dur = max(MIN_SUBTITLE_DURATION_MS, e0 - s0)
+                        sub.start_ms = s0 + eff_delta
+                        sub.end_ms = sub.start_ms + dur
+                self.liveSubUpdated.emit(anchor_id)
+                self.update()
+                return
+
+            sub = self.project.subtitle_by_id(self._drag_clip_id)
+            if not sub:
+                return
+            s0, e0 = self._sub_drag_initial[self._drag_clip_id]
+            sub.start_ms, sub.end_ms = s0, e0
+
+            from ..timeline.commands import compute_sub_trim_left, compute_sub_trim_right
+
+            if self._mode == "sub_trim_l":
+                target_s = max(0, s0 + delta_ms)
+                if self.snap_enabled:
+                    snapped = snap_ms(target_s, self._snap_points, thresh_ms)
+                    self._snap_guide_ms = snapped if snapped != target_s else None
+                    target_s = snapped
+                ns, ne = compute_sub_trim_left(self.project, sub, target_s, prevent_overlap=True)
+                sub.start_ms, sub.end_ms = ns, ne
+            elif self._mode == "sub_trim_r":
+                target_e = max(s0 + MIN_SUBTITLE_DURATION_MS, e0 + delta_ms)
+                if self.snap_enabled:
+                    snapped = snap_ms(target_e, self._snap_points, thresh_ms)
+                    self._snap_guide_ms = snapped if snapped != target_e else None
+                    target_e = snapped
+                ns, ne = compute_sub_trim_right(self.project, sub, target_e, prevent_overlap=True)
+                sub.start_ms, sub.end_ms = ns, ne
+
+            self.liveSubUpdated.emit(sub.id)
+            self.update()
+            return
+
+        if self._drag_clip_id not in self._drag_initial:
+            return
 
         if self._mode == "move":
             anchor_id = self._drag_clip_id
@@ -500,7 +631,37 @@ class TimelineCanvas(QWidget):
         mode = self._mode
         self._mode = ""
         self._snap_guide_ms = None
-        if not self.project or not self._drag_initial:
+        if not self.project:
+            self.update()
+            return
+
+        if mode.startswith("sub_"):
+            if not self._sub_drag_initial:
+                self.update()
+                return
+            if mode == "sub_move":
+                anchor = self.project.subtitle_by_id(self._drag_clip_id)
+                if anchor and self._drag_clip_id in self._sub_drag_initial:
+                    orig_s = self._sub_drag_initial[self._drag_clip_id][0]
+                    delta = anchor.start_ms - orig_s
+                    for sid, (s0, e0) in self._sub_drag_initial.items():
+                        if (s := self.project.subtitle_by_id(sid)) is not None:
+                            s.start_ms, s.end_ms = s0, e0
+                    if delta != 0:
+                        self.subsMoveCommitted.emit(list(self._sub_drag_initial.keys()), delta)
+            elif mode in ("sub_trim_l", "sub_trim_r"):
+                sub = self.project.subtitle_by_id(self._drag_clip_id)
+                if sub and self._drag_clip_id in self._sub_drag_initial:
+                    s0, e0 = self._sub_drag_initial[self._drag_clip_id]
+                    ns, ne = sub.start_ms, sub.end_ms
+                    sub.start_ms, sub.end_ms = s0, e0
+                    if (ns, ne) != (s0, e0):
+                        self.subTrimCommitted.emit(sub.id, s0, e0, ns, ne)
+            self._sub_drag_initial.clear()
+            self.update()
+            return
+
+        if not self._drag_initial:
             self.update()
             return
 

@@ -6,7 +6,7 @@ from typing import Callable
 
 from .autofit import AutofitResult, autofit_track
 from .model import (
-    MIN_CLIP_DURATION_MS, SPEED_MAX_HARD, SPEED_MIN_HARD, Clip, Marker, Project, Track,
+    MIN_CLIP_DURATION_MS, MIN_SUBTITLE_DURATION_MS, SPEED_MAX_HARD, SPEED_MIN_HARD, Clip, Marker, Project, SubtitleItem, Track,
 )
 
 
@@ -216,7 +216,7 @@ def make_delete_clips_command(track: Track, clip_ids: list[int] | set[int]) -> C
     return Command(_apply, _revert, description=f"Xóa {len(removed)} clip")
 
 
-def make_edit_clip_command(clip: Clip, **changes) -> Command:
+def make_edit_clip_command(clip: Clip, linked_sub: SubtitleItem | None = None, **changes) -> Command:
     old = {
         "start_ms": clip.start_ms,
         "speed": clip.speed,
@@ -225,6 +225,7 @@ def make_edit_clip_command(clip: Clip, **changes) -> Command:
         "text": clip.text,
         "target_start_ms": clip.target_start_ms,
         "target_end_ms": clip.target_end_ms,
+        "sub_text": linked_sub.text if linked_sub is not None else None,
     }
 
     def _apply() -> None:
@@ -238,6 +239,8 @@ def make_edit_clip_command(clip: Clip, **changes) -> Command:
             clip.mute = bool(changes["mute"])
         if "text" in changes:
             clip.text = str(changes["text"])
+            if linked_sub is not None:
+                linked_sub.text = str(changes["text"])
         if "target_start_ms" in changes:
             clip.target_start_ms = max(0, int(changes["target_start_ms"]))
         if "target_end_ms" in changes:
@@ -251,6 +254,8 @@ def make_edit_clip_command(clip: Clip, **changes) -> Command:
         clip.text = old["text"]
         clip.target_start_ms = old["target_start_ms"]
         clip.target_end_ms = old["target_end_ms"]
+        if linked_sub is not None and old["sub_text"] is not None:
+            linked_sub.text = old["sub_text"]
 
     return Command(_apply, _revert, description=f"Sửa clip #{clip.id}")
 
@@ -290,3 +295,217 @@ def make_add_marker_command(project: Project, time_ms: int, label: str = "") -> 
             project.markers.remove(marker)
 
     return Command(_apply, _revert, description="Thêm marker")
+
+
+
+def _find_clip_for_sub(project: Project, clip_id: int | None) -> Clip | None:
+    if clip_id is None:
+        return None
+    for track in project.tracks:
+        clip = track.clip_by_id(clip_id)
+        if clip is not None:
+            return clip
+    return None
+
+
+def _resolve_subtitle_overlaps(subtitles: list[SubtitleItem], priority_ids: set[int]) -> None:
+    """Push overlapping later subtitles forward on S1 while preserving durations."""
+    ordered = sorted(subtitles, key=lambda s: (s.start_ms, 0 if s.id in priority_ids else 1, s.id))
+    cursor = 0
+    for idx, sub in enumerate(ordered):
+        dur = sub.duration_ms
+        if idx > 0 and sub.start_ms < cursor:
+            sub.start_ms = cursor
+            sub.end_ms = sub.start_ms + dur
+        cursor = sub.end_ms
+
+
+def make_move_subtitles_command(
+    project: Project,
+    sub_ids: list[int] | set[int],
+    delta_ms: int,
+    ripple: bool = False,
+    prevent_overlap: bool = True,
+) -> Command:
+    id_set = set(sub_ids)
+    before = {s.id: (s.start_ms, s.end_ms) for s in project.subtitles}
+    min_start = min((s.start_ms for s in project.subtitles if s.id in id_set), default=0)
+    clamped_delta = max(-min_start, int(delta_ms))
+    affected = set(id_set)
+    if ripple and id_set:
+        pivot = min_start
+        for sub in project.subtitles:
+            if sub.start_ms >= pivot:
+                affected.add(sub.id)
+        min_affected = min((s.start_ms for s in project.subtitles if s.id in affected), default=0)
+        clamped_delta = max(-min_affected, clamped_delta)
+        if prevent_overlap and clamped_delta < 0:
+            prev_end = max((s.end_ms for s in project.subtitles if s.id not in affected and s.end_ms <= pivot), default=0)
+            clamped_delta = max(prev_end - pivot, clamped_delta)
+
+    def _apply() -> None:
+        for sub in project.subtitles:
+            if sub.id in affected:
+                s0, e0 = before[sub.id]
+                dur = max(MIN_SUBTITLE_DURATION_MS, e0 - s0)
+                sub.start_ms = max(0, s0 + clamped_delta)
+                sub.end_ms = sub.start_ms + dur
+        if prevent_overlap:
+            _resolve_subtitle_overlaps(project.subtitles, affected)
+
+    def _revert() -> None:
+        for sub in project.subtitles:
+            if sub.id in before:
+                sub.start_ms, sub.end_ms = before[sub.id]
+
+    return Command(_apply, _revert, description="Di chuyển phụ đề")
+
+
+def compute_sub_trim_left(
+    project: Project,
+    sub: SubtitleItem,
+    new_start_ms: int,
+    prevent_overlap: bool = True,
+) -> tuple[int, int]:
+    """Return clamped (start_ms, end_ms) when trimming subtitle left edge."""
+    max_start = sub.end_ms - MIN_SUBTITLE_DURATION_MS
+    min_start = 0
+    if prevent_overlap:
+        for other in project.subtitles:
+            if other.id != sub.id and other.end_ms <= sub.start_ms:
+                min_start = max(min_start, other.end_ms)
+    clamped = max(min_start, min(max_start, int(new_start_ms)))
+    return clamped, sub.end_ms
+
+
+def compute_sub_trim_right(
+    project: Project,
+    sub: SubtitleItem,
+    new_end_ms: int,
+    prevent_overlap: bool = True,
+) -> tuple[int, int]:
+    """Return clamped (start_ms, end_ms) when trimming subtitle right edge."""
+    min_end = sub.start_ms + MIN_SUBTITLE_DURATION_MS
+    clamped = max(min_end, int(new_end_ms))
+    if prevent_overlap:
+        for other in project.subtitles:
+            if other.id != sub.id and other.start_ms >= sub.end_ms:
+                clamped = min(clamped, max(min_end, other.start_ms))
+    return sub.start_ms, clamped
+
+
+def make_trim_subtitle_command(
+    project: Project,
+    sub: SubtitleItem,
+    new_start_ms: int,
+    new_end_ms: int,
+    prevent_overlap: bool = True,
+) -> Command:
+    old_start = sub.start_ms
+    old_end = sub.end_ms
+    ns = max(0, int(new_start_ms))
+    ne = max(0, int(new_end_ms))
+    if ns != old_start:
+        ns, _ = compute_sub_trim_left(project, sub, ns, prevent_overlap=prevent_overlap)
+    if ne != old_end:
+        _, ne = compute_sub_trim_right(project, sub, ne, prevent_overlap=prevent_overlap)
+    if ne - ns < MIN_SUBTITLE_DURATION_MS:
+        if ns != old_start and ne == old_end:
+            ns = max(0, ne - MIN_SUBTITLE_DURATION_MS)
+        else:
+            ne = ns + MIN_SUBTITLE_DURATION_MS
+
+    def _set(s: int, e: int) -> None:
+        sub.start_ms = max(0, int(s))
+        sub.end_ms = max(sub.start_ms + MIN_SUBTITLE_DURATION_MS, int(e))
+
+    return Command(
+        lambda: _set(ns, ne),
+        lambda: _set(old_start, old_end),
+        description=f"Trim phụ đề #{sub.id}",
+    )
+
+
+def make_edit_subtitle_command(project: Project, sub: SubtitleItem, **changes) -> Command:
+    linked_clip = _find_clip_for_sub(project, sub.clip_id)
+    old = {
+        "start_ms": sub.start_ms,
+        "end_ms": sub.end_ms,
+        "text": sub.text,
+        "clip_text": linked_clip.text if linked_clip is not None else None,
+    }
+
+    def _apply() -> None:
+        ns = max(0, int(changes.get("start_ms", sub.start_ms)))
+        ne = max(ns + MIN_SUBTITLE_DURATION_MS, int(changes.get("end_ms", sub.end_ms)))
+        sub.start_ms = ns
+        sub.end_ms = ne
+        if "text" in changes:
+            sub.text = str(changes["text"])
+            if linked_clip is not None:
+                linked_clip.text = str(changes["text"])
+
+    def _revert() -> None:
+        sub.start_ms = old["start_ms"]
+        sub.end_ms = old["end_ms"]
+        sub.text = old["text"]
+        if linked_clip is not None and old["clip_text"] is not None:
+            linked_clip.text = old["clip_text"]
+
+    return Command(_apply, _revert, description=f"Sửa phụ đề #{sub.id}")
+
+
+def make_split_subtitle_command(project: Project, sub_id: int, split_ms: int) -> Command | None:
+    sub = project.subtitle_by_id(sub_id)
+    if not sub:
+        return None
+    split_ms = int(split_ms)
+    if split_ms < sub.start_ms + MIN_SUBTITLE_DURATION_MS or split_ms > sub.end_ms - MIN_SUBTITLE_DURATION_MS:
+        return None
+
+    idx = project.subtitles.index(sub)
+    left_sub = SubtitleItem(
+        id=sub.id,
+        start_ms=sub.start_ms,
+        end_ms=split_ms,
+        text=sub.text,
+        clip_id=sub.clip_id,
+    )
+    right_sub = SubtitleItem(
+        id=project.next_subtitle_id(),
+        start_ms=split_ms,
+        end_ms=sub.end_ms,
+        text=sub.text,
+        clip_id=None,
+    )
+
+    def _apply() -> None:
+        if sub in project.subtitles:
+            pos = project.subtitles.index(sub)
+            project.subtitles[pos:pos + 1] = [left_sub, right_sub]
+
+    def _revert() -> None:
+        if left_sub in project.subtitles:
+            pos = project.subtitles.index(left_sub)
+            end = pos + (2 if pos + 1 < len(project.subtitles) and project.subtitles[pos + 1] is right_sub else 1)
+            project.subtitles[pos:end] = [sub]
+        else:
+            project.subtitles.insert(min(idx, len(project.subtitles)), sub)
+
+    return Command(_apply, _revert, description=f"Tách phụ đề #{sub.id}")
+
+
+def make_delete_subtitles_command(project: Project, sub_ids: list[int] | set[int]) -> Command | None:
+    id_set = set(sub_ids)
+    removed = [(idx, sub) for idx, sub in enumerate(project.subtitles) if sub.id in id_set]
+    if not removed:
+        return None
+
+    def _apply() -> None:
+        project.subtitles[:] = [s for s in project.subtitles if s.id not in id_set]
+
+    def _revert() -> None:
+        for idx, sub in removed:
+            project.subtitles.insert(min(idx, len(project.subtitles)), sub)
+
+    return Command(_apply, _revert, description=f"Xóa {len(removed)} phụ đề")

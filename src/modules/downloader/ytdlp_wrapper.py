@@ -5,6 +5,7 @@ import subprocess
 import sys
 import urllib.request
 from pathlib import Path
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from typing import Optional, Callable, Tuple
 
 logger = logging.getLogger(__name__)
@@ -73,8 +74,20 @@ def resolve_short_douyin_url(url: str, log_cb=None) -> str:
 
 
 def normalize_bilibili_url(url: str) -> str:
-    """Remove locale prefixes unsupported by yt-dlp's Bilibili extractor."""
-    return re.sub(r"(bilibili\.com)/[a-z]{2}/video/", r"\1/video/", url, flags=re.IGNORECASE)
+    """Remove locale prefixes and tracking query params from Bilibili video URLs.
+
+    yt-dlp sends the input URL as Referer, so only the meaningful params
+    (p = part number, t = start time) are kept on /video/ pages.
+    """
+    url = re.sub(r"(bilibili\.com)/[a-z]{2}/video/", r"\1/video/", url, flags=re.IGNORECASE)
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if host not in ("bilibili.com", "www.bilibili.com", "m.bilibili.com"):
+        return url
+    if not parts.path.startswith("/video/"):
+        return url
+    query = urlencode([(k, v) for k, v in parse_qsl(parts.query) if k in ("p", "t")])
+    return urlunsplit(("https", "www.bilibili.com", parts.path, query, ""))
 
 
 def normalize_douyin_url(url: str) -> str:
@@ -313,7 +326,12 @@ def _build_extra_ydl_opts(platform: str, log_cb=None) -> dict:
         opts.update(_resolve_douyin_cookies(log_cb))
         return opts
     if platform == "bilibili":
-        return _bilibili_cookiefile(log_cb)
+        opts = _bilibili_cookiefile(log_cb)
+        # Mirror Bilibili (akamai/upos) tra 403 neu xin ca file mot lan khong co Range.
+        # Tai theo tung khuc 10MiB (gui Range) thi 206 binh thuong.
+        opts["http_chunk_size"] = 10 * 1024 * 1024
+        opts["concurrent_fragment_downloads"] = 1
+        return opts
     return {}
 
 # ─── FFMPEG HELPERS ───────────────────────────────────────────────────────────
@@ -350,7 +368,7 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
     url        = normalize_douyin_url(url)
     url        = normalize_bilibili_url(url)
     if url != orig_url:
-        _log(f"-> Douyin: chuyen ve URL video chuan")
+        _log(f"-> Chuyen ve URL video chuan")
         _log(f"   {url}")
     platform   = detect_platform(url)
     headers    = _build_ydl_headers(platform)
@@ -403,7 +421,12 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
 
     try:
         with yt_dlp.YoutubeDL({
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+            "format": (
+                "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/"
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+                if platform == "bilibili" else
+                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best"
+            ),
             "outtmpl": str(video_path),
             "merge_output_format": "mp4",
             "progress_hooks": [video_hook],
@@ -447,6 +470,7 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
         "progress_hooks": [audio_hook],
         "quiet": True, "no_warnings": True,
         "http_headers": headers,
+        "retries": 5,
         "ffmpeg_location": ff_loc,
         **extra_opts,
     }) as ydl:

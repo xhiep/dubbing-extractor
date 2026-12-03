@@ -44,8 +44,6 @@ COOKIES_FILE = PROJECT_ROOT / "cookies.txt"
 TORCH_INDEX_URL = "https://download.pytorch.org/whl/nightly/cu128"
 TORCH_PACKAGES  = ["torch", "torchvision", "torchaudio"]
 
-VIENEU_PACKAGE = "vieneu==3.8.5"
-
 # FFmpeg download URLs (thu lan luot)
 FFMPEG_URLS = [
     ("https://github.com/BtbN/ffmpeg-builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip", "BtbN static GPL"),
@@ -145,14 +143,14 @@ def ensure_project_structure():
             "blur_power": 4,
             "enable_dub": False,
             "dub_mode": "preset",
-            "dub_backend_mode": "turbo_gpu",
+            "dub_backend_mode": "voicestudio",
             "dub_preset_voice": "Bích Ngọc (Nữ - Miền Bắc)",
             "dub_ref_audio": "",
             "dub_ref_text": "",
             "dub_voice_volume": 1.0,
             "dub_source_volume": 0.1,
             "dub_mix_mode": "nen_nho",
-            "dub_remote_api_base": "http://localhost:23333/v1",
+            "dub_remote_api_base": "http://127.0.0.1:3900",
             "tts_preview_text": "xin chào đây là giọng đọc mẫu"
         }
         CONFIG_FILE.write_text(json.dumps(default_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -292,7 +290,6 @@ def install_packages():
             ok("Tat ca packages trong requirements.txt da cai xong")
         else:
             warn("requirements.txt that bai; thu cai tung package mot...")
-            warn("VieNeu 3.8.5 dung v3turbo mac dinh; legacy turbo can them extras.")
             all_ok = _install_fallback(env)
     else:
         warn("Khong tim thay requirements.txt — cai tung package mot...")
@@ -309,38 +306,20 @@ def _install_fallback(env):
         "requests",
         "psutil",
         "PySide6==6.8.3",
-        "librosa",
-        "soundfile",
-        "pydub",
         "opencv-python-headless",
         "pillow",
-        "transformers",
-        "accelerate",
-        "huggingface_hub",
-        "safetensors",
-        "tokenizers",
+        "numpy",
     ]
     all_ok = True
     for pkg in CORE_PKGS:
         info(f"Cai: {pkg}")
-        cmd = [str(VENV_PYTHON), "-m", "pip", "install", pkg, "-q", "--no-warn-script-location"]
+        cmd = [str(VENV_PYTHON), "-m", "pip", "install", "--upgrade", pkg, "-q", "--no-warn-script-location"]
         r = run(cmd, capture_output=True, env=env)
         if r.returncode == 0:
             ok(f"{pkg} OK")
         else:
             warn(f"{pkg}: {(r.stderr or '').strip()[:100]}")
             all_ok = False
-
-    info(f"Cai: {VIENEU_PACKAGE}")
-    cmd = [str(VENV_PYTHON), "-m", "pip", "install", VIENEU_PACKAGE,
-           "-q", "--no-warn-script-location"]
-    r = run(cmd, capture_output=True, env=env)
-    if r.returncode == 0:
-        ok("VieNeu 3.8.5 OK (v3turbo default)")
-    else:
-        warn(f"VieNeu 3.8.5: {(r.stderr or '').strip()[:160]}")
-        warn("Kiem tra ket noi PyPI; khong dung index llama-cpp-python 0.3.16 cu.")
-        all_ok = False
 
     return all_ok
 

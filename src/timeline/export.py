@@ -11,6 +11,7 @@ from typing import Callable, Optional
 from ..modules.transcription.srt_generator import write_srt
 from ..modules.tts.audio_dubber import _atempo_chain, _build_dub_track, _mux_dubbed_video
 from ..modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, ffprobe_cmd, probe_duration
+from ..modules.video_processing.subtitle_burner import burn_subtitle
 from .model import Clip, Project
 
 
@@ -121,11 +122,42 @@ def probe_av_durations(video_path: Path) -> tuple[float, float]:
     return v_dur, a_dur
 
 
+def build_subtitle_srt_segments(
+    project: Project,
+    fallback_clips: Optional[list[Clip]] = None,
+) -> list[dict]:
+    """Build SRT segments from Project.subtitles (edited S1 timing/text), falling back to clips if empty."""
+    if project.subtitles:
+        return [
+            {
+                "start": sub.start_ms / 1000.0,
+                "end": sub.end_ms / 1000.0,
+                "text": sub.text,
+            }
+            for sub in project.sorted_subtitles()
+            if (sub.text or "").strip()
+        ]
+    return [
+        {
+            "start": clip.start_ms / 1000.0,
+            "end": clip.end_ms / 1000.0,
+            "text": clip.text,
+        }
+        for clip in (fallback_clips or [])
+        if (clip.text or "").strip()
+    ]
+
+
 def export_timeline_project(
     video_path: Path,
     out_dir: Path,
     project: Project,
     log_cb: Optional[Callable[[str], None]] = None,
+    burn_sub: bool = False,
+    cover_meta: Optional[dict] = None,
+    subtitle_font_scale: float = 1.0,
+    subtitle_font_size: int = 0,
+    subtitle_margin_px: int = 0,
 ) -> dict[str, Path]:
     """Export v2 timeline: audio_long_tieng_chinh_sua.wav, video_long_tieng_chinh_sua.mp4, and aligned SRT."""
     dub_dir = out_dir / "dub_segments"
@@ -136,7 +168,7 @@ def export_timeline_project(
 
     clip_by_id = {c.id: c for t in project.tracks for c in t.clips}
     placements: list[tuple[Path, float]] = []
-    srt_segments: list[dict] = []
+    exported_clips: list[Clip] = []
 
     for plan in plans:
         clip = clip_by_id.get(plan.clip_id)
@@ -146,11 +178,9 @@ def export_timeline_project(
         rendered = _render_clip_audio(plan, need_trim=need_trim, log_cb=log_cb)
         placements.append((rendered, plan.start_sec))
         if clip:
-            srt_segments.append({
-                "start": clip.start_ms / 1000.0,
-                "end": clip.end_ms / 1000.0,
-                "text": clip.text,
-            })
+            exported_clips.append(clip)
+
+    srt_segments = build_subtitle_srt_segments(project, fallback_clips=exported_clips)
 
     total_duration = probe_duration(video_path)
     dub_track = out_dir / "audio_long_tieng_chinh_sua.wav"
@@ -159,8 +189,27 @@ def export_timeline_project(
 
     _build_dub_track(placements, total_duration, dub_track, log_cb)
 
-    # Mux with optional ducking if source video has audio
-    if not _has_audio_stream(video_path):
+    vocals_wav = out_dir / "audio_giong_noi.wav"
+    music_wav = out_dir / "audio_nhac_nen.wav"
+    has_stems = (music_wav.exists() and music_wav.stat().st_size > 44) or (
+        vocals_wav.exists() and vocals_wav.stat().st_size > 44
+    )
+
+    # Mux with separated music/vocals stems when available, else fallback to video audio
+    if has_stems:
+        _mux_with_stems(
+            video_path,
+            dub_track,
+            dub_video,
+            vocals_wav=vocals_wav if (vocals_wav.exists() and vocals_wav.stat().st_size > 44) else None,
+            music_wav=music_wav if (music_wav.exists() and music_wav.stat().st_size > 44) else None,
+            source_volume=project.source_volume,
+            music_volume=project.music_volume,
+            dub_volume=project.dub_volume,
+            ducking=project.ducking,
+            total_duration=total_duration,
+        )
+    elif not _has_audio_stream(video_path):
         _mux_dub_only(video_path, dub_track, dub_video, project.dub_volume, total_duration)
     elif project.ducking and project.source_volume > 0.0:
         _mux_with_ducking(video_path, dub_track, dub_video, project.source_volume, project.dub_volume, total_duration, log_cb)
@@ -177,7 +226,24 @@ def export_timeline_project(
             log_cb(f"Cảnh báo: lệch độ dài A/V ({a_dur:.3f}s vs {v_dur:.3f}s), đang căn lại đúng {v_dur:.3f}s…")
         _fix_av_duration_match(dub_video, v_dur)
 
-    return {"dub_track": dub_track, "dub_video": dub_video, "dub_srt": dub_srt}
+    result: dict[str, Path] = {"dub_track": dub_track, "dub_video": dub_video, "dub_srt": dub_srt}
+    if burn_sub and srt_segments:
+        meta = cover_meta or {}
+        burned_video = out_dir / "video_sub_viet_long_tieng_chinh_sua.mp4"
+        burn_subtitle(
+            dub_video,
+            dub_srt,
+            burned_video,
+            meta.get("subtitle_top_y"),
+            meta.get("subtitle_bottom_y"),
+            log_cb=log_cb,
+            font_scale=subtitle_font_scale,
+            font_size_override=subtitle_font_size,
+            margin_offset=subtitle_margin_px,
+        )
+        result["burned_video"] = burned_video
+
+    return result
 
 
 def _mux_dub_only(
@@ -260,3 +326,79 @@ def _fix_av_duration_match(dub_video: Path, target_duration: float) -> None:
         shutil.move(str(tmp), str(dub_video))
     else:
         tmp.unlink(missing_ok=True)
+
+def _mux_with_stems(
+    video_path: Path,
+    dub_track: Path,
+    out_path: Path,
+    vocals_wav: Path | None,
+    music_wav: Path | None,
+    source_volume: float,
+    music_volume: float,
+    dub_volume: float,
+    ducking: bool,
+    total_duration: float,
+) -> Path:
+    """Mux dub track with separated original vocals + background music stems."""
+    src_vol = max(0.0, min(1.0, float(source_volume)))
+    mus_vol = max(0.0, min(1.5, float(music_volume)))
+    dub_vol = max(0.0, float(dub_volume))
+    use_vocals = vocals_wav is not None and src_vol > 0.0
+    use_music = music_wav is not None and mus_vol > 0.0
+
+    if not use_vocals and not use_music:
+        return _mux_dub_only(video_path, dub_track, out_path, dub_vol, total_duration)
+
+    cmd = [ffmpeg_cmd(), "-y", "-i", str(video_path), "-i", str(dub_track)]
+    filters: list[str] = []
+    mix_labels: list[str] = []
+    sc_count = (1 if (ducking and use_vocals) else 0) + (1 if (ducking and use_music) else 0)
+
+    if sc_count > 0:
+        sc_names = "".join(f"[dub_sc{i}]" for i in range(sc_count))
+        filters.append(f"[1:a]volume={dub_vol:.3f},asplit={sc_count + 1}[dub_mix]{sc_names}")
+    else:
+        filters.append(f"[1:a]volume={dub_vol:.3f}[dub_mix]")
+    mix_labels.append("[dub_mix]")
+
+    sc_idx = 0
+    in_idx = 2
+    if use_vocals:
+        cmd.extend(["-i", str(vocals_wav)])
+        if ducking:
+            filters.append(f"[{in_idx}:a]volume={src_vol:.3f}[voc_raw]")
+            filters.append(f"[voc_raw][dub_sc{sc_idx}]sidechaincompress=threshold=0.02:ratio=6:attack=40:release=250[voc_out]")
+            sc_idx += 1
+        else:
+            filters.append(f"[{in_idx}:a]volume={src_vol:.3f}[voc_out]")
+        mix_labels.append("[voc_out]")
+        in_idx += 1
+
+    if use_music:
+        cmd.extend(["-i", str(music_wav)])
+        if ducking:
+            filters.append(f"[{in_idx}:a]volume={mus_vol:.3f}[mus_raw]")
+            filters.append(f"[mus_raw][dub_sc{sc_idx}]sidechaincompress=threshold=0.03:ratio=2.2:attack=60:release=300[mus_out]")
+            sc_idx += 1
+        else:
+            filters.append(f"[{in_idx}:a]volume={mus_vol:.3f}[mus_out]")
+        mix_labels.append("[mus_out]")
+
+    filters.append(
+        f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,"
+        f"apad,atrim=0:{max(0.1, total_duration):.6f}[aout]"
+    )
+    cmd.extend([
+        "-filter_complex", ";".join(filters),
+        "-map", "0:v:0",
+        "-map", "[aout]",
+        "-c:v", "copy",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-movflags", "+faststart",
+        str(out_path),
+    ])
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"FFmpeg mux stems loi:\n{(proc.stderr or '')[-800:]}")
+    return out_path

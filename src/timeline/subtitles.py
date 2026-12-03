@@ -1,27 +1,40 @@
-"""Pure-Python helpers to pick the subtitle shown on the video preview at a given time."""
+"""Pure-Python helpers to pick and validate subtitles shown on S1 and video preview."""
 from __future__ import annotations
 
 from typing import Iterable
 
-from .model import Clip
+from .model import SubtitleItem
 
 
-def subtitle_at(clips: Iterable[Clip], ms: int) -> str:
+def subtitle_at(items: Iterable[SubtitleItem], ms: int) -> str:
     """Return the subtitle text visible at ``ms``.
 
-    A clip's subtitle is visible inside its target window
-    ``[target_start_ms, target_end_ms)``. When windows overlap, the clip that
-    started most recently wins, so a new line replaces the previous one.
+    A subtitle item is visible inside ``[start_ms, end_ms)``. When items
+    overlap, the one that started most recently wins, so a new line replaces
+    the previous one.
     """
     ms = int(ms)
-    best: Clip | None = None
-    for clip in clips:
-        start = int(clip.target_start_ms or 0)
-        end = int(clip.target_end_ms or 0)
+    best: SubtitleItem | None = None
+    for item in items:
+        start = int(item.start_ms)
+        end = int(item.end_ms)
         if not (start <= ms < end):
             continue
-        if not (clip.text or "").strip():
+        if not (item.text or "").strip():
             continue
-        if best is None or start >= int(best.target_start_ms or 0):
-            best = clip
+        if best is None or (start, item.id) >= (int(best.start_ms), best.id):
+            best = item
     return (best.text or "").strip() if best else ""
+
+
+def find_overlapping_subtitle_ids(items: Iterable[SubtitleItem]) -> set[int]:
+    """Return subtitle IDs that overlap another subtitle on S1."""
+    ordered = sorted(items, key=lambda s: (s.start_ms, s.id))
+    overlaps: set[int] = set()
+    for i in range(len(ordered) - 1):
+        curr = ordered[i]
+        nxt = ordered[i + 1]
+        if curr.end_ms > nxt.start_ms:
+            overlaps.add(curr.id)
+            overlaps.add(nxt.id)
+    return overlaps

@@ -1,4 +1,4 @@
-"""Cookie-format regression tests for the downloader."""
+"""Downloader regression tests for cookies, URL normalization, and Bilibili options."""
 import tempfile
 import unittest
 from pathlib import Path
@@ -27,11 +27,22 @@ class CookieFormatTests(unittest.TestCase):
             path.write_text("# Netscape HTTP Cookie File\n.bilibili.com\tTRUE", encoding="utf-8")
             self.assertTrue(ytdlp_wrapper._is_netscape_cookies_file(path))
 
-    def test_normalizes_bilibili_locale_url(self):
+    def test_normalizes_bilibili_locale_url_and_strips_tracking(self):
+        self.assertEqual(
+            ytdlp_wrapper.normalize_bilibili_url(
+                "https://www.bilibili.com/vi/video/BV1Z9xS6zEN5/?trackid=x&p=2&t=15&vd_source=abc"
+            ),
+            "https://www.bilibili.com/video/BV1Z9xS6zEN5/?p=2&t=15",
+        )
         self.assertEqual(
             ytdlp_wrapper.normalize_bilibili_url("https://www.bilibili.com/vi/video/BV1Z9xS6zEN5/?trackid=x"),
-            "https://www.bilibili.com/video/BV1Z9xS6zEN5/?trackid=x",
+            "https://www.bilibili.com/video/BV1Z9xS6zEN5/",
         )
+
+    def test_bilibili_extra_opts_enable_chunked_range_requests(self):
+        opts = ytdlp_wrapper._build_extra_ydl_opts("bilibili")
+        self.assertEqual(opts.get("http_chunk_size"), 10 * 1024 * 1024)
+        self.assertEqual(opts.get("concurrent_fragment_downloads"), 1)
 
 
 if __name__ == "__main__":
