@@ -1,4 +1,4 @@
-"""Audio dubbing helpers using FFmpeg + VieNeu-TTS."""
+"""Audio dubbing helpers using FFmpeg + VoiceStudio."""
 from __future__ import annotations
 
 import json
@@ -15,8 +15,7 @@ import numpy as np
 
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from ..transcription.srt_generator import write_srt
-from .vieneu_engine import synthesize_speech as synthesize_vieneu_speech
-from .voicestudio_engine import synthesize_speech as synthesize_voicestudio_speech
+from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -490,6 +489,7 @@ def render_dubbed_outputs(
     video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
     timeline_clips: list[dict] = []
+    timeline_subtitles: list[dict] = []
     srt_entries: list[dict] = []
     scene_cuts: list[int] = []
     cursor = 0.0
@@ -501,16 +501,13 @@ def render_dubbed_outputs(
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
-        synthesize = synthesize_voicestudio_speech if engine_mode == "voicestudio" else synthesize_vieneu_speech
-        synthesize(
+        api_base = remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
+        synthesize_voicestudio_speech(
             text=text,
             out_path=raw_wav,
-            mode=mode,
-            engine_mode=engine_mode,
-            remote_api_base="http://127.0.0.1:3900" if engine_mode == "voicestudio" else remote_api_base,
+            mode="preset",
+            remote_api_base=api_base,
             preset_voice=preset_voice,
-            ref_audio=ref_audio,
-            ref_text=ref_text,
             log_cb=log_cb,
         )
         raw_duration = max(0.05, probe_duration(raw_wav))
@@ -545,9 +542,17 @@ def render_dubbed_outputs(
             "target": {"start_ms": t_start_ms, "end_ms": t_end_ms},
             "text": text,
         })
+        sub_end_ms = max(t_start_ms + 100, t_end_ms)
+        timeline_subtitles.append({
+            "id": index,
+            "start_ms": t_start_ms,
+            "end_ms": sub_end_ms,
+            "text": text,
+            "clip_id": index,
+        })
         srt_entries.append({
-            "start": round(start, 3),
-            "end": round(start + rendered_duration, 3),
+            "start": round(t_start_ms / 1000.0, 3),
+            "end": round(sub_end_ms / 1000.0, 3),
             "text": text,
         })
 
@@ -565,15 +570,18 @@ def render_dubbed_outputs(
     dub_srt = out_dir / "file_sub_viet_long_tieng.srt"
     write_srt(srt_entries, dub_srt)
     timeline_path = out_dir / "dub_timeline.json"
+    has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
     timeline_path.write_text(json.dumps({
         "version": 2,
         "video": video_path.name,
         "fps": 30.0,
         "audio_track": dub_track.name,
         "source_volume": final_source_volume,
+        "music_volume": 0.5 if has_music_stem else 0.0,
         "dub_volume": dub_volume,
         "ducking": False,
         "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": timeline_clips}],
+        "subtitles": timeline_subtitles,
         "markers": [],
         "scene_cuts": sorted(set(scene_cuts)),
     }, ensure_ascii=False, indent=2), encoding="utf-8")

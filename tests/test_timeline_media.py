@@ -166,5 +166,131 @@ class TimelineMediaTests(unittest.TestCase):
             self.assertTrue(proxy.exists())
 
 
+    def test_export_srt_and_burn_use_edited_project_subtitles(self):
+        from unittest.mock import patch
+        from src.timeline.export import export_timeline_project
+        from src.timeline.model import SubtitleItem, load_project, save_project
+
+        sample_mp4 = Path("data/sample/test.mp4")
+        sample_wav = Path("data/sample/sample.wav")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "job"
+            dub_dir = out_dir / "dub_segments"
+            dub_dir.mkdir(parents=True)
+            shutil.copy2(sample_wav, dub_dir / "seg_0001_raw.wav")
+            video_copy = out_dir / "test.mp4"
+            shutil.copy2(sample_mp4, video_copy)
+
+            project = Project(
+                video="test.mp4",
+                fps=30.0,
+                tracks=[
+                    Track(
+                        id="A2",
+                        type="dub",
+                        clips=[
+                            Clip(
+                                id=1,
+                                raw_audio="seg_0001_raw.wav",
+                                start_ms=500,
+                                raw_duration_ms=1000,
+                                target_start_ms=500,
+                                target_end_ms=1500,
+                                text="Bản sub đã chỉnh",
+                            )
+                        ],
+                    )
+                ],
+                subtitles=[
+                    SubtitleItem(id=1, start_ms=2250, end_ms=4750, text="Bản sub đã chỉnh", clip_id=1),
+                ],
+            )
+            proj_path = out_dir / "dub_timeline.json"
+            save_project(project, proj_path)
+            loaded, was_v1 = load_project(proj_path, backup_v1=False)
+            self.assertFalse(was_v1)
+            self.assertEqual((loaded.subtitles[0].start_ms, loaded.subtitles[0].end_ms), (2250, 4750))
+
+            with patch("src.timeline.export.burn_subtitle") as mock_burn:
+                res = export_timeline_project(
+                    video_copy,
+                    out_dir,
+                    loaded,
+                    burn_sub=True,
+                    cover_meta={"subtitle_top_y": 120, "subtitle_bottom_y": 160},
+                    subtitle_font_scale=1.2,
+                )
+
+            srt_text = res["dub_srt"].read_text(encoding="utf-8")
+            self.assertIn("00:00:02,250 --> 00:00:04,750", srt_text)
+            self.assertIn("Bản sub đã chỉnh", srt_text)
+            self.assertNotIn("00:00:00,500", srt_text)
+            mock_burn.assert_called_once()
+            self.assertEqual(mock_burn.call_args.args[1], res["dub_srt"])
+            self.assertEqual(res["burned_video"].name, "video_sub_viet_long_tieng_chinh_sua.mp4")
+
+    def test_mixer_and_export_with_separated_vocals_and_music_stems(self):
+        from src.timeline.export import export_timeline_project
+
+        sample_mp4 = Path("data/sample/test.mp4")
+        sample_wav = Path("data/sample/sample.wav")
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "job"
+            dub_dir = out_dir / "dub_segments"
+            cache_dir = out_dir / "_cache"
+            dub_dir.mkdir(parents=True)
+            shutil.copy2(sample_wav, dub_dir / "seg_0001_raw.wav")
+            _write_sine_wav(out_dir / "audio_giong_noi.wav", duration_sec=2.0, rate=44100, freq=500.0)
+            _write_sine_wav(out_dir / "audio_nhac_nen.wav", duration_sec=2.0, rate=44100, freq=200.0)
+            video_copy = out_dir / "test.mp4"
+            shutil.copy2(sample_mp4, video_copy)
+
+            project = Project(
+                video="test.mp4",
+                fps=30.0,
+                source_volume=0.1,
+                music_volume=0.6,
+                dub_volume=1.0,
+                ducking=True,
+                tracks=[
+                    Track(
+                        id="A2",
+                        type="dub",
+                        clips=[
+                            Clip(
+                                id=1,
+                                raw_audio="seg_0001_raw.wav",
+                                start_ms=200,
+                                raw_duration_ms=800,
+                                target_start_ms=200,
+                                target_end_ms=1000,
+                                text="Stem test",
+                            )
+                        ],
+                    )
+                ],
+            )
+            vocals_buf = np.ones((48000, 2), dtype=np.float32) * 0.4
+            music_buf = np.ones((48000, 2), dtype=np.float32) * 0.3
+            mixer = TimelineAudioMixer(
+                project,
+                dub_dir,
+                cache_dir,
+                sample_rate=48000,
+                channels=2,
+                source_audio=vocals_buf,
+                music_audio=music_buf,
+            )
+            # At 0ms (no active dub clip), output = 0.4*0.1 + 0.3*0.6 = 0.22
+            chunk = mixer.render_chunk(0, 480)
+            self.assertAlmostEqual(float(chunk[10, 0]), 0.22, places=2)
+
+            res = export_timeline_project(video_copy, out_dir, project)
+            self.assertTrue(res["dub_video"].exists())
+            v_dur, a_dur = probe_av_durations(res["dub_video"])
+            self.assertGreater(v_dur, 9.5)
+            self.assertLessEqual(abs(v_dur - a_dur), 1.0 / 30.0 + 0.005)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -7,14 +7,18 @@ from typing import Any, Optional
 
 from PySide6.QtCore import (
     QAbstractListModel,
+    QEvent,
     QModelIndex,
     QObject,
+    QRect,
+    QRectF,
+    QSize,
     Qt,
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QKeySequence, QShortcut
-from PySide6.QtMultimediaWidgets import QVideoWidget
+from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
+from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtWidgets import (
     QCheckBox,
     QDoubleSpinBox,
@@ -23,6 +27,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QPlainTextEdit,
     QPushButton,
     QScrollBar,
     QSlider,
@@ -33,32 +38,39 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..helpers.preview_helpers import resolve_latest_srt_output
+from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
     is_voicestudio_available,
     list_preset_voices,
     synthesize_speech as synthesize_voicestudio_speech,
 )
-from ..modules.tts.vieneu_engine import synthesize_speech as synthesize_vieneu_speech
-from ..modules.video_processing.ffmpeg_wrapper import probe_duration
+from ..modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
+from ..modules.video_processing.subtitle_burner import compute_subtitle_layout
 from ..timeline.commands import (
     CommandStack,
     make_add_marker_command,
     make_autofit_command,
     make_delete_clips_command,
+    make_delete_subtitles_command,
     make_edit_clip_command,
+    make_edit_subtitle_command,
     make_move_clips_command,
+    make_move_subtitles_command,
     make_split_clip_command,
+    make_split_subtitle_command,
     make_trim_clip_command,
+    make_trim_subtitle_command,
 )
 from ..timeline.export import export_timeline_project
+from ..timeline.subtitles import subtitle_at
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
     SPEED_MAX_SAFE,
     SPEED_MIN_SAFE,
     Clip,
     Project,
+    SubtitleItem,
     find_overlapping_clip_ids,
     find_red_clip_ids,
     format_ms_timecode,
@@ -73,8 +85,129 @@ from .timeline_canvas import TimelineCanvas
 import threading
 
 
+class VideoPreviewWidget(QWidget):
+    """Software-composited video preview widget using QVideoSink so child overlays stay visible on Windows."""
+
+    videoSizeChanged = Signal(QSize)
+
+    def __init__(self, parent=None) -> None:
+        super().__init__(parent)
+        self._sink = QVideoSink(self)
+        self._frame_image = QImage()
+        self._video_size = QSize()
+        self._sink.videoFrameChanged.connect(self._on_video_frame)
+        self.setAttribute(Qt.WA_OpaquePaintEvent, False)
+
+    @property
+    def sink(self) -> QVideoSink:
+        return self._sink
+
+    def set_video_dimensions(self, width: int, height: int) -> None:
+        if width > 0 and height > 0:
+            new_size = QSize(int(width), int(height))
+            if new_size != self._video_size:
+                self._video_size = new_size
+                self.videoSizeChanged.emit(new_size)
+                self.update()
+
+    def video_dimensions(self) -> tuple[int, int]:
+        if self._video_size.isValid() and not self._video_size.isEmpty():
+            return self._video_size.width(), self._video_size.height()
+        if not self._frame_image.isNull():
+            return self._frame_image.width(), self._frame_image.height()
+        return max(1, self.width()), max(1, self.height())
+
+    def clear_frame(self) -> None:
+        self._frame_image = QImage()
+        self._video_size = QSize()
+        self.update()
+
+    def video_rect(self) -> QRect:
+        area = self.rect()
+        vw, vh = self.video_dimensions()
+        if vw <= 0 or vh <= 0 or area.width() <= 0 or area.height() <= 0:
+            return area
+        scale = min(area.width() / vw, area.height() / vh)
+        draw_w = max(1, int(round(vw * scale)))
+        draw_h = max(1, int(round(vh * scale)))
+        x = area.x() + (area.width() - draw_w) // 2
+        y = area.y() + (area.height() - draw_h) // 2
+        return QRect(x, y, draw_w, draw_h)
+
+    def _on_video_frame(self, frame: QVideoFrame) -> None:
+        if not frame.isValid():
+            return
+        img = frame.toImage()
+        if img.isNull():
+            return
+        self._frame_image = img
+        size = img.size()
+        if size.isValid() and not size.isEmpty() and size != self._video_size:
+            self._video_size = size
+            self.videoSizeChanged.emit(size)
+        self.update()
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.Antialiasing, True)
+        painter.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), 14.0, 14.0)
+        painter.setClipPath(path)
+        painter.fillRect(self.rect(), QColor("#0b1320"))
+        if not self._frame_image.isNull():
+            painter.drawImage(self.video_rect(), self._frame_image)
+
+
+class SubtitleOverlayLabel(QLabel):
+    """Transparent subtitle label drawn over video with crisp outline."""
+
+    def __init__(self, text: str = "", parent=None) -> None:
+        super().__init__(text, parent)
+        self._text_color = QColor("#ffffff")
+        self._outline_color = QColor("#000000")
+        self._outline_px = 2
+        self._custom_font: QFont | None = None
+
+    def set_colors(self, text_color: str = "#ffffff", outline_color: str = "#000000") -> None:
+        self._text_color = QColor(text_color or "#ffffff")
+        self._outline_color = QColor(outline_color or "#000000")
+        self.update()
+
+    def set_overlay_font(self, font: QFont) -> None:
+        self._custom_font = QFont(font)
+        self.setFont(font)
+        family = font.family().replace("'", "")
+        self.setStyleSheet(
+            f"QLabel#videoSubtitle {{ background:transparent; font-family:'{family}'; "
+            f"font-size:{font.pixelSize()}px; font-weight:700; }}"
+        )
+
+    def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
+        txt = self.text()
+        if not txt:
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.TextAntialiasing, True)
+        p.setFont(self._custom_font or self.font())
+        rect = self.contentsRect()
+        flags = Qt.AlignCenter | Qt.TextWordWrap
+        r = max(1, self._outline_px)
+        p.setPen(self._outline_color)
+        for ox in range(-r, r + 1):
+            for oy in range(-r, r + 1):
+                if ox == 0 and oy == 0:
+                    continue
+                if ox * ox + oy * oy <= r * r + 1:
+                    p.drawText(rect.translated(ox, oy), flags, txt)
+        p.setPen(self._text_color)
+        p.drawText(rect, flags, txt)
+
+
 class ClipListModel(QAbstractListModel):
     """Virtualized model for the left clip list (handles 300+ clips without child widgets)."""
+
+    textEdited = Signal(int, str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -114,6 +247,8 @@ class ClipListModel(QAbstractListModel):
             elif clip.speed_warning:
                 tag = f"[{clip.speed:.2f}x] "
             return f"#{clip.id:03d}  {format_ms_timecode(clip.start_ms)}  {tag}{clip.text[:36]}"
+        if role == Qt.EditRole:
+            return clip.text
         if role == Qt.ForegroundRole:
             if clip.mute:
                 return QColor("#94a3b8")
@@ -123,6 +258,18 @@ class ClipListModel(QAbstractListModel):
                 return QColor("#d97706")
         return None
 
+    def flags(self, index: QModelIndex) -> Qt.ItemFlags:
+        if not index.isValid():
+            return Qt.NoItemFlags
+        return super().flags(index) | Qt.ItemIsEditable
+
+    def setData(self, index: QModelIndex, value: Any, role: int = Qt.EditRole) -> bool:
+        if role != Qt.EditRole or not index.isValid() or not (0 <= index.row() < len(self._clips)):
+            return False
+        clip = self._clips[index.row()]
+        self.textEdited.emit(clip.id, str(value))
+        return True
+
 
 class MediaPrepWorker(QObject):
     """Background preparation: 480p proxy, waveform peaks, A1 PCM memmap, then scene cuts."""
@@ -131,13 +278,24 @@ class MediaPrepWorker(QObject):
     scenesReady = Signal(object) # list[int] scene cut timestamps in ms
     status = Signal(str)
 
-    def __init__(self, video_path: Path, dub_dir: Path, cache_dir: Path, raw_names: list[str], need_scenes: bool) -> None:
+    def __init__(
+        self,
+        video_path: Path,
+        dub_dir: Path,
+        cache_dir: Path,
+        raw_names: list[str],
+        need_scenes: bool,
+        vocals_path: Path | None = None,
+        music_path: Path | None = None,
+    ) -> None:
         super().__init__()
         self.video_path = video_path
         self.dub_dir = dub_dir
         self.cache_dir = cache_dir
         self.raw_names = raw_names
         self.need_scenes = need_scenes
+        self.vocals_path = vocals_path
+        self.music_path = music_path
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -155,7 +313,12 @@ class MediaPrepWorker(QObject):
             if self._cancelled:
                 return
 
-            a1_peaks = extract_peaks(self.video_path, self.cache_dir) if self.video_path.exists() else None
+            a1_source = (
+                self.vocals_path
+                if (self.vocals_path and self.vocals_path.exists() and self.vocals_path.stat().st_size > 44)
+                else self.video_path
+            )
+            a1_peaks = extract_peaks(a1_source, self.cache_dir) if a1_source.exists() else None
             clip_peaks: dict[str, Any] = {}
             for name in sorted(set(self.raw_names)):
                 if self._cancelled:
@@ -164,7 +327,12 @@ class MediaPrepWorker(QObject):
                 if wav_path.exists():
                     clip_peaks[name] = extract_peaks(wav_path, self.cache_dir)
 
-            a1_mm = ensure_pcm_f32_memmap(self.video_path, self.cache_dir) if self.video_path.exists() else None
+            a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source.exists() else None
+            music_mm = (
+                ensure_pcm_f32_memmap(self.music_path, self.cache_dir)
+                if (self.music_path and self.music_path.exists() and self.music_path.stat().st_size > 44)
+                else None
+            )
             cached_scenes = get_cached_scene_cuts(self.video_path, self.cache_dir) if self.need_scenes else []
             if not self._cancelled:
                 self.ready.emit({
@@ -173,6 +341,7 @@ class MediaPrepWorker(QObject):
                     "clip_peaks": clip_peaks,
                     "scene_cuts": cached_scenes or [],
                     "a1_mm": a1_mm,
+                    "music_mm": music_mm,
                 })
 
             if self.need_scenes and cached_scenes is None and self.video_path.exists() and not self._cancelled:
@@ -190,18 +359,43 @@ class ExportWorker(QObject):
     done = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, video_path: Path, out_dir: Path, project: Project) -> None:
+    def __init__(
+        self,
+        video_path: Path,
+        out_dir: Path,
+        project: Project,
+        burn_sub: bool = False,
+        cover_meta: dict | None = None,
+        subtitle_font_scale: float = 1.0,
+        subtitle_font_size: int = 0,
+        subtitle_margin_px: int = 0,
+    ) -> None:
         super().__init__()
         self.video_path = video_path
         self.out_dir = out_dir
         self.project = Project.from_dict(project.to_dict())
+        self.burn_sub = burn_sub
+        self.cover_meta = dict(cover_meta or {})
+        self.subtitle_font_scale = subtitle_font_scale
+        self.subtitle_font_size = subtitle_font_size
+        self.subtitle_margin_px = subtitle_margin_px
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="timeline-v2-export", daemon=True).start()
 
     def _run(self) -> None:
         try:
-            res = export_timeline_project(self.video_path, self.out_dir, self.project, log_cb=self.log.emit)
+            res = export_timeline_project(
+                self.video_path,
+                self.out_dir,
+                self.project,
+                log_cb=self.log.emit,
+                burn_sub=self.burn_sub,
+                cover_meta=self.cover_meta,
+                subtitle_font_scale=self.subtitle_font_scale,
+                subtitle_font_size=self.subtitle_font_size,
+                subtitle_margin_px=self.subtitle_margin_px,
+            )
             self.done.emit(res)
         except Exception as exc:
             self.failed.emit(str(exc))
@@ -232,26 +426,18 @@ class RegenerateVoiceWorker(QObject):
             out_path = self.dub_dir / out_name
             api_base = str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
             voice = str(self.config.get("dub_preset_voice", "") or "")
-            if is_voicestudio_available(api_base):
-                if not voice:
-                    voices = list_preset_voices(api_base)
-                    voice = voices[0] if voices else ""
-                synthesize_voicestudio_speech(
-                    text=text,
-                    out_path=out_path,
-                    mode="preset",
-                    preset_voice=voice,
-                    remote_api_base=api_base,
-                )
-            else:
-                synthesize_vieneu_speech(
-                    text=text,
-                    out_path=out_path,
-                    mode=str(self.config.get("dub_mode", "preset") or "preset"),
-                    preset_voice=voice,
-                    ref_audio=str(self.config.get("dub_ref_audio", "") or ""),
-                    ref_text=str(self.config.get("dub_ref_text", "") or ""),
-                )
+            if not is_voicestudio_available(api_base):
+                raise RuntimeError(f"VoiceStudio chưa sẵn sàng tại {api_base}")
+            if not voice:
+                voices = list_preset_voices(api_base)
+                voice = voices[0] if voices else ""
+            synthesize_voicestudio_speech(
+                text=text,
+                out_path=out_path,
+                mode="preset",
+                preset_voice=voice,
+                remote_api_base=api_base,
+            )
             dur_ms = max(40, int(round(probe_duration(out_path) * 1000.0)))
             self.done.emit(self.clip_id, out_name, dur_ms)
         except Exception as exc:
@@ -281,6 +467,13 @@ class TimelineEditor(QWidget):
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
         self._inspector_guard = False
         self._dirty = False
+        self._render_meta: dict[str, Any] = {}
+        self._sub_font_name = str(config.get("subtitle_font_name", "Arial") or "Arial")
+        self._sub_font_scale = float(config.get("subtitle_font_scale", 1.0) or 1.0)
+        self._sub_font_size = int(config.get("subtitle_font_size", 0) or 0)
+        self._sub_margin_px = int(config.get("subtitle_margin_px", 0) or 0)
+        self._sub_color = str(config.get("subtitle_color", "#ffffff") or "#ffffff")
+        self._sub_outline_color = str(config.get("subtitle_outline_color", "#000000") or "#000000")
 
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setSingleShot(True)
@@ -358,6 +551,7 @@ class TimelineEditor(QWidget):
             "QListView::item { padding:4px 8px; border-radius:8px; }"
             "QListView::item:selected { background:#d6e9ff; color:#0049ad; }"
         )
+        self.clip_model.textEdited.connect(self._on_list_text_edited)
         self.clip_list.clicked.connect(self._on_list_clicked)
         left_l.addWidget(self.clip_list, 1)
         top_split.addWidget(left_box)
@@ -369,11 +563,23 @@ class TimelineEditor(QWidget):
         center_l.setContentsMargins(12, 12, 12, 12)
         center_l.setSpacing(8)
 
-        self.video_widget = QVideoWidget()
+        self.video_widget = VideoPreviewWidget()
         self.video_widget.setMinimumSize(360, 180)
-        self.video_widget.setStyleSheet("background:#0b1320; border-radius:14px;")
-        self.playback.set_video_output(self.video_widget)
+        self.video_widget.videoSizeChanged.connect(lambda _s: self._layout_sub_overlay())
+        self.playback.set_video_output(self.video_widget.sink)
         center_l.addWidget(self.video_widget, 1)
+
+        # Subtitle overlay drawn on top of the video preview (driven by Project.subtitles).
+        self.sub_overlay = SubtitleOverlayLabel("", self.video_widget)
+        self.sub_overlay.setObjectName("videoSubtitle")
+        self.sub_overlay.setAlignment(Qt.AlignCenter)
+        self.sub_overlay.setWordWrap(True)
+        self.sub_overlay.setMargin(4)
+        self.sub_overlay.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+        self.sub_overlay.setStyleSheet("QLabel#videoSubtitle { background:transparent; }")
+        self.sub_overlay.set_colors(self._sub_color, self._sub_outline_color)
+        self.sub_overlay.hide()
+        self.video_widget.installEventFilter(self)
 
         compact_btn_qss = "padding:5px 8px; border-radius:12px; font-size:11.5px; min-height:16px;"
         transport = QHBoxLayout()
@@ -445,15 +651,29 @@ class TimelineEditor(QWidget):
         mix_bar.addWidget(self.track_solo_chk)
 
         mix_bar.addStretch()
-        a1_lbl = QLabel("A1")
+        a1_lbl = QLabel("Giọng gốc")
         a1_lbl.setStyleSheet("font-size:11px; font-weight:600;")
         mix_bar.addWidget(a1_lbl)
         self.a1_vol = QSlider(Qt.Horizontal)
         self.a1_vol.setRange(0, 100)
         self.a1_vol.setValue(0)
-        self.a1_vol.setFixedWidth(56)
+        self.a1_vol.setFixedWidth(52)
+        self.a1_vol.setAccessibleName("Âm lượng giọng gốc")
+        self.a1_vol.setToolTip("Âm lượng giọng gốc (A1)")
         self.a1_vol.valueChanged.connect(self._on_mix_changed)
         mix_bar.addWidget(self.a1_vol)
+
+        music_lbl = QLabel("Nhạc")
+        music_lbl.setStyleSheet("font-size:11px; font-weight:600;")
+        mix_bar.addWidget(music_lbl)
+        self.music_vol = QSlider(Qt.Horizontal)
+        self.music_vol.setRange(0, 100)
+        self.music_vol.setValue(0)
+        self.music_vol.setFixedWidth(52)
+        self.music_vol.setAccessibleName("Âm lượng nhạc nền")
+        self.music_vol.setToolTip("Âm lượng nhạc nền đã tách")
+        self.music_vol.valueChanged.connect(self._on_mix_changed)
+        mix_bar.addWidget(self.music_vol)
 
         a2_lbl = QLabel("A2")
         a2_lbl.setStyleSheet("font-size:11px; font-weight:600;")
@@ -461,7 +681,9 @@ class TimelineEditor(QWidget):
         self.a2_vol = QSlider(Qt.Horizontal)
         self.a2_vol.setRange(0, 200)
         self.a2_vol.setValue(100)
-        self.a2_vol.setFixedWidth(56)
+        self.a2_vol.setFixedWidth(52)
+        self.a2_vol.setAccessibleName("Âm lượng lồng tiếng")
+        self.a2_vol.setToolTip("Âm lượng giọng lồng tiếng (A2)")
         self.a2_vol.valueChanged.connect(self._on_mix_changed)
         mix_bar.addWidget(self.a2_vol)
         center_l.addLayout(mix_bar)
@@ -527,12 +749,55 @@ class TimelineEditor(QWidget):
         self.mute_clip_chk = QCheckBox("Tắt tiếng clip này")
         self.mute_clip_chk.toggled.connect(self._on_inspector_changed)
 
+        self.show_sub_chk = QCheckBox("Hiện phụ đề")
+        self.show_sub_chk.setAccessibleName("Hiện phụ đề trên video")
+        self.show_sub_chk.setChecked(True)
+        self.show_sub_chk.toggled.connect(lambda _v: self._update_sub_overlay(self.playback.playhead_ms))
+
         form.addRow("Bắt đầu (s)", self.start_spin)
         form.addRow("Cửa sổ mục tiêu", self.target_end_lbl)
         form.addRow("Tốc độ (x)", self.speed_spin)
         form.addRow("Âm lượng", self.vol_spin)
         form.addRow("", self.mute_clip_chk)
         insp_l.addLayout(form)
+
+        # Dedicated Subtitle (S1) inspector — never mutates Clip.target_*
+        self.sub_insp_header = QLabel("Phụ đề (S1)")
+        self.sub_insp_header.setStyleSheet("font-weight:700; margin-top:4px;")
+        insp_l.addWidget(self.sub_insp_header)
+
+        sub_form = QFormLayout()
+        sub_form.setSpacing(6)
+        self.sub_start_spin = QDoubleSpinBox()
+        self.sub_start_spin.setRange(0, 99999)
+        self.sub_start_spin.setDecimals(3)
+        self.sub_start_spin.setSingleStep(0.05)
+        self.sub_start_spin.setAccessibleName("Bắt đầu phụ đề (giây)")
+        self.sub_start_spin.valueChanged.connect(self._on_sub_inspector_changed)
+
+        self.sub_end_spin = QDoubleSpinBox()
+        self.sub_end_spin.setRange(0, 99999)
+        self.sub_end_spin.setDecimals(3)
+        self.sub_end_spin.setSingleStep(0.05)
+        self.sub_end_spin.setAccessibleName("Kết thúc phụ đề (giây)")
+        self.sub_end_spin.valueChanged.connect(self._on_sub_inspector_changed)
+
+        sub_form.addRow("Bắt đầu (s)", self.sub_start_spin)
+        sub_form.addRow("Kết thúc (s)", self.sub_end_spin)
+        sub_form.addRow("", self.show_sub_chk)
+        insp_l.addLayout(sub_form)
+
+        self.sub_text_edit = QPlainTextEdit()
+        self.sub_text_edit.setFixedHeight(64)
+        self.sub_text_edit.setAccessibleName("Nội dung phụ đề")
+        self.sub_text_edit.setPlaceholderText("Nội dung phụ đề S1…")
+        self.sub_text_edit.setStyleSheet(
+            "QPlainTextEdit { background:rgba(255,255,255,228); color:#0f1d32; border:1px solid rgba(188,208,233,210); "
+            "border-radius:14px; padding:6px 10px; }"
+            "QPlainTextEdit:focus { border:2px solid #0a84ff; background:#ffffff; }"
+        )
+        self.sub_text_edit.textChanged.connect(self._on_sub_inspector_changed)
+        insp_l.addWidget(self.sub_text_edit)
         insp_l.addStretch()
         top_split.addWidget(insp_box)
         top_split.setSizes([205, 650, 250])
@@ -577,12 +842,16 @@ class TimelineEditor(QWidget):
 
         # Wire canvas & playback signals
         self.canvas.selectionChanged.connect(self._on_canvas_selection)
+        self.canvas.subSelectionChanged.connect(self._on_canvas_sub_selection)
         self.canvas.playheadScrubbed.connect(self._on_canvas_scrub)
         self.canvas.zoomChanged.connect(self._sync_zoom_controls)
         self.canvas.scrollRequested.connect(self._sync_scrollbar)
         self.canvas.clipsMoveCommitted.connect(self._commit_move)
         self.canvas.clipTrimCommitted.connect(self._commit_trim)
         self.canvas.liveClipUpdated.connect(self._on_live_clip_drag)
+        self.canvas.subsMoveCommitted.connect(self._commit_sub_move)
+        self.canvas.subTrimCommitted.connect(self._commit_sub_trim)
+        self.canvas.liveSubUpdated.connect(self._on_live_sub_drag)
 
         self.playback.positionChanged.connect(self._on_playback_pos)
         self.playback.stateChanged.connect(lambda playing: self.play_btn.setText("Tạm dừng" if playing else "Phát"))
@@ -607,7 +876,7 @@ class TimelineEditor(QWidget):
             sc.activated.connect(fn)
 
     def _shortcut_play_toggle(self) -> None:
-        if isinstance(self.focusWidget(), QTextEdit):
+        if isinstance(self.focusWidget(), (QTextEdit, QPlainTextEdit)):
             return
         self.playback.toggle()
 
@@ -629,6 +898,7 @@ class TimelineEditor(QWidget):
     def _on_command_stack_changed(self) -> None:
         self.undo_btn.setEnabled(self.commands.can_undo)
         self.redo_btn.setEnabled(self.commands.can_redo)
+        self._update_sub_overlay(self.playback.playhead_ms)
 
     # --- Load / Save / Export ---
     def load(self) -> None:
@@ -655,9 +925,33 @@ class TimelineEditor(QWidget):
             self.commands.clear()
             self._dirty = False
 
+            self._render_meta = load_render_meta(str(self.output_dir))
+            self.video_widget.clear_frame()
+            if self.video and self.video.exists():
+                try:
+                    vw, vh = get_dims(self.video)
+                    self.video_widget.set_video_dimensions(vw, vh)
+                except Exception:
+                    pass
+            elif self._render_meta.get("video_w") and self._render_meta.get("video_h"):
+                self.video_widget.set_video_dimensions(
+                    int(self._render_meta["video_w"]),
+                    int(self._render_meta["video_h"]),
+                )
+
+            vocals_wav = self.output_dir / "audio_giong_noi.wav"
+            music_wav = self.output_dir / "audio_nhac_nen.wav"
+            has_music = music_wav.exists() and music_wav.stat().st_size > 44
+            self.music_vol.setToolTip(
+                "Âm lượng nhạc nền đã tách (audio_nhac_nen.wav)"
+                if has_music
+                else "Chưa có file nhạc nền tách riêng (audio_nhac_nen.wav)"
+            )
+
             # Sync mix sliders without triggering dirty
             self._inspector_guard = True
             self.a1_vol.setValue(int(round(project.source_volume * 100)))
+            self.music_vol.setValue(int(round(project.music_volume * 100)))
             self.a2_vol.setValue(int(round(project.dub_volume * 100)))
             self.ducking_chk.setChecked(project.ducking)
             self.track_mute_chk.setChecked(project.dub_track.mute)
@@ -684,6 +978,11 @@ class TimelineEditor(QWidget):
                 self.canvas.selected_ids = {clips[0].id}
                 self._populate_inspector(clips[0])
                 self.playback.seek(clips[0].start_ms)
+            elif project.subtitles:
+                self.canvas.selected_sub_ids = {project.subtitles[0].id}
+                self._populate_inspector(None, project.subtitles[0])
+                self.playback.seek(project.subtitles[0].start_ms)
+            self._update_sub_overlay(self.playback.playhead_ms)
 
             note = " (đã migrate v1→v2 & sao lưu .bak)" if migrated else ""
             self._set_status(f"Đã tải {len(clips)} clip{note}")
@@ -695,6 +994,8 @@ class TimelineEditor(QWidget):
                 cache_dir,
                 raw_names,
                 need_scenes=not bool(project.scene_cuts),
+                vocals_path=vocals_wav,
+                music_path=music_wav,
             )
             self._prep_worker.status.connect(self._set_status)
             self._prep_worker.ready.connect(self._on_media_ready)
@@ -715,6 +1016,7 @@ class TimelineEditor(QWidget):
                 save_project(self.project, self.path)
         if self.mixer is not None:
             self.mixer.source_audio = payload.get("a1_mm")
+            self.mixer.music_audio = payload.get("music_mm")
         proxy = payload.get("proxy")
         if (
             proxy
@@ -751,7 +1053,17 @@ class TimelineEditor(QWidget):
         self.save()
         self.export_btn.setEnabled(False)
         self._set_status("Đang xuất video & SRT khớp timeline…")
-        self._export_worker = ExportWorker(self.video, self.output_dir, self.project)
+        cover_meta = load_render_meta(str(self.output_dir))
+        self._export_worker = ExportWorker(
+            self.video,
+            self.output_dir,
+            self.project,
+            burn_sub=bool(self.config.get("burn_sub", False)),
+            cover_meta=cover_meta,
+            subtitle_font_scale=self._sub_font_scale,
+            subtitle_font_size=self._sub_font_size,
+            subtitle_margin_px=self._sub_margin_px,
+        )
         self._export_worker.log.connect(self._set_status)
         self._export_worker.done.connect(self._on_export_done)
         self._export_worker.failed.connect(self._on_export_failed)
@@ -777,6 +1089,20 @@ class TimelineEditor(QWidget):
         sel = self._selected_clips()
         return sel[0] if sel else None
 
+    def _selected_subtitles(self) -> list[SubtitleItem]:
+        if not self.project:
+            return []
+        return [s for s in self.project.subtitles if s.id in self.canvas.selected_sub_ids]
+
+    def _active_subtitle(self) -> SubtitleItem | None:
+        subs = self._selected_subtitles()
+        if subs:
+            return subs[0]
+        clip = self._primary_selected()
+        if clip and self.project:
+            return self.project.subtitle_for_clip(clip.id)
+        return None
+
     def _commit_move(self, clip_ids: list[int], delta_ms: int) -> None:
         if not self.project or delta_ms == 0:
             return
@@ -794,9 +1120,34 @@ class TimelineEditor(QWidget):
         self.commands.execute(cmd)
         self._after_model_edit()
 
+    def _commit_sub_move(self, sub_ids: list[int], delta_ms: int) -> None:
+        if not self.project or delta_ms == 0:
+            return
+        cmd = make_move_subtitles_command(self.project, sub_ids, delta_ms, ripple=self.ripple_chk.isChecked())
+        self.commands.execute(cmd)
+        self._after_model_edit()
+
+    def _commit_sub_trim(self, sid: int, s0: int, e0: int, ns: int, ne: int) -> None:
+        if not self.project:
+            return
+        sub = self.project.subtitle_by_id(sid)
+        if not sub:
+            return
+        cmd = make_trim_subtitle_command(self.project, sub, ns, ne)
+        self.commands.execute(cmd)
+        self._after_model_edit()
+
     def split_at_playhead(self) -> None:
         if not self.project:
             return
+        if self.canvas.selected_sub_ids:
+            sub = self._selected_subtitles()[0]
+            cmd = make_split_subtitle_command(self.project, sub.id, self.playback.playhead_ms)
+            if not cmd:
+                return self._set_status("Playhead quá sát mép phụ đề")
+            self.commands.execute(cmd)
+            self._after_model_edit()
+            return self._set_status(f"Đã tách phụ đề #{sub.id}")
         target = self._primary_selected()
         if not target:
             for c in self.project.dub_track.clips:
@@ -813,7 +1164,17 @@ class TimelineEditor(QWidget):
         self._set_status(f"Đã tách clip #{target.id}")
 
     def delete_selected(self) -> None:
-        if not self.project or not self.canvas.selected_ids:
+        if not self.project:
+            return
+        if self.canvas.selected_sub_ids:
+            cmd = make_delete_subtitles_command(self.project, self.canvas.selected_sub_ids)
+            if not cmd:
+                return
+            self.commands.execute(cmd)
+            self.canvas.selected_sub_ids.clear()
+            self._after_model_edit()
+            return
+        if not self.canvas.selected_ids:
             return
         cmd = make_delete_clips_command(self.project.dub_track, self.canvas.selected_ids)
         if not cmd:
@@ -859,7 +1220,8 @@ class TimelineEditor(QWidget):
             self.duration_ms = self.project.duration_ms(self.duration_ms)
             self.canvas.set_project(self.project, self.duration_ms)
             self._refresh_clip_list()
-            self._populate_inspector(self._primary_selected())
+            self._populate_inspector(self._primary_selected(), self._active_subtitle())
+            self._update_sub_overlay(self.playback.playhead_ms)
             self._mark_dirty()
 
     # --- UI Sync & Inspector ---
@@ -880,57 +1242,100 @@ class TimelineEditor(QWidget):
         if not clip:
             return
         self.canvas.selected_ids = {clip.id}
+        self.canvas.selected_sub_ids.clear()
         self.canvas.update()
-        self._populate_inspector(clip)
+        self._populate_inspector(clip, self._active_subtitle())
         self.playback.seek(clip.start_ms)
         self._ensure_visible_ms(clip.start_ms)
 
+    def _on_list_text_edited(self, clip_id: int, new_text: str) -> None:
+        if not self.project:
+            return
+        clip = self.project.dub_track.clip_by_id(clip_id)
+        if not clip or clip.text == new_text:
+            return
+        linked_sub = self.project.subtitle_for_clip(clip.id)
+        cmd = make_edit_clip_command(clip, linked_sub=linked_sub, text=new_text)
+        self.commands.execute(cmd)
+        self._after_model_edit()
+
     def _on_canvas_selection(self, ids: list[int]) -> None:
         clip = self.project.dub_track.clip_by_id(ids[0]) if (self.project and ids) else None
-        self._populate_inspector(clip)
+        self._populate_inspector(clip, self._active_subtitle())
         if clip:
             row = self.clip_model.row_of_clip(clip.id)
             if row >= 0:
                 self.clip_list.setCurrentIndex(self.clip_model.index(row, 0))
+
+    def _on_canvas_sub_selection(self, ids: list[int]) -> None:
+        sub = self.project.subtitle_by_id(ids[0]) if (self.project and ids) else None
+        linked_clip = (
+            self.project.dub_track.clip_by_id(sub.clip_id)
+            if (self.project and sub and sub.clip_id is not None)
+            else self._primary_selected()
+        )
+        self._populate_inspector(linked_clip, sub)
 
     def _on_live_clip_drag(self, clip_id: int) -> None:
         if not self.project:
             return
         clip = self.project.dub_track.clip_by_id(clip_id)
         if clip:
-            self._populate_inspector(clip)
+            self._populate_inspector(clip, self._active_subtitle())
 
-    def _populate_inspector(self, clip: Clip | None) -> None:
+    def _on_live_sub_drag(self, sub_id: int) -> None:
+        if not self.project:
+            return
+        sub = self.project.subtitle_by_id(sub_id)
+        if sub:
+            self._populate_inspector(self._primary_selected(), sub)
+            self._update_sub_overlay(self.playback.playhead_ms)
+
+    def _populate_inspector(self, clip: Clip | None, sub: SubtitleItem | None = None) -> None:
         self._inspector_guard = True
         if not clip:
             self.insp_header.setText("Chưa chọn clip")
             self.insp_warning.hide()
             self.text_edit.setPlainText("")
             self.target_end_lbl.setText("—")
-            self._inspector_guard = False
-            return
-
-        self.insp_header.setText(f"Clip #{clip.id:03d} · {clip.raw_audio}")
-        warnings = []
-        if clip.overflows_target:
-            warnings.append("Tràn cửa sổ subtitle (đỏ)")
-        if clip.speed < SPEED_MIN_SAFE or clip.speed > SPEED_MAX_SAFE:
-            warnings.append(f"Tốc độ {clip.speed:.2f}x ngoài ngưỡng 0.85x–1.30x")
-        if warnings:
-            self.insp_warning.setText(" · ".join(warnings))
-            self.insp_warning.setStyleSheet("color:#b91c1c; background:#fee2e2; border-radius:8px; padding:4px 8px; font-size:11px;")
-            self.insp_warning.show()
         else:
-            self.insp_warning.hide()
+            self.insp_header.setText(f"Clip #{clip.id:03d} · {clip.raw_audio}")
+            warnings = []
+            if clip.overflows_target:
+                warnings.append("Tràn cửa sổ subtitle (đỏ)")
+            if clip.speed < SPEED_MIN_SAFE or clip.speed > SPEED_MAX_SAFE:
+                warnings.append(f"Tốc độ {clip.speed:.2f}x ngoài ngưỡng 0.85x–1.30x")
+            if warnings:
+                self.insp_warning.setText(" · ".join(warnings))
+                self.insp_warning.setStyleSheet(
+                    "color:#b91c1c; background:#fee2e2; border-radius:8px; padding:4px 8px; font-size:11px;"
+                )
+                self.insp_warning.show()
+            else:
+                self.insp_warning.hide()
 
-        self.text_edit.setPlainText(clip.text)
-        self.start_spin.setValue(clip.start_ms / 1000.0)
-        ts = int(clip.target_start_ms or 0)
-        te = int(clip.target_end_ms or clip.end_ms)
-        self.target_end_lbl.setText(f"{format_ms_timecode(ts)} → {format_ms_timecode(te)} ({(te - ts) / 1000.0:.2f}s)")
-        self.speed_spin.setValue(clip.speed)
-        self.vol_spin.setValue(int(round(clip.volume * 100)))
-        self.mute_clip_chk.setChecked(clip.mute)
+            self.text_edit.setPlainText(clip.text)
+            self.start_spin.setValue(clip.start_ms / 1000.0)
+            ts = int(clip.target_start_ms or 0)
+            te = int(clip.target_end_ms or clip.end_ms)
+            self.target_end_lbl.setText(f"{format_ms_timecode(ts)} → {format_ms_timecode(te)} ({(te - ts) / 1000.0:.2f}s)")
+            self.speed_spin.setValue(clip.speed)
+            self.vol_spin.setValue(int(round(clip.volume * 100)))
+            self.mute_clip_chk.setChecked(clip.mute)
+
+        if sub is None and clip is not None and self.project is not None:
+            sub = self.project.subtitle_for_clip(clip.id)
+        if not sub:
+            self.sub_insp_header.setText("Phụ đề (S1): Chưa chọn")
+            self.sub_start_spin.setValue(0.0)
+            self.sub_end_spin.setValue(0.0)
+            self.sub_text_edit.setPlainText("")
+        else:
+            link_tag = f" · gắn Clip #{sub.clip_id:03d}" if sub.clip_id is not None else ""
+            self.sub_insp_header.setText(f"Phụ đề #{sub.id:03d}{link_tag}")
+            self.sub_start_spin.setValue(sub.start_ms / 1000.0)
+            self.sub_end_spin.setValue(sub.end_ms / 1000.0)
+            self.sub_text_edit.setPlainText(sub.text)
         self._inspector_guard = False
 
     def _on_inspector_changed(self) -> None:
@@ -944,8 +1349,10 @@ class TimelineEditor(QWidget):
         new_vol = float(self.vol_spin.value()) / 100.0
         new_mute = self.mute_clip_chk.isChecked()
         new_text = self.text_edit.toPlainText()
+        linked_sub = self.project.subtitle_for_clip(clip.id)
         cmd = make_edit_clip_command(
             clip,
+            linked_sub=linked_sub,
             start_ms=new_start,
             speed=new_speed,
             volume=new_vol,
@@ -957,13 +1364,39 @@ class TimelineEditor(QWidget):
             self.mixer.invalidate_clip_cache(clip.raw_audio)
         self.canvas.update()
         self._refresh_clip_list()
-        self._populate_inspector(clip)
+        self._populate_inspector(clip, self._active_subtitle())
+        self._update_sub_overlay(self.playback.playhead_ms)
+        self._mark_dirty()
+
+    def _on_sub_inspector_changed(self) -> None:
+        if self._inspector_guard or not self.project:
+            return
+        sub = self._active_subtitle()
+        if not sub:
+            return
+        new_start = max(0, int(round(self.sub_start_spin.value() * 1000)))
+        new_end = max(new_start + 100, int(round(self.sub_end_spin.value() * 1000)))
+        new_text = self.sub_text_edit.toPlainText()
+        cmd = make_edit_subtitle_command(
+            self.project,
+            sub,
+            start_ms=new_start,
+            end_ms=new_end,
+            text=new_text,
+        )
+        self.commands.execute(cmd)
+        self.duration_ms = self.project.duration_ms(self.duration_ms)
+        self.canvas.set_project(self.project, self.duration_ms)
+        self._refresh_clip_list()
+        self._populate_inspector(self._primary_selected(), sub)
+        self._update_sub_overlay(self.playback.playhead_ms)
         self._mark_dirty()
 
     def _on_mix_changed(self) -> None:
         if self._inspector_guard or not self.project:
             return
         self.project.source_volume = self.a1_vol.value() / 100.0
+        self.project.music_volume = self.music_vol.value() / 100.0
         self.project.dub_volume = self.a2_vol.value() / 100.0
         self.project.ducking = self.ducking_chk.isChecked()
         self.canvas.update()
@@ -977,6 +1410,92 @@ class TimelineEditor(QWidget):
         self.canvas.update()
         self._mark_dirty()
 
+    # --- Subtitle overlay on the video preview ---
+    def set_subtitle_style(
+        self,
+        font_scale: float | None = None,
+        font_size: int | None = None,
+        margin_px: int | None = None,
+        font_name: str | None = None,
+        color: str | None = None,
+        outline_color: str | None = None,
+    ) -> None:
+        if font_scale is not None:
+            self._sub_font_scale = max(0.5, float(font_scale))
+        if font_size is not None:
+            self._sub_font_size = max(0, int(font_size))
+        if margin_px is not None:
+            self._sub_margin_px = int(margin_px)
+        if font_name is not None and font_name.strip():
+            self._sub_font_name = font_name.strip()
+        if color is not None:
+            self._sub_color = color
+        if outline_color is not None:
+            self._sub_outline_color = outline_color
+        self.sub_overlay.set_colors(self._sub_color, self._sub_outline_color)
+        self._layout_sub_overlay()
+
+    def eventFilter(self, obj, event):  # noqa: N802 (Qt API)
+        if obj is self.video_widget and event.type() in (QEvent.Resize, QEvent.Show):
+            self._layout_sub_overlay()
+        return super().eventFilter(obj, event)
+
+    def _layout_sub_overlay(self) -> None:
+        vr = self.video_widget.video_rect()
+        w = max(1, vr.width())
+        h = max(1, vr.height())
+        meta = self._render_meta or {}
+        top_y = meta.get("subtitle_top_y")
+        bottom_y = meta.get("subtitle_bottom_y")
+
+        if top_y is not None or bottom_y is not None:
+            src_h = int(meta.get("video_h") or self.video_widget.video_dimensions()[1] or 720)
+            layout = compute_subtitle_layout(
+                src_h,
+                top_y,
+                bottom_y,
+                font_scale=self._sub_font_scale,
+                font_size_override=self._sub_font_size,
+                margin_offset=self._sub_margin_px,
+            )
+            scale_y = h / max(1, src_h)
+            px = max(11, int(round(layout["font_size"] * scale_y)))
+            margin_v = max(4, min(int(h * 0.45), int(round(layout["margin_v"] * scale_y))))
+        else:
+            if self._sub_font_size > 0:
+                px = max(11, int(round(self._sub_font_size * h / 720.0)))
+            else:
+                px = max(12, int(round(h * 0.055 * max(0.5, self._sub_font_scale))))
+            base_margin = max(12, int(round(h * 0.06)))
+            scaled_offset = int(round(self._sub_margin_px * h / 720.0))
+            margin_v = max(4, min(int(h * 0.45), base_margin + scaled_offset))
+
+        font = QFont(self._sub_font_name)
+        font.setPixelSize(px)
+        font.setBold(True)
+        self.sub_overlay.set_overlay_font(font)
+        self.sub_overlay._outline_px = max(1, min(4, px // 9))
+
+        max_w = max(80, int(w * 0.88))
+        self.sub_overlay.setMaximumWidth(max_w)
+        self.sub_overlay.adjustSize()
+
+        x = vr.x() + max(0, (w - self.sub_overlay.width()) // 2)
+        y = vr.y() + max(0, h - self.sub_overlay.height() - margin_v)
+        self.sub_overlay.move(x, y)
+        self.sub_overlay.raise_()
+
+    def _update_sub_overlay(self, ms: int) -> None:
+        text = ""
+        if self.project and self.show_sub_chk.isChecked():
+            text = subtitle_at(self.project.subtitles, int(ms))
+        if text == self.sub_overlay.text() and self.sub_overlay.isVisible() == bool(text):
+            return
+        self.sub_overlay.setText(text)
+        self.sub_overlay.setVisible(bool(text))
+        if text:
+            self._layout_sub_overlay()
+
     # --- Playback, Scrubbing, Zoom, Frame Step ---
     def _on_canvas_scrub(self, ms: int) -> None:
         self.playback.seek(ms)
@@ -984,6 +1503,7 @@ class TimelineEditor(QWidget):
     def _on_playback_pos(self, ms: int) -> None:
         self.canvas.set_playhead(ms)
         self.timecode_lbl.setText(f"{format_ms_timecode(ms)} / {format_ms_timecode(self.duration_ms)}")
+        self._update_sub_overlay(ms)
         if self.playback.playing:
             vis_s, vis_e = self.canvas.viewport_ms_span()
             if ms > vis_e - 300 or ms < vis_s:
@@ -1048,6 +1568,8 @@ class TimelineEditor(QWidget):
         clip.trim_in_ms = 0
         clip.trim_out_ms = 0
         clip.text = self.text_edit.toPlainText()
+        if (linked_sub := self.project.subtitle_for_clip(clip.id)) is not None:
+            linked_sub.text = clip.text
         if self.mixer:
             self.mixer.invalidate_clip_cache()
         cache_dir = self.output_dir / "_timeline_cache"

@@ -6,7 +6,7 @@ from typing import Dict, Any, Callable
 from ..components.ui import Checkbox
 from ..components.layout import Card
 from ..components.theme import T
-from ..modules.tts import list_preset_voices, is_vieneu_available, get_vieneu_error
+from ..modules.tts import list_voicestudio_voices, is_voicestudio_available, get_voicestudio_error
 
 
 class DubView:
@@ -63,7 +63,7 @@ class DubView:
         dub_card = Card(frame, title="Long Tieng Tieng Viet")
         dub_container = dub_card.get_container()
 
-        tts_status_var = tk.StringVar(value="VieNeu-TTS chua duoc kiem tra.")
+        tts_status_var = tk.StringVar(value="VoiceStudio chua duoc kiem tra.")
         tts_status_label = tk.Label(dub_container, textvariable=tts_status_var,
                                     anchor="w", justify=tk.LEFT,
                                     fg=T.TEXT_SECONDARY, bg=T.GLASS,
@@ -93,11 +93,11 @@ class DubView:
         _lbl(dub_backend_row, "Backend TTS:").pack(side=tk.LEFT)
         dub_backend_combo = ttk.Combobox(
             dub_backend_row, textvariable=self.state['dub_backend_mode_state'].var,
-            values=["v3turbo", "voicestudio", "v3nano", "turbo", "turbo_gpu", "standard", "fast", "remote", "xpu"],
+            values=["voicestudio"],
             width=18, state="readonly",
         )
         dub_backend_combo.pack(side=tk.LEFT)
-        _hint(dub_backend_row, "VoiceStudio=local CUDA | v3turbo=CPU | legacy turbo=GGUF").pack(side=tk.LEFT, padx=8)
+        _hint(dub_backend_row, "VoiceStudio local API (http://127.0.0.1:3900)").pack(side=tk.LEFT, padx=8)
 
         dub_remote_row = tk.Frame(dub_container, bg=T.GLASS)
         dub_remote_row.pack(fill=tk.X, pady=4)
@@ -198,9 +198,7 @@ class DubView:
             text=(
                 "Giong mau: dung nhanh, khong can file mau.\n"
                 "Clone giong: nen dung file 3-5 giay, 1 nguoi noi ro, it nhac nen, it vang.\n"
-                "VoiceStudio: local API, dung voice profile va OmniVoice (CC-BY-NC weights).\n"
-                "VieNeu: v3turbo=CPU mac dinh, v3nano=CPU nhe, turbo=GGUF, turbo_gpu=GPU, standard=CPU/GPU, "
-                "fast=LMDeploy, remote=server API, xpu=Intel GPU."
+                "VoiceStudio: local API (http://127.0.0.1:3900), dung voice profile."
             ),
             anchor="w",
             justify=tk.LEFT,

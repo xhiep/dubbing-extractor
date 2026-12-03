@@ -119,6 +119,7 @@ class TimelineAudioMixer:
         sample_rate: int = 48000,
         channels: int = 2,
         source_audio: np.ndarray | np.memmap | None = None,
+        music_audio: np.ndarray | np.memmap | None = None,
     ) -> None:
         self.project = project
         self.dub_dir = dub_dir
@@ -126,6 +127,7 @@ class TimelineAudioMixer:
         self.sample_rate = int(sample_rate)
         self.channels = int(channels)
         self.source_audio = source_audio
+        self.music_audio = music_audio
         self._clip_cache: dict[tuple[str, float], np.ndarray] = {}
 
     def invalidate_clip_cache(self, raw_audio: str | None = None) -> None:
@@ -202,5 +204,15 @@ class TimelineAudioMixer:
                     duck_mult = np.where(dub_active_mask[:src_len], 0.25, 1.0)[:, None].astype(np.float32)
                     src_slice *= duck_mult
                 out[:src_len] += src_slice
+
+        if self.music_audio is not None and self.project.music_volume > 0.0 and start_frame < len(self.music_audio):
+            mus_end = min(len(self.music_audio), end_frame)
+            mus_len = mus_end - start_frame
+            if mus_len > 0:
+                mus_slice = np.array(self.music_audio[start_frame:mus_end], dtype=np.float32) * float(self.project.music_volume)
+                if dub_active_mask is not None:
+                    duck_mult = np.where(dub_active_mask[:mus_len], 0.65, 1.0)[:, None].astype(np.float32)
+                    mus_slice *= duck_mult
+                out[:mus_len] += mus_slice
 
         return np.clip(out, -1.0, 1.0)

@@ -5,13 +5,14 @@ import json
 import shutil
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 SPEED_MIN_SAFE = 0.85
 SPEED_MAX_SAFE = 1.30
 SPEED_MIN_HARD = 0.25
 SPEED_MAX_HARD = 4.0
 MIN_CLIP_DURATION_MS = 40
+MIN_SUBTITLE_DURATION_MS = 100
 
 
 def sec_to_ms(value: Any) -> int:
@@ -191,14 +192,99 @@ class Marker:
 
 
 @dataclass
+class SubtitleItem:
+    id: int
+    start_ms: int
+    end_ms: int
+    text: str = ""
+    clip_id: int | None = None
+
+    def __post_init__(self) -> None:
+        self.id = int(self.id)
+        self.start_ms = max(0, int(self.start_ms))
+        self.end_ms = max(self.start_ms + MIN_SUBTITLE_DURATION_MS, int(self.end_ms))
+        self.text = str(self.text or "")
+        self.clip_id = int(self.clip_id) if self.clip_id is not None else None
+
+    @property
+    def duration_ms(self) -> int:
+        return max(MIN_SUBTITLE_DURATION_MS, self.end_ms - self.start_ms)
+
+    def clone(self) -> "SubtitleItem":
+        return SubtitleItem(
+            id=self.id,
+            start_ms=self.start_ms,
+            end_ms=self.end_ms,
+            text=self.text,
+            clip_id=self.clip_id,
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "id": self.id,
+            "start_ms": self.start_ms,
+            "end_ms": self.end_ms,
+            "text": self.text,
+        }
+        if self.clip_id is not None:
+            payload["clip_id"] = self.clip_id
+        return payload
+
+    @classmethod
+    def from_dict(cls, raw: dict[str, Any], default_id: int = 1) -> "SubtitleItem":
+        start_ms = max(0, int(raw.get("start_ms", 0)))
+        end_ms = max(start_ms + MIN_SUBTITLE_DURATION_MS, int(raw.get("end_ms", start_ms + MIN_SUBTITLE_DURATION_MS)))
+        clip_raw = raw.get("clip_id")
+        return cls(
+            id=int(raw.get("id", default_id)),
+            start_ms=start_ms,
+            end_ms=end_ms,
+            text=str(raw.get("text", "")),
+            clip_id=int(clip_raw) if clip_raw is not None else None,
+        )
+
+
+def derive_subtitles_from_clips(clips: Iterable[Clip]) -> list[SubtitleItem]:
+    """Seed S1 subtitles from dub clips' original target windows without mutating Clip.target_*."""
+    ordered = sorted(
+        clips,
+        key=lambda c: (int(c.target_start_ms if c.target_start_ms is not None else c.start_ms), c.id),
+    )
+    items: list[SubtitleItem] = []
+    used_ids: set[int] = set()
+    next_id = 1
+    for clip in ordered:
+        sub_id = clip.id if clip.id > 0 and clip.id not in used_ids else next_id
+        while sub_id in used_ids:
+            sub_id += 1
+        used_ids.add(sub_id)
+        next_id = max(next_id, sub_id + 1)
+        start_ms = max(0, int(clip.target_start_ms if clip.target_start_ms is not None else clip.start_ms))
+        raw_end = int(clip.target_end_ms if clip.target_end_ms is not None else clip.end_ms)
+        end_ms = max(start_ms + MIN_SUBTITLE_DURATION_MS, raw_end)
+        items.append(
+            SubtitleItem(
+                id=sub_id,
+                start_ms=start_ms,
+                end_ms=end_ms,
+                text=clip.text,
+                clip_id=clip.id,
+            )
+        )
+    return items
+
+
+@dataclass
 class Project:
     video: str
     fps: float = 30.0
     audio_track: str = ""
     source_volume: float = 0.0
+    music_volume: float = 0.0
     dub_volume: float = 1.0
     ducking: bool = False
     tracks: list[Track] = field(default_factory=list)
+    subtitles: list[SubtitleItem] = field(default_factory=list)
     markers: list[Marker] = field(default_factory=list)
     scene_cuts: list[int] = field(default_factory=list)
 
@@ -217,10 +303,29 @@ class Project:
             return [t for t in dub_tracks if t.solo and not t.mute]
         return [t for t in dub_tracks if not t.mute]
 
+    def subtitle_by_id(self, sub_id: int) -> SubtitleItem | None:
+        for sub in self.subtitles:
+            if sub.id == sub_id:
+                return sub
+        return None
+
+    def subtitle_for_clip(self, clip_id: int) -> SubtitleItem | None:
+        for sub in self.subtitles:
+            if sub.clip_id == clip_id:
+                return sub
+        return None
+
+    def next_subtitle_id(self) -> int:
+        return max((sub.id for sub in self.subtitles), default=0) + 1
+
+    def sorted_subtitles(self) -> list[SubtitleItem]:
+        return sorted(self.subtitles, key=lambda s: (s.start_ms, s.id))
+
     def duration_ms(self, video_duration_ms: int = 0) -> int:
         clip_end = max((c.end_ms for t in self.tracks for c in t.clips), default=0)
         target_end = max((int(c.target_end_ms or 0) for t in self.tracks for c in t.clips), default=0)
-        return max(1, int(video_duration_ms), clip_end, target_end)
+        sub_end = max((s.end_ms for s in self.subtitles), default=0)
+        return max(1, int(video_duration_ms), clip_end, target_end, sub_end)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "Project":
@@ -242,6 +347,16 @@ class Project:
             )
         if not tracks:
             tracks.append(Track(id="A2", type="dub", clips=[]))
+        if "subtitles" in v2 and v2.get("subtitles") is not None:
+            subtitles = [
+                SubtitleItem.from_dict(raw_sub, default_id=idx + 1)
+                for idx, raw_sub in enumerate(v2.get("subtitles", []))
+            ]
+        else:
+            dub_clips = [c for t in tracks if t.type == "dub" for c in t.clips]
+            if not dub_clips:
+                dub_clips = [c for t in tracks for c in t.clips]
+            subtitles = derive_subtitles_from_clips(dub_clips)
         markers = [
             Marker(time_ms=max(0, int(m.get("time_ms", 0))), label=str(m.get("label", "")))
             for m in v2.get("markers", [])
@@ -252,9 +367,11 @@ class Project:
             fps=max(1.0, float(v2.get("fps", 30.0))),
             audio_track=str(v2.get("audio_track", "")),
             source_volume=max(0.0, min(1.0, float(v2.get("source_volume", 0.0)))),
+            music_volume=max(0.0, min(1.5, float(v2.get("music_volume", 0.0)))),
             dub_volume=max(0.0, min(3.0, float(v2.get("dub_volume", 1.0)))),
             ducking=bool(v2.get("ducking", False)),
             tracks=tracks,
+            subtitles=subtitles,
             markers=markers,
             scene_cuts=scene_cuts,
         )
@@ -266,9 +383,11 @@ class Project:
             "fps": self.fps,
             "audio_track": self.audio_track,
             "source_volume": round(self.source_volume, 3),
+            "music_volume": round(self.music_volume, 3),
             "dub_volume": round(self.dub_volume, 3),
             "ducking": self.ducking,
             "tracks": [t.to_dict() for t in self.tracks],
+            "subtitles": [s.to_dict() for s in self.subtitles],
             "markers": [m.to_dict() for m in self.markers],
             "scene_cuts": list(self.scene_cuts),
         }

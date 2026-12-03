@@ -8,9 +8,11 @@ def collect_snap_points(
     project: Project,
     playhead_ms: int = 0,
     exclude_clip_ids: set[int] | None = None,
+    exclude_subtitle_ids: set[int] | None = None,
 ) -> list[int]:
-    """Collect snap targets: 0, playhead, target windows, other clips, markers, scene cuts."""
-    excluded = exclude_clip_ids or set()
+    """Collect snap targets: 0, playhead, target windows, other clips, other subtitles, markers, scene cuts."""
+    excluded_clips = exclude_clip_ids or set()
+    excluded_subs = exclude_subtitle_ids or set()
     points: set[int] = {0, max(0, int(playhead_ms))}
     for marker in project.markers:
         points.add(max(0, int(marker.time_ms)))
@@ -22,9 +24,13 @@ def collect_snap_points(
                 points.add(int(clip.target_start_ms))
             if clip.target_end_ms is not None:
                 points.add(int(clip.target_end_ms))
-            if clip.id not in excluded:
+            if clip.id not in excluded_clips:
                 points.add(clip.start_ms)
                 points.add(clip.end_ms)
+    for sub in project.subtitles:
+        if sub.id not in excluded_subs:
+            points.add(sub.start_ms)
+            points.add(sub.end_ms)
     return sorted(points)
 
 

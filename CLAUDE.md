@@ -25,7 +25,7 @@ venv\Scripts\python.exe main.py
 - `src/timeline/` — domain thuần Python & media engines (`model.py`, `commands.py`, `autofit.py`, `snapping.py`, `peaks.py`, `proxy.py`, `mixer.py`, `playback.py`, `export.py`)
 - `src/views/log_view.py`, `src/controllers/`, `src/helpers/` — các view/controller/helper phụ trợ
 - `src/modules/workflow.py` — pipeline xử lý video (download → transcribe → translate → render)
-- `src/modules/tts/` — VoiceStudio / VieNeu-TTS + `audio_dubber.py` (xuất audio/video/SRT cho cả v1 & v2)
+- `src/modules/tts/` — VoiceStudio (chỉ dùng VoiceStudio local API) + `audio_dubber.py` (xuất audio/video/SRT cho cả v1 & v2)
 - `src/components/` — custom UI components
 - `src/utils/logger.py` — structured logging with rotation
 
@@ -36,7 +36,7 @@ Bước 3: Dịch sang tiếng Việt (Google Translate)
 Bước 4: Che phụ đề gốc (blur/blackbar/none)
 Bước 5: Xuất SRT, script, song ngữ
 Bước 6: Burn sub vào video (optional)
-Bước 7: Lồng tiếng VieNeu-TTS (optional)
+Bước 7: Lồng tiếng VoiceStudio (optional)
 
 ## Code Quality Improvements (Phase 4)
 
@@ -103,3 +103,8 @@ Current branch `feature/timeline-editor`. Multi-track CapCut-style editor is imp
 - Sửa drift bằng `QMediaPlayer.setPosition()` liên tục gây re-seek khựng video; dùng `QAudioSink` master clock (`processedUSecs() - latency`) + `setPlaybackRate(0.98..1.02)` theo EMA giữ drift <=40ms qua 5 phút chỉ với 1 lần điều chỉnh.
 - `numpy.load(..., mmap_mode="r")` giữ file lock `WinError 32` trên Windows nếu dtype trùng khớp; mảng peaks kích thước nhỏ nên load trực tiếp vào RAM.
 - Tách rạch ròi `Clip.start_ms` và `target.{start_ms, end_ms}` trong domain model v2 để giữ nguyên cửa sổ subtitle gốc khi kéo/trim/autofit clip.
+- Tách `SubtitleItem` (`Project.subtitles`, track S1 + overlay + SRT export/burn) độc lập hoàn toàn với `Clip.target_start_ms/target_end_ms` (cửa sổ mục tiêu cho Auto-fit và "Chỉ cụm lệch"); sửa text đồng bộ qua `clip_id`, còn sửa thời gian S1 không bao giờ làm hỏng Auto-fit hay kéo lệch clip A2.
+- Mirror Bilibili (akamai/upos) trả HTTP 403 khi xin cả file không có `Range`, nhưng trả 206 khi tải từng chunk (`http_chunk_size=10MiB`, `concurrent_fragment_downloads=1`) và bỏ tracking params khỏi URL Referer.
+- `torchaudio.pipelines.HDEMUCS_HIGH_MUSDB_PLUS` tách được 2 stem riêng (`audio_giong_noi.wav` cho Whisper & thanh `Giọng gốc`, `audio_nhac_nen.wav` cho thanh `Nhạc` trong Timeline); FFmpeg `dialoguenhance` trả rỗng trên mono nên fallback FFmpeg phải rẽ nhánh theo số kênh.
+- Trên Windows PySide6 6.8.3, `QVideoWidget` tạo native D3D11 child HWND vẽ đè lên child `QLabel`; thay bằng `VideoPreviewWidget(QWidget)` dùng `QVideoSink` + `video_rect()` giúp `SubtitleOverlayLabel` hiển thị đúng vị trí/thời gian trên video thật.
+- Bỏ hoàn toàn VieNeu-TTS khỏi code, script cài đặt và dependencies; chỉ dùng VoiceStudio + `openai-whisper==20250625`.

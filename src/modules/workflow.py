@@ -13,6 +13,7 @@ logger = logging.getLogger(__name__)
 
 from .downloader.platform_detector import detect_platform
 from .downloader.ytdlp_wrapper import download
+from .transcription.vocal_isolator import separate_audio_stems
 from .transcription.whisper_engine import transcribe
 from .transcription.translator import translate
 from .transcription.srt_generator import write_srt, parse_srt
@@ -21,7 +22,7 @@ from .video_processing.subtitle_detector import detect_sub_events
 from .video_processing.video_encoder import render_clean_video
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
-from .tts.vieneu_engine import release_tts_resources
+from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
 from ..config import config
@@ -209,6 +210,7 @@ def step1_prepare(
 def step2_transcribe(
     audio_path: str,
     log_cb: Optional[Callable[[str], None]] = None,
+    isolate_vocals: Optional[bool] = None,
 ) -> List[Dict[str, Any]]:
     """Transcribe audio using Whisper speech recognition.
 
@@ -230,7 +232,23 @@ def step2_transcribe(
     """
     _log = _make_log(log_cb)
     _log("\n" + "="*52 + "\n  BƯỚC 2: NHẬN DẠNG GIỌNG NÓI (WHISPER)\n" + "="*52)
-    segs = transcribe(Path(audio_path), log_cb)
+    src_audio = Path(audio_path)
+    use_isolation = bool(config.get("isolate_vocals", True)) if isolate_vocals is None else bool(isolate_vocals)
+    transcribe_target = src_audio
+    if use_isolation and src_audio.exists():
+        vocals_wav = src_audio.parent / "audio_giong_noi.wav"
+        music_wav = src_audio.parent / "audio_nhac_nen.wav"
+        try:
+            if vocals_wav.exists() and vocals_wav.stat().st_size > 44 and music_wav.exists() and music_wav.stat().st_size > 44:
+                _log(f"->  Dung file da tach san: {vocals_wav.name} + {music_wav.name}")
+                transcribe_target = vocals_wav
+            else:
+                isolated, _ = separate_audio_stems(src_audio, vocals_wav, music_wav, log_cb=log_cb)
+                if isolated.exists() and isolated.stat().st_size > 44:
+                    transcribe_target = isolated
+        except Exception as exc:
+            _log(f"! Bo qua tach nhac nen ({exc}); dung audio goc.")
+    segs = transcribe(transcribe_target, log_cb)
     return segs or []
 
 
@@ -514,8 +532,8 @@ def step7_dub(
     dub_segments: list,
     out_dir: str,
     dub_mode: str = "preset",
-    dub_backend_mode: str = "v3turbo",
-    dub_remote_api_base: str = "http://localhost:23333/v1",
+    dub_backend_mode: str = "voicestudio",
+    dub_remote_api_base: str = "http://127.0.0.1:3900",
     dub_preset_voice: str = "",
     dub_ref_audio: str = "",
     dub_ref_text: str = "",
@@ -525,7 +543,7 @@ def step7_dub(
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
 ) -> Dict[str, Path]:
-    """Dub video with Vietnamese voice using VieNeu-TTS.
+    """Dub video with Vietnamese voice using VoiceStudio.
 
     Synthesizes Vietnamese speech for each subtitle segment and mixes it with
     the original video audio. Supports preset voices and voice cloning.
@@ -600,14 +618,15 @@ def process_video(
     blur_power: int = 4,
     enable_dub: bool = False,
     dub_mode: str = "preset",
-    dub_backend_mode: str = "v3turbo",
-    dub_remote_api_base: str = "http://localhost:23333/v1",
+    dub_backend_mode: str = "voicestudio",
+    dub_remote_api_base: str = "http://127.0.0.1:3900",
     dub_preset_voice: str = "",
     dub_ref_audio: str = "",
     dub_ref_text: str = "",
     dub_voice_volume: float = 1.35,
     dub_source_volume: float = 0.18,
     dub_mix_mode: str = "nen_nho",
+    isolate_vocals: bool = True,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -655,7 +674,7 @@ def process_video(
             _save_checkpoint(source_input, state)
 
         if state["current_step"] < 2:
-            segs = step2_transcribe(raw_audio, log_cb)
+            segs = step2_transcribe(raw_audio, log_cb, isolate_vocals=isolate_vocals)
             state.update(segs=segs, current_step=2)
             _save_checkpoint(source_input, state)
 

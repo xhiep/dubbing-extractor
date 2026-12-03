@@ -470,6 +470,7 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
         "progress_hooks": [audio_hook],
         "quiet": True, "no_warnings": True,
         "http_headers": headers,
+        "retries": 5,
         "ffmpeg_location": ff_loc,
         **extra_opts,
     }) as ydl:

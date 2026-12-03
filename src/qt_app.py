@@ -50,6 +50,7 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "cover_offset_px": values["cover_offset_px"],
         "blur_power": values["blur_power"],
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
+        "isolate_vocals": bool(values.get("isolate_vocals", True)),
         "dub_backend_mode": "voicestudio", "dub_mode": "preset",
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
         "dub_mix_mode": "tat_goc",
@@ -265,16 +266,33 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._preview_page())
         self.pages.addWidget(self._voice_page())
         self.timeline_editor = TimelineEditor(self.config)
+        for _w in (self.preview_font_scale, self.preview_font_size, self.preview_margin):
+            _w.valueChanged.connect(self._sync_timeline_subtitle_style)
+        self._sync_timeline_subtitle_style()
         self.pages.addWidget(self.timeline_editor)
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
 
+    def _sync_timeline_subtitle_style(self) -> None:
+        if not hasattr(self, "timeline_editor"):
+            return
+        self.config["subtitle_font_scale"] = self.preview_font_scale.value()
+        self.config["subtitle_font_size"] = self.preview_font_size.value()
+        self.config["subtitle_margin_px"] = self.preview_margin.value()
+        self.timeline_editor.set_subtitle_style(
+            font_scale=self.preview_font_scale.value(),
+            font_size=self.preview_font_size.value(),
+            margin_px=self.preview_margin.value(),
+        )
+
     def _switch_page(self, index: int):
         prev_index = self.pages.currentIndex()
         self.pages.setCurrentIndex(index)
-        if index == 3 and self.timeline_editor.project is None:
-            self.timeline_editor.load()
+        if index == 3:
+            self._sync_timeline_subtitle_style()
+            if self.timeline_editor.project is None:
+                self.timeline_editor.load()
         if prev_index == index or index == 3:
             return
         page = self.pages.widget(index)
@@ -360,6 +378,8 @@ class StudioWindow(QMainWindow):
         self.speed.setSuffix(" x")
         self.burn = QCheckBox("Ghi phụ đề Việt vào video xuất")
         self.burn.setChecked(bool(self.config.get("burn_sub", False)))
+        self.isolate_vocals = QCheckBox("Tách nhạc nền trước khi nhận dạng giọng")
+        self.isolate_vocals.setChecked(bool(self.config.get("isolate_vocals", True)))
         fields = (
             ("Mô hình Whisper", self.model),
             ("Xử lý phụ đề gốc", self.cover),
@@ -372,6 +392,7 @@ class StudioWindow(QMainWindow):
             form.addWidget(widget, row_index + 1, column)
         form.addWidget(self.burn, 3, 1)
         render_layout.addLayout(form)
+        render_layout.addWidget(self.isolate_vocals)
         grid.addWidget(render, 1, 0)
         action = GlassPanel()
         action_layout = QVBoxLayout(action)
@@ -876,7 +897,7 @@ class StudioWindow(QMainWindow):
             self.status.setText(ai_error)
             return
         values = {
-            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText(),
+            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "blur_padding_px": self.preview_padding.value(), "cover_offset_px": self.preview_cover_offset.value(), "blur_power": self.preview_power.value(),
         }
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:

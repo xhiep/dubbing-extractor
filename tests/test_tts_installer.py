@@ -1,33 +1,24 @@
-"""Regression tests for the installable VieNeu v3 default."""
-import importlib.util
-import subprocess
+"""Regression tests for VoiceStudio-only TTS and installer fallback."""
 import unittest
-from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
-from src.modules.tts import vieneu_engine
-
-
-INSTALLER_PATH = Path(__file__).parents[1] / "scripts" / "installer.py"
-INSTALLER_SPEC = importlib.util.spec_from_file_location("installer", INSTALLER_PATH)
-installer = importlib.util.module_from_spec(INSTALLER_SPEC)
-INSTALLER_SPEC.loader.exec_module(installer)
+from scripts import installer
+from src.config import DEFAULTS
+from src.modules import tts
 
 
 class TtsInstallerTests(unittest.TestCase):
-    def test_v3turbo_is_the_default_without_legacy_kwargs(self):
-        self.assertEqual(vieneu_engine.DEFAULT_ENGINE_MODE, "v3turbo")
-        self.assertEqual(
-            vieneu_engine._build_engine_kwargs("v3turbo", "", "", ""),
-            {"mode": "v3turbo"},
-        )
+    def test_voicestudio_is_only_tts_backend(self):
+        self.assertEqual(DEFAULTS["dub_backend_mode"], "voicestudio")
+        self.assertEqual(DEFAULTS["dub_remote_api_base"], "http://127.0.0.1:3900")
+        self.assertFalse(hasattr(tts, "is_vieneu_available"))
 
-    def test_fallback_installs_pinned_vieneu_from_pypi(self):
+    def test_fallback_installs_core_packages_without_vieneu(self):
         commands = []
 
-        def fake_run(command, **_kwargs):
-            commands.append(command)
-            return subprocess.CompletedProcess(command, 0, "", "")
+        def fake_run(cmd, **_kwargs):
+            commands.append(cmd)
+            return MagicMock(returncode=0, stderr="")
 
         with (
             patch.object(installer, "run", side_effect=fake_run),
@@ -37,9 +28,9 @@ class TtsInstallerTests(unittest.TestCase):
         ):
             self.assertTrue(installer._install_fallback({}))
 
-        vieneu_command = commands[-1]
-        self.assertIn(installer.VIENEU_PACKAGE, vieneu_command)
-        self.assertNotIn("--extra-index-url", vieneu_command)
+        joined = " ".join(" ".join(cmd) for cmd in commands)
+        self.assertIn("openai-whisper", joined)
+        self.assertNotIn("vieneu", joined)
 
 
 if __name__ == "__main__":
