@@ -39,10 +39,12 @@ class CookieFormatTests(unittest.TestCase):
             "https://www.bilibili.com/video/BV1Z9xS6zEN5/",
         )
 
-    def test_bilibili_extra_opts_enable_chunked_range_requests(self):
-        opts = ytdlp_wrapper._build_extra_ydl_opts("bilibili")
-        self.assertEqual(opts.get("http_chunk_size"), 10 * 1024 * 1024)
-        self.assertEqual(opts.get("concurrent_fragment_downloads"), 1)
+    def test_bilibili_url_keeps_part_and_drops_tracking(self):
+        self.assertEqual(
+            ytdlp_wrapper.normalize_bilibili_url("https://bilibili.com/video/BV1nisA6kEzp?p=2&vd_source=abc"),
+            "https://www.bilibili.com/video/BV1nisA6kEzp?p=2",
+        )
+        self.assertEqual(ytdlp_wrapper.normalize_bilibili_url("https://b23.tv/abc?x=1"), "https://b23.tv/abc?x=1")
 
 
 if __name__ == "__main__":
