@@ -439,6 +439,7 @@ def render_dubbed_outputs(
     mix_mode: str = "nen_nho",
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
+    pregrouped: bool = False,
 ) -> Dict[str, Path]:
     """Render dubbed video with Vietnamese TTS audio mixed with original.
 
@@ -461,6 +462,8 @@ def render_dubbed_outputs(
         mix_mode: Mixing mode (nen_nho keeps original, tat_goc mutes it)
         output_video_name: Output video filename
         log_cb: Optional callback function for logging progress
+        pregrouped: Segments are already approved speech clusters; voice them
+            one-to-one without deduplicating or regrouping
 
     Returns:
         Dictionary containing:
@@ -480,12 +483,19 @@ def render_dubbed_outputs(
 
     dub_dir = out_dir / "dub_segments"
     dub_dir.mkdir(parents=True, exist_ok=True)
-    deduplicated = _remove_overlapping_duplicate_segments(segments)
-    if len(deduplicated) != len(segments):
-        _log(log_cb, f"! Bo {len(segments) - len(deduplicated)} subtitle trung lap chong thoi gian truoc khi TTS.")
-    clusters = _group_dub_segments_with_ai(deduplicated, log_cb)
-    grouping_engine = "AI" if _ai_cluster_settings() else "timing"
-    _log(log_cb, f"->  Gom {len(deduplicated)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
+    if pregrouped:
+        clusters = [
+            {**seg, "text": " ".join(seg["text"].split())}
+            for seg in segments if (seg.get("text") or "").strip()
+        ]
+        _log(log_cb, f"->  Dung {len(clusters)} cum thoai da duyet (khong gom lai)...")
+    else:
+        deduplicated = _remove_overlapping_duplicate_segments(segments)
+        if len(deduplicated) != len(segments):
+            _log(log_cb, f"! Bo {len(segments) - len(deduplicated)} subtitle trung lap chong thoi gian truoc khi TTS.")
+        clusters = _group_dub_segments_with_ai(deduplicated, log_cb)
+        grouping_engine = "AI" if _ai_cluster_settings() else "timing"
+        _log(log_cb, f"->  Gom {len(deduplicated)} phu de thanh {len(clusters)} cum thoai ({grouping_engine})...")
     video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
     timeline_clips: list[dict] = []

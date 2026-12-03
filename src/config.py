@@ -60,6 +60,7 @@ APP_CONFIG_DEFAULTS = {
     "preview_text": "Xem trước phụ đề dòng 1\nDòng 2 sau khi xuống dòng theo cài đặt hiện tại",
     "last_render_dir": "",
     "enable_dub": False,
+    "pause_for_review": False,
     "dub_mode": "preset",
     "dub_backend_mode": "voicestudio",
     "dub_remote_api_base": "http://127.0.0.1:3900",

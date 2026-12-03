@@ -22,6 +22,7 @@ from .video_processing.subtitle_detector import detect_sub_events
 from .video_processing.video_encoder import render_clean_video
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
+from .review import ensure_dub_draft, mark_reviewed, reviewed_dub_segments, STATE_NAME
 from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
@@ -542,6 +543,7 @@ def step7_dub(
     dub_mix_mode: str = "nen_nho",
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
+    pregrouped: bool = False,
 ) -> Dict[str, Path]:
     """Dub video with Vietnamese voice using VoiceStudio.
 
@@ -591,10 +593,95 @@ def step7_dub(
         mix_mode=dub_mix_mode,
         output_video_name=output_video_name,
         log_cb=log_cb,
+        pregrouped=pregrouped,
     )
     _log(f"✓  Exported: {dubbed['dub_track'].name}")
     _log(f"✓  Exported: {dubbed['dub_video'].name}")
     return dubbed
+
+
+def render_project(
+    out_dir: str,
+    burn_sub: bool,
+    enable_dub: bool,
+    subtitle_font_scale: float = 1.0,
+    subtitle_font_size: int = 0,
+    subtitle_margin_px: int = 0,
+    dub_preset_voice: str = "",
+    dub_voice_volume: float = 1.35,
+    dub_source_volume: float = 0.0,
+    dub_mix_mode: str = "tat_goc",
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> Dict[str, str]:
+    """Dub and/or burn subtitles for an already translated project folder.
+
+    Reuses ``video_ready.mp4`` and the project SRT files; nothing is downloaded,
+    transcribed or translated again.
+
+    Returns:
+        Paths of the rendered videos, keyed by ``dub_video`` / ``sub_video``.
+
+    Raises:
+        ValueError: If the folder is incomplete or no output was requested.
+    """
+    _log = _make_log(log_cb)
+    folder = Path(out_dir)
+    final_video = folder / "video_ready.mp4"
+    srt_path = folder / "file_sub_viet.srt"
+    if not (burn_sub or enable_dub):
+        raise ValueError("Hãy bật lồng tiếng hoặc ghi phụ đề trước khi render.")
+    if not (final_video.is_file() and srt_path.is_file()):
+        raise ValueError("Project thiếu video_ready.mp4 hoặc file_sub_viet.srt.")
+    try:
+        cover_meta = json.loads((folder / "render_meta.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cover_meta = {}
+    style = dict(
+        subtitle_font_scale=subtitle_font_scale,
+        subtitle_font_size=subtitle_font_size,
+        subtitle_margin_px=subtitle_margin_px,
+    )
+    result: Dict[str, str] = {}
+    try:
+        if enable_dub:
+            approved = reviewed_dub_segments(folder, log_cb)
+            timeline = folder / "dub_timeline.json"
+            if timeline.is_file():
+                shutil.copy2(timeline, folder / "dub_timeline.truoc_render.json")
+            dubbed = step7_dub(
+                str(final_video), approved or parse_srt(srt_path), str(folder),
+                dub_preset_voice=dub_preset_voice, dub_voice_volume=dub_voice_volume,
+                dub_source_volume=dub_source_volume, dub_mix_mode=dub_mix_mode,
+                log_cb=log_cb, pregrouped=bool(approved),
+            )
+            result["dub_video"] = str(dubbed["dub_video"])
+            if burn_sub:
+                result["sub_video"] = step6_burn(
+                    str(dubbed["dub_video"]), str(dubbed["dub_srt"]), cover_meta, str(folder),
+                    output_video_name="video_sub_viet_long_tieng.mp4", log_cb=log_cb, **style,
+                )
+            mark_reviewed(folder)
+        else:
+            result["sub_video"] = step6_burn(
+                str(final_video), str(srt_path), cover_meta, str(folder), log_cb=log_cb, **style,
+            )
+        _close_checkpoint(folder)
+    finally:
+        release_tts_resources()
+        gc.collect()
+    _log("\n  HOÀN TẤT RENDER!")
+    return result
+
+
+def _close_checkpoint(folder: Path) -> None:
+    """Mark a paused project finished so the same source starts fresh next time."""
+    path = folder / _CHECKPOINT_NAME
+    try:
+        state = json.loads(path.read_text(encoding="utf-8"))
+        state["current_step"] = 5
+        path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    except (OSError, ValueError, TypeError) as e:
+        logger.debug(f"No checkpoint to close: {e}")
 
 
 # ─────────────────────────────────────────────
@@ -627,6 +714,7 @@ def process_video(
     dub_source_volume: float = 0.18,
     dub_mix_mode: str = "nen_nho",
     isolate_vocals: bool = True,
+    pause_for_review: bool = False,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -635,6 +723,8 @@ def process_video(
         cover_mode: Subtitle covering mode (none, blur, blackbar)
         burn_sub: Whether to burn subtitles into video
         log_cb: Logging callback function
+        pause_for_review: Stop after exporting the translation files, before
+            burning subtitles or dubbing
 
     Returns:
         Output directory path if successful, None otherwise
@@ -709,6 +799,12 @@ def process_video(
             state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)
 
+        if pause_for_review:
+            folder = Path(out_dir)
+            ensure_dub_draft(folder, log_cb, use_ai=True)
+            _log("\n⏸  Đã dừng sau bước dịch. Xuất file cho AI, import bản dịch lại, rồi bấm Lồng + Sub → Render.")
+            return str(folder.resolve())
+
         # Bước 6: Burn sub (optional). Dubbing starts from the clean video so
         # its subtitles can be burnt again with the shifted voice timeline.
         dub_video_source = final_video
@@ -722,8 +818,9 @@ def process_video(
             )
         # Bước 7: Lồng tiếng (optional)
         if enable_dub and segs_vi:
-            dub_segments = list(segs_vi)
-            if srt_path:
+            approved = reviewed_dub_segments(Path(out_dir), log_cb)
+            dub_segments = approved or list(segs_vi)
+            if srt_path and not approved:
                 parsed = parse_srt(Path(srt_path))
                 if parsed:
                     dub_segments = parsed
@@ -741,7 +838,10 @@ def process_video(
                 dub_mix_mode=dub_mix_mode,
                 output_video_name="video_long_tieng.mp4",
                 log_cb=log_cb,
+                pregrouped=bool(approved),
             )
+            if (Path(out_dir) / STATE_NAME).exists():
+                mark_reviewed(Path(out_dir))
             if burn_sub and dubbed.get("dub_srt"):
                 step6_burn(
                     str(dubbed["dub_video"]), str(dubbed["dub_srt"]), cover_meta, out_dir,

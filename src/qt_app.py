@@ -16,15 +16,16 @@ from PySide6.QtMultimediaWidgets import QVideoWidget
 from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
-    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSlider, QSpinBox,
-    QStackedWidget, QStyledItemDelegate, QTextEdit, QTableWidget, QTableWidgetItem,
+    QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPushButton, QSlider, QSpinBox,
+    QScrollArea, QStackedWidget, QStyledItemDelegate, QTextEdit, QTableWidget, QTableWidgetItem,
     QStyle, QVBoxLayout, QWidget,
 )
 
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
-from .modules.workflow import process_video
+from .modules.review import export_review_files, import_review_files
+from .modules.workflow import process_video, render_project
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
@@ -54,6 +55,7 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "dub_backend_mode": "voicestudio", "dub_mode": "preset",
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
         "dub_mix_mode": "tat_goc",
+        "pause_for_review": bool(values.get("pause_for_review", False)),
     }
 
 
@@ -145,6 +147,28 @@ class Worker(QObject):
                 self.done.emit(output)
             else:
                 self.failed.emit("Xử lý thất bại; kiểm tra Nhật ký rồi bấm Xử lý để tiếp tục từ checkpoint.")
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class RenderWorker(QObject):
+    """Dub and burn an existing project in the background."""
+    log = Signal(str)
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, out_dir: str, options: dict):
+        super().__init__()
+        self.out_dir = out_dir
+        self.options = options
+
+    def start(self):
+        threading.Thread(target=self._run, name="review-render", daemon=True).start()
+
+    def _run(self):
+        try:
+            render_project(self.out_dir, log_cb=self.log.emit, **self.options)
+            self.done.emit(self.out_dir)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -399,6 +423,7 @@ class StudioWindow(QMainWindow):
         action_layout.setContentsMargins(22, 22, 22, 22)
         action_layout.addWidget(self._title("Sẵn sàng xử lý", "Mọi bước hiển thị trực tiếp tại Nhật ký."))
         self.status = QLabel("Chờ xử lý · chưa có tác vụ")
+        self.status.setWordWrap(True)
         self.status.setObjectName("statusIdle")
         action_layout.addWidget(self.status)
         action_layout.addStretch()
@@ -412,6 +437,7 @@ class StudioWindow(QMainWindow):
         output.clicked.connect(self._open_output)
         action_layout.addWidget(output)
         grid.addWidget(action, 1, 1)
+        grid.addWidget(self._review_panel(), 2, 0, 1, 2)
         ai = GlassPanel()
         ai_layout = QVBoxLayout(ai)
         ai_layout.setContentsMargins(22, 18, 22, 18)
@@ -436,10 +462,162 @@ class StudioWindow(QMainWindow):
         ai_form.addWidget(QLabel("API key"), 2, 0, 1, 2)
         ai_form.addWidget(self.ai_api_key, 3, 0, 1, 2)
         ai_layout.addLayout(ai_form)
-        grid.addWidget(ai, 2, 0, 1, 2)
+        grid.addWidget(ai, 3, 0, 1, 2)
         outer.addWidget(canvas, 0, Qt.AlignTop)
         outer.addStretch(1)
-        return page
+        scroll = QScrollArea()
+        scroll.setObjectName("studioScroll")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        scroll.setWidget(page)
+        return scroll
+
+    def _review_panel(self):
+        panel = GlassPanel()
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(22, 18, 22, 18)
+        layout.addWidget(self._title("AI dịch lại theo ngữ cảnh", "Dịch xong → xuất file đưa cho AI → import bản dịch lại → lồng tiếng, ghi sub và render."))
+        self.pause_review = QCheckBox("Dừng sau bước dịch (chưa lồng tiếng / ghi sub)")
+        self.pause_review.setChecked(bool(self.config.get("pause_for_review", False)))
+        layout.addWidget(self.pause_review)
+        row = QHBoxLayout()
+        row.setSpacing(10)
+        buttons = []
+        for text, name, slot in (
+            ("Chọn project", "secondaryButton", self._choose_project),
+            ("Xuất file cho AI", "secondaryButton", self._export_for_ai),
+            ("Import file đã dịch", "secondaryButton", self._import_from_ai),
+            ("Lồng + Sub → Render", "primaryButton", self._render_reviewed),
+        ):
+            button = QPushButton(text)
+            button.setObjectName(name)
+            button.clicked.connect(slot)
+            row.addWidget(button)
+            buttons.append(button)
+        self.review_buttons = buttons
+        self.render_button = buttons[-1]
+        layout.addLayout(row)
+        self.review_status = QLabel("Mặc định dùng project mới nhất trong output.")
+        self.review_status.setObjectName("muted")
+        self.review_status.setWordWrap(True)
+        layout.addWidget(self.review_status)
+        return panel
+
+    def _set_busy(self, busy: bool):
+        self.start_button.setEnabled(not busy)
+        if not busy:
+            self.timeline_editor.setEnabled(True)
+        for button in self.review_buttons:
+            button.setEnabled(not busy)
+
+    def _review_project(self) -> Path | None:
+        folder = self._timeline_output_dir()
+        if not folder:
+            self.review_status.setText("Chưa có project nào đã dịch. Hãy xử lý video trước.")
+        return folder
+
+    def _choose_project(self):
+        start = str(self._timeline_output_dir() or Path(__file__).resolve().parent.parent / "output")
+        path = QFileDialog.getExistingDirectory(self, "Chọn thư mục project", start)
+        if not path:
+            return
+        if not (Path(path) / "file_sub_viet.srt").is_file():
+            self.review_status.setText("Thư mục này không có file_sub_viet.srt.")
+            return
+        self._remember_project(path)
+        self.review_status.setText(f"Project: {Path(path).name}")
+
+    def _remember_project(self, path: str):
+        save_app_config({"last_render_dir": path})
+        self.config["last_render_dir"] = path
+
+    def _export_for_ai(self):
+        project = self._review_project()
+        if not project:
+            return
+        dest = QFileDialog.getExistingDirectory(self, f"Lưu file của {project.name} vào thư mục", str(project))
+        if not dest:
+            return
+        if Path(dest).resolve() == project.resolve():
+            dest = str(project / "gui_ai")
+        try:
+            exported = export_review_files(project, Path(dest), self.log.append)
+        except (OSError, ValueError) as exc:
+            self.review_status.setText(f"Xuất lỗi: {exc}")
+            return
+        self.review_status.setText(f"Đã xuất {len(exported)} file vào {dest}")
+
+    def _import_from_ai(self):
+        project = self._review_project()
+        if not project:
+            return
+        paths, _ = QFileDialog.getOpenFileNames(
+            self, f"Chọn file AI đã dịch lại cho {project.name}", str(project), "Phụ đề và kịch bản (*.srt *.txt)",
+        )
+        if not paths:
+            return
+        try:
+            result = import_review_files(project, [Path(path) for path in paths], self.log.append)
+        except (OSError, ValueError) as exc:
+            self.review_status.setText(f"Import lỗi, chưa thay đổi bản dịch: {exc}")
+            return
+        updated = ", ".join(result["updated"]) or "không có file nào"
+        self.review_status.setText("\n".join([f"{project.name} · đã cập nhật: {updated}", *result["warnings"]]))
+        self._load_preview()
+
+    def _render_reviewed(self):
+        project = self._review_project()
+        if not project:
+            return
+        burn, dub, voice = self.burn.isChecked(), self.dub.isChecked(), self.voice.currentText().strip()
+        if not (burn or dub):
+            self.review_status.setText("Bật “Ghi phụ đề Việt” hoặc “Tạo video lồng tiếng” (tab Lồng tiếng) trước.")
+            return
+        if dub and not voice:
+            self.review_status.setText("Chọn giọng VoiceStudio ở tab Lồng tiếng trước.")
+            return
+        ai_error = configure_ai_translation(
+            self.ai_enabled.isChecked(), self.ai_base_url.text(),
+            self.ai_api_key.text(), self.ai_model.text(),
+        )
+        if ai_error:
+            self.review_status.setText(ai_error)
+            return
+        if dub and (project / "dub_timeline.json").is_file() and QMessageBox.question(
+            self, "Lồng tiếng lại?",
+            "Project đã có timeline lồng tiếng. Render lại sẽ ghi đè WAV và mọi chỉnh sửa trên timeline. Tiếp tục?",
+        ) != QMessageBox.Yes:
+            return
+        save_app_config({"burn_sub": burn, "enable_dub": dub, "dub_preset_voice": voice})
+        # Flush pending timeline edits now so autosave cannot overwrite the new render.
+        self.timeline_editor._autosave()
+        self._set_busy(True)
+        self.timeline_editor.setEnabled(False)
+        self.pages.setCurrentIndex(4)
+        self.status.setText(f"Đang render · {project.name}")
+        self.review_status.setText(f"Đang render {project.name}…")
+        self.log.clear()
+        self.worker = RenderWorker(str(project.resolve()), {
+            "burn_sub": burn, "enable_dub": dub, "dub_preset_voice": voice,
+            "subtitle_font_scale": self.preview_font_scale.value(),
+            "subtitle_font_size": self.preview_font_size.value(),
+            "subtitle_margin_px": self.preview_margin.value(),
+        })
+        self.worker.log.connect(self.log.append)
+        self.worker.done.connect(self._render_complete)
+        self.worker.failed.connect(self._render_failed)
+        self.worker.start()
+
+    def _render_complete(self, output: str):
+        self._complete(output)
+        self.review_status.setText(f"Đã render xong {Path(output).name}")
+        if self.timeline_editor.project is not None:
+            self.timeline_editor.load()
+
+    def _render_failed(self, message: str):
+        self._failed(message)
+        self.review_status.setText(f"Render lỗi: {message}")
 
     def _voice_page(self):
         page = QWidget()
@@ -898,6 +1076,7 @@ class StudioWindow(QMainWindow):
             return
         values = {
             "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText(),
+            "pause_for_review": self.pause_review.isChecked(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "blur_padding_px": self.preview_padding.value(), "cover_offset_px": self.preview_cover_offset.value(), "blur_power": self.preview_power.value(),
         }
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
@@ -914,7 +1093,8 @@ class StudioWindow(QMainWindow):
         config["whisper_model"] = values["whisper_model"]
         self.pages.setCurrentIndex(4)
         self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")
-        self.start_button.setEnabled(False)
+        self._paused_run = values["pause_for_review"]
+        self._set_busy(True)
         self.log.clear()
         self.worker = Worker(build_options(values))
         self.worker.log.connect(self.log.append)
@@ -923,16 +1103,22 @@ class StudioWindow(QMainWindow):
         self.worker.start()
 
     def _complete(self, output):
-        self.status.setText(f"Hoàn tất · {output or 'Output sẵn sàng'}")
-        self.start_button.setEnabled(True)
+        self.status.setText(f"Hoàn tất · {Path(output).name if output else 'Output sẵn sàng'}")
+        self.status.setToolTip(output)
+        self._set_busy(False)
         self.log.append("[SUCCESS] Hoàn tất xử lý")
         if output:
-            save_app_config({"last_render_dir": output})
-            self.config["last_render_dir"] = output
+            self._remember_project(output)
+        if getattr(self, "_paused_run", False):
+            self._paused_run = False
+            self.status.setText("Đã dịch xong · chờ AI dịch lại")
+            self.review_status.setText(f"{Path(output).name}: bấm “Xuất file cho AI”.")
+            self.pages.setCurrentIndex(0)
 
     def _failed(self, message):
         self.status.setText("Xử lý thất bại · xem Nhật ký")
-        self.start_button.setEnabled(True)
+        self._paused_run = False
+        self._set_busy(False)
         self.log.append(f"[ERROR] {message}")
 
     def _open_output(self):
@@ -1044,6 +1230,7 @@ QWidget { color:#0f1d32; font-family:'SF Pro Display','Segoe UI Variable','Segoe
   background:rgba(255,255,255,204); border:1px solid rgba(255,255,255,248);
   border-radius:18px; padding:8px 14px; min-width:236px;
 }
+#studioScroll, #studioScroll > QWidget > QWidget { background:transparent; }
 #sectionTitle { font-size:17px; font-weight:650; color:#0f1d32; }
 #statusIdle {
   background:rgba(10,132,255,20); color:#0058cc;
