@@ -21,11 +21,11 @@ from PySide6.QtWidgets import (
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
-from .modules.workflow import load_pending_segments, process_video
+from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
-from .utils.review_table import segments_to_rows
+from .utils.review_table import rows_to_segments, segments_to_rows
 from .helpers.preview_helpers import (
     load_render_meta, parse_srt_segments, render_local_preview_composite,
     resolve_latest_srt_output, wrap_preview_text,
@@ -747,11 +747,19 @@ class StudioWindow(QMainWindow):
         return [[cell(row, column) for column in range(3)] for row in range(table.rowCount())]
 
     def _continue_after_review(self):
-        """Resume from step 4 using the translation saved in the checkpoint."""
+        """Save the reviewed translation into the checkpoint, then resume from step 4."""
         if not self._pending_options:
+            return
+        try:
+            reviewed = rows_to_segments(self._review_rows(), self._review_segments)
+            save_reviewed_segments(self._pending_options["source_input"], reviewed)
+        except ValueError as exc:
+            self.status.setText(f"Chưa thể tiếp tục · {exc}")
+            self.log.append(f"[ERROR] Bản dịch chưa hợp lệ: {exc}")
             return
         options = {**self._pending_options, "stop_after_translate": False}
         self._pending_options = None
+        self.review_panel.hide()
         self.continue_button.hide()
         self.start_button.setEnabled(False)
         self.status.setText("Đang xử lý tiếp · Nhật ký đang cập nhật trực tiếp")

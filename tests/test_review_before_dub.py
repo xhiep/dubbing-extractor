@@ -75,7 +75,7 @@ class ReviewFlowWindowTests(unittest.TestCase):
         self.assertNotIn("Hoàn tất", win.status.text())
         self.assertTrue(win.start_button.isEnabled())
 
-        with patch.object(win, "_run_worker") as resume:
+        with patch.object(win, "_run_worker") as resume, patch("src.qt_app.save_reviewed_segments"):
             win._continue_after_review()
         second = resume.call_args.args[0]
         self.assertFalse(second["stop_after_translate"])

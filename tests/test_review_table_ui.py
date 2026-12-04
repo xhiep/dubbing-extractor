@@ -79,6 +79,51 @@ class ReviewTableTests(unittest.TestCase):
         win._failed("boom")
         self.assertFalse(win.review_panel.isVisibleTo(win))
 
+    def _continue(self, win, save_error=None):
+        with patch("src.qt_app.save_reviewed_segments") as saved, patch.object(win, "_run_worker") as run_worker:
+            if save_error is not None:
+                saved.side_effect = save_error
+            win._continue_after_review()
+        return saved, run_worker
+
+    def test_continue_saves_edited_rows_then_resumes(self):
+        win = self._make_window()
+        self._pause(win)
+        win.review_table.item(1, 2).setText("  Hẹn gặp lại.  ")
+        win.review_table.item(1, 0).setText("1.6")
+        saved, run_worker = self._continue(win)
+        saved.assert_called_once()
+        source, segs = saved.call_args.args
+        self.assertEqual(source, SOURCE)
+        self.assertEqual(len(segs), 3)
+        self.assertEqual(segs[1]["text"], "Hẹn gặp lại.")
+        self.assertEqual(segs[1]["start"], 1.6)
+        self.assertEqual(segs[1]["timing_source"], "ratio_fallback")
+        self.assertEqual(segs[0]["end"], 1.2346)  # untouched cell keeps the exact original value
+        self.assertFalse(run_worker.call_args.args[0]["stop_after_translate"])
+        self.assertFalse(win.review_panel.isVisibleTo(win))
+        self.assertIsNone(win._pending_options)
+
+    def test_invalid_row_blocks_continue_and_names_the_row(self):
+        win = self._make_window()
+        self._pause(win)
+        win.review_table.item(2, 2).setText("   ")
+        saved, run_worker = self._continue(win)
+        saved.assert_not_called()
+        run_worker.assert_not_called()
+        self.assertIn("Dòng 3", win.status.text())
+        self.assertIsNotNone(win._pending_options)
+        self.assertTrue(win.review_panel.isVisibleTo(win))
+        self.assertTrue(win.continue_button.isVisibleTo(win))
+
+    def test_checkpoint_error_blocks_continue(self):
+        win = self._make_window()
+        self._pause(win)
+        _saved, run_worker = self._continue(win, save_error=ValueError("Không có bản dịch nào đang chờ kiểm tra cho nguồn này."))
+        run_worker.assert_not_called()
+        self.assertIn("Không có bản dịch", win.status.text())
+        self.assertIsNotNone(win._pending_options)
+
 
 if __name__ == "__main__":
     unittest.main()
