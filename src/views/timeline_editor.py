@@ -29,6 +29,7 @@ from PySide6.QtWidgets import (
     QListView,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QScrollBar,
     QSlider,
     QSpinBox,
@@ -692,9 +693,25 @@ class TimelineEditor(QWidget):
         # Right panel: inspector
         insp_box = QFrame()
         insp_box.setObjectName("glassPanel")
-        insp_l = QVBoxLayout(insp_box)
-        insp_l.setContentsMargins(12, 12, 12, 12)
-        insp_l.setSpacing(8)
+        insp_outer = QVBoxLayout(insp_box)
+        insp_outer.setContentsMargins(6, 6, 6, 6)
+        # Cuộn khi panel thấp, thay vì để Qt ép các ô đè lên nhau.
+        self.insp_scroll = QScrollArea()
+        self.insp_scroll.setWidgetResizable(True)
+        self.insp_scroll.setFrameShape(QFrame.NoFrame)
+        self.insp_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.insp_scroll.viewport().setAutoFillBackground(False)
+        insp_outer.addWidget(self.insp_scroll)
+        insp_body = QWidget()
+        insp_body.setObjectName("inspectorBody")
+        insp_body.setStyleSheet(
+            "#inspectorBody { background:transparent; }"
+            "QAbstractSpinBox { min-height:18px; padding:3px 30px 3px 10px; border-radius:10px; }"
+            "QAbstractSpinBox:focus { padding:2px 29px 2px 9px; }"
+        )
+        insp_l = QVBoxLayout(insp_body)
+        insp_l.setContentsMargins(6, 6, 6, 6)
+        insp_l.setSpacing(6)
 
         self.insp_header = QLabel("Chưa chọn clip")
         self.insp_header.setStyleSheet("font-weight:700;")
@@ -799,6 +816,8 @@ class TimelineEditor(QWidget):
         self.sub_text_edit.textChanged.connect(self._on_sub_inspector_changed)
         insp_l.addWidget(self.sub_text_edit)
         insp_l.addStretch()
+        self.insp_scroll.setWidget(insp_body)
+        insp_body.setAutoFillBackground(False)  # setWidget() tự bật nền đục
         top_split.addWidget(insp_box)
         top_split.setSizes([205, 650, 250])
 
