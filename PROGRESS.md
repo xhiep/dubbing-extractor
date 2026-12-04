@@ -71,6 +71,8 @@
 
 Chưa kiểm chứng: Phần A chưa chạy với AI thật (chủ repo không có API; không có AI thì app dùng Google, không tách câu). B chưa chạy với VoiceStudio thật.
 
+Việc phát sinh đã xong: panel inspector trong `timeline_editor.py` đè ô lên nhau → bọc `QScrollArea` (`insp_scroll`), thu gọn spinbox; chờ chủ repo xác nhận trên Windows.
+
 Quyết định đã áp dụng ở A (khác chữ trong prompt_thuc_thi.md):
 - JSON theo `segments[].id` vì 1 batch có nhiều segment; index từ tính riêng từng segment.
 - Câu đầu/cuối khớp biên segment gốc; khoảng lặng giữa câu được giữ nên tổng thời lượng con có thể nhỏ hơn segment gốc.
