@@ -57,13 +57,13 @@
 - Commit(s) liên quan:
 
 ### E. Xuất/nhập bản dịch + sửa UI + không gộp câu
-- [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`) — ĐÃ VIẾT code + `tests/test_studio_scroll_ui.py`, CHƯA chạy (môi trường code không có PySide6); tick sau khi test pass trên Windows
+- [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`) — code xong; `tests/test_studio_scroll_ui.py` PASS trên Linux offscreen (2026-12-04); CHƯA chạy trên Windows, tick sau khi pass trên Windows
 - [x] E2. `ensure_sentence_end`: mỗi câu có dấu kết câu (khi nhập file và khi bấm "Tiếp tục xử lý") — `utils/text_utils.py::ensure_sentence_end`, áp dụng trong `review_table.rows_to_segments` (phần khi nhập file nằm ở E3); `tests/test_sentence_end.py` + test_review_table pass. Rủi ro còn lại: segment Whisper tiếng Trung rất ngắn có thể bị ép dấu chấm giữa câu (CHƯA giải quyết)
 - [x] E3. `src/utils/translation_io.py`: xuất/nhập bản dịch + unit test — `export_for_translation` / `import_translation` (mỗi id đúng 1 lần, chặn thiếu/trùng/chồng thời gian do file sửa, giữ original + timing_source); `tests/test_translation_io.py` pass. Chưa hỗ trợ tách 1 câu thành nhiều
-- [ ] E4. Nút "Xuất file để dịch" / "Nhập bản đã sửa" trong card "Kiểm tra bản dịch"
-- [ ] E5. Cập nhật PROGRESS.md (tick E1–E4, ghi Bước tiếp theo)
-- [ ] E6. Không gộp câu khi lồng tiếng (`audio_dubber.py`, `merge_clusters=False` mặc định)
-- Commit(s) liên quan:
+- [x] E4. Nút "Xuất file để dịch" / "Nhập bản đã sửa" trong card "Kiểm tra bản dịch" — `qt_app.py::_export_translation` (xuất đúng nội dung đang trên bảng) / `_import_translation` (lỗi thì giữ nguyên bảng, không tự chạy tiếp); `tests/test_translation_io_ui.py` 5 pass (Linux offscreen, hộp thoại file được patch)
+- [x] E5. Cập nhật PROGRESS.md
+- [x] E6. Không gộp câu khi lồng tiếng — `render_dubbed_outputs(merge_clusters=False)` mặc định, `_segments_as_clusters`; `True` giữ cách gộp cũ (AI/timing); test trong `tests/test_audio_dubber.py` (TTS/ffmpeg giả, CHƯA chạy VoiceStudio thật)
+- Commit(s) liên quan: E0 95336e3; E1 a4dc685; E2 dbbd17a; E3 dd77c4e; E4 76aba46; E6 2084b67
 
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
@@ -74,7 +74,18 @@
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-**Phiên code tiếp: Phần D (dọn UI Tkinter chết) trên nhánh riêng `chore/cleanup-dead-ui`.** A, B, C đã DONE ở mức code + test tự động; đừng làm lại.
+**Phiên code tiếp: không còn việc code nào của E. Việc đầu tiên là chủ repo kiểm tra trên Windows (dưới đây); sau đó mới làm Phần D trên nhánh riêng `chore/cleanup-dead-ui`.**
+
+Trạng thái E (2026-12-04): E2, E3, E4, E6 DONE; E1 chờ Windows. Toàn bộ test trên Linux offscreen: 163 pass, 5 fail. 5 test fail này đã fail y hệt trước khi sửa E4/E6 (mốc 156 pass): `test_all_tabs_ui` (1), `test_qt_app::test_open_output...` (`os.startfile`), `test_timeline_media` (3); log mốc có lỗi ffmpeg 6.1 không hiểu `-/filter_complex`.
+
+Cần chủ repo làm trên Windows:
+1. `$env:QT_QPA_PLATFORM="offscreen"; venv\Scripts\python.exe -m unittest tests.test_studio_scroll_ui tests.test_translation_io_ui tests.test_audio_dubber` → pass thì tick E1 và mục E ở "Trạng thái tổng quan".
+2. Bấm tay: dịch xong → "Xuất file để dịch" → sửa file JSON → "Nhập bản đã sửa" → bảng đổi đúng → "Tiếp tục xử lý".
+3. Lồng tiếng thật bằng VoiceStudio: mỗi câu là một clip trên Timeline; nghe xem có bị rời rạc ở các đoạn Whisper quá ngắn không (E2 ép dấu chấm + E6 không gộp).
+
+Hạn chế đã biết của E4: nếu tự sửa thời gian trên bảng cho chồng nhau rồi xuất, lúc nhập lại file đó vẫn so với thời gian trước khi sửa tay nên bị báo chồng thời gian.
+
+Phần D: tạo `chore/cleanup-dead-ui` từ `main`, grep xem `src/components/theme.py` và `src/types/` có dùng thật không, xóa theo nhóm nhỏ, mỗi nhóm 1 commit.
 
 Trạng thái C4 (2026-12-04): XONG, test pass trên Windows (venv, offscreen): `tests.test_review_table` 11 + `tests.test_review_table_ui` 8 + `tests.test_review_before_dub` 9 = 28 OK. Commit: ff71032 (C4-1 `src/utils/review_table.py`), 97e3139 (C4-2 bảng review + tô vàng `ratio_fallback`), 23e90c9 (C4-3 `_continue_after_review` → `rows_to_segments` → `workflow.save_reviewed_segments`). Test Qt cần `$env:QT_QPA_PLATFORM="offscreen"` và `venv\Scripts\python.exe`.
 
@@ -103,13 +114,14 @@ Quyết định đã áp dụng ở A (khác chữ trong prompt_thuc_thi.md):
 
 Cần để ý:
 - Segment Whisper tiếng Trung rất ngắn (ví dụ thật: 0.68s, 4 chữ). Một câu hay trải qua nhiều segment, nhưng A chỉ tách trong 1 segment và vẫn ép dấu chấm cuối → có thể ngắt giữa câu khi lồng tiếng.
-- `audio_dubber.py::_group_dub_segments` / `_group_dub_segments_with_ai` có thể gộp lại câu đã tách.
+- (Đã xử lý ở E6) `_group_dub_segments*` chỉ chạy khi `merge_clusters=True`.
 - `workflow.py::process_video` đọc lại SRT (`parse_srt`) trước khi lồng tiếng → mất `timing_source` (ảnh hưởng C).
 
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
 <!-- 📝 ... -->
+📝 Mục "Bước tiếp theo" phải được cập nhật ngay khi thêm phần mới (E đã thêm nhưng mục này vẫn trỏ sang D). Test hành vi gộp câu cần dữ liệu đủ sát nhau để cách gộp cũ thật sự gộp, nếu không test không chứng minh được gì. Test Qt chạy được trên Linux offscreen bằng cách stub `winsound/torch/whisper/cv2/yt_dlp/tkinter` qua `sitecustomize.py` đặt ngoài repo.
 📝 Bảng review: hàm thuần `review_table.py` giữ nguyên giá trị gốc khi ô không bị sửa (ngưỡng > nửa ms, vì ô hiển thị `mm:ss.mmm`), nên mở bảng rồi bấm Tiếp tục không làm lệch timing. Khi `_continue_after_review` bắt đầu gọi `workflow.save_reviewed_segments`, test cũ phải patch `src.qt_app.save_reviewed_segments`. Chạy test Qt phải dùng Python của `venv` (Python hệ thống không có PySide6).
 📝 `process_video` đã có checkpoint theo bước (kèm `segs_vi` dạng JSON) → điểm dừng review chỉ cần 1 cờ `stop_after_translate` + 2 hàm đọc/ghi checkpoint, không cần tách pipeline. Test `process_video` phải patch `_log_runtime_memory`/`release_tts_resources` để không phụ thuộc torch/psutil. Test UI: ô giọng (`voice`) rỗng sẽ làm `_start` thoát sớm — phải `setCurrentText` trước.
 📝 Khi xóa code chết: grep tên hàm là chưa đủ — phải grep cả các thuộc tính `self.xxx` do khối đó tạo (ở đây 18 thuộc tính) và chạy pyflakes trước/sau để bắt import thành thừa. So kết quả test với baseline (git stash) mới phân biệt được lỗi môi trường với lỗi do mình gây ra.
