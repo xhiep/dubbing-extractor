@@ -26,6 +26,7 @@ from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
 from .utils.review_table import rows_to_segments, segments_to_rows
+from .utils.translation_io import export_for_translation, import_translation
 from .helpers.preview_helpers import (
     load_render_meta, parse_srt_segments, render_local_preview_composite,
     resolve_latest_srt_output, wrap_preview_text,
@@ -467,6 +468,17 @@ class StudioWindow(QMainWindow):
         self.review_table.setColumnWidth(1, 110)
         self.review_table.setMinimumHeight(280)
         review_layout.addWidget(self.review_table)
+        file_row = QHBoxLayout()
+        file_row.setSpacing(10)
+        self.export_button = QPushButton("Xuất file để dịch")
+        self.export_button.clicked.connect(self._export_translation)
+        self.import_button = QPushButton("Nhập bản đã sửa")
+        self.import_button.clicked.connect(self._import_translation)
+        for button in (self.export_button, self.import_button):
+            button.setObjectName("secondaryButton")
+            file_row.addWidget(button)
+        file_row.addStretch()
+        review_layout.addLayout(file_row)
         review.hide()
         self.review_panel = review
         self._review_segments: list[dict] = []
@@ -755,6 +767,38 @@ class StudioWindow(QMainWindow):
             return item.text() if item else ""
 
         return [[cell(row, column) for column in range(3)] for row in range(table.rowCount())]
+
+    def _export_translation(self):
+        """Write the table (including hand edits) to a folder for an external editor/AI."""
+        folder = QFileDialog.getExistingDirectory(self, "Chọn thư mục để xuất file dịch")
+        if not folder:
+            return
+        try:
+            current = rows_to_segments(self._review_rows(), self._review_segments)
+            json_path, guide_path = export_for_translation(current, Path(folder))
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Chưa xuất được · {exc}")
+            self.log.append(f"[ERROR] Xuất bản dịch thất bại ({folder}): {exc}")
+            return
+        self.status.setText(f"Đã xuất {json_path.name} và {guide_path.name}")
+        self.log.append(f"[INFO] Đã xuất bản dịch: {json_path} (hướng dẫn: {guide_path})")
+
+    def _import_translation(self):
+        """Load a corrected file into the table; the user still has to press continue."""
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Chọn file bản dịch đã sửa", "", "JSON hoặc văn bản (*.json *.txt);;Tất cả (*)"
+        )
+        if not path:
+            return
+        try:
+            imported = import_translation(Path(path), self._review_segments, log_cb=self.log.append)
+        except ValueError as exc:
+            self.status.setText(f"Chưa nhập được · {exc}")
+            self.log.append(f"[ERROR] Nhập bản dịch thất bại ({path}): {exc}")
+            return
+        self._show_review_table(imported)
+        self.status.setText(f"Đã nhập {len(imported)} dòng · xem lại rồi bấm Tiếp tục xử lý")
+        self.log.append(f"[INFO] Đã nhập bản dịch từ {path}")
 
     def _continue_after_review(self):
         """Save the reviewed translation into the checkpoint, then resume from step 4."""
