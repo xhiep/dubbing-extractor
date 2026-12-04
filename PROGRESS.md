@@ -43,10 +43,10 @@
 - [ ] Tách _start(): step1-3 luôn chạy, sau đó rẽ nhánh theo review_before_dub
 - [ ] Bảng review segs_vi, tô màu dòng timing_source="ratio_fallback"
 - [ ] Nút "Tiếp tục xử lý" → chạy step4-7 với segs_vi đã xác nhận/sửa tay
-- [ ] Đọc src/helpers/preview_helpers.py::resolve_latest_srt_output để hiểu nguyên nhân lỗi Tải
-- [ ] Sửa thông báo lỗi "Tải" timeline rõ ràng (phân biệt case enable_dub=False vs sai thư mục)
+- [x] Đọc src/helpers/preview_helpers.py::resolve_latest_srt_output để hiểu nguyên nhân lỗi Tải — XÁC NHẬN: hàm chỉ tìm thư mục có `file_sub_viet.srt` (tab Xem trước load được), còn `dub_timeline.json` chỉ do `audio_dubber.py` tạo khi enable_dub=True
+- [x] Sửa thông báo lỗi "Tải" timeline rõ ràng (phân biệt case enable_dub=False vs sai thư mục) — logic thuần ở `src/utils/timeline_locator.py::locate_dub_timeline`, nối vào `TimelineEditor._load/_on_load_clicked/_report_missing_timeline`; tự động (đổi tab) chỉ cập nhật status+tooltip+log, bấm nút Tải mới hiện hộp thoại; test `tests/test_timeline_locator.py` 6/6 pass; đã chạy thật `load()` + nút Tải trong Qt offscreen (stub torch/whisper)
 - [ ] Xóa code chết trùng trong StudioWindow (_dub_timeline_page và các hàm liên quan — liệt kê trong prompt_thuc_thi.md mục C)
-- Commit(s) liên quan:
+- Commit(s) liên quan: C1 "[C] timeline editor: thông báo rõ khi thiếu dub_timeline.json..." (SHA remote xem `git log` sau khi push)
 
 ### D. Dọn UI Tkinter chết
 - [ ] Kiểm tra components/theme.py và src/types/ có dùng thật không
@@ -64,10 +64,14 @@
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-**Phiên code tiếp: Phần C** — `src/qt_app.py`. Chưa viết dòng nào. Thứ tự đề xuất, mỗi việc 1 commit:
-1. Đọc `src/helpers/preview_helpers.py::resolve_latest_srt_output`, rồi sửa thông báo lỗi trong `src/views/timeline_editor.py::TimelineEditor.load()`.
-2. Xóa code chết trong `StudioWindow` (danh sách ở prompt_thuc_thi.md mục C).
-3. Checkbox `review_before_dub` + tách `_start()` + bảng review. Không có AI key thì không dòng nào có `timing_source`.
+**Phiên code tiếp: Phần C, bước C2** — `src/qt_app.py`. C1 (thông báo lỗi Tải) ĐÃ XONG, đừng làm lại. Mỗi việc 1 commit:
+1. **C2 — xóa code chết trong `StudioWindow`** (đã grep xác nhận: tất cả tham chiếu nằm trong chính khối này, không nơi nào ngoài khối gọi vào): khối liền nhau từ `_timeline_output_dir` (~dòng 613) đến hết `_stop_timeline_at_cue_end` (~dòng 851+), gồm `_load_dub_timeline`, `_write_timeline_row`, `_select_timeline_entry`, `_update_timeline_entry`, `_render_timeline_frame`, `_play_timeline_entry`, `_play_timeline_video_excerpt`, `_stop_timeline_at_cue_end`, `_save_dub_timeline`, `_export_dub_timeline`, `_dub_timeline_page`. `_timeline_output_dir` không có trong danh sách prompt nhưng chỉ dùng bởi khối chết → xóa cùng. Sau khi xóa: grep lại, dọn import thừa (chỉ cái nào hết dùng), `python -m py_compile src/qt_app.py`, import `src.qt_app` với stub (cần `winsound` giả trên Linux).
+2. **C3** — checkbox `review_before_dub` (đặt cạnh `self.dub` trong `_voice_page`, ~dòng 452) + tách `_start()` (~dòng 900). Đọc `workflow.py::process_video` trước: cần cách chạy step1-3 rồi dừng, và nhận `segs_vi` đã sửa để chạy step4-7.
+3. **C4** — bảng review `segs_vi` (tô `timing_source="ratio_fallback"`) + nút "Tiếp tục xử lý". Không có AI key thì không dòng nào có `timing_source` (đừng tô nhầm).
+
+Môi trường test đã dùng được ở phiên này (Linux): `apt-get install python3-tk` (vì `src/views/__init__.py` còn import Tkinter chết, chờ Phần D), `pip install PySide6==6.8.3 numpy pillow requests psutil`, chạy `QT_QPA_PLATFORM=offscreen PYTHONPATH=. python -m unittest ...`. Muốn import `src.views.timeline_editor` thì stub `torch, torchaudio, whisper, cv2, yt_dlp` bằng `sys.modules[...] = MagicMock()` (không cần cài torch). `tests.test_timeline_media` lỗi sẵn ở baseline (đã so với trước khi sửa).
+
+Cần người dùng tự xác nhận trên Windows: status ngắn "Chưa có timeline lồng tiếng" không làm chật header timeline; hộp thoại khi bấm Tải hiện đúng.
 
 Chưa kiểm chứng: Phần A chưa chạy với AI thật (chủ repo không có API; không có AI thì app dùng Google, không tách câu). B chưa chạy với VoiceStudio thật.
 
@@ -89,4 +93,5 @@ Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
 <!-- 📝 ... -->
+📝 `load()` của TimelineEditor còn được gọi tự động khi đổi tab (`_switch_page` index 3) → báo lỗi bằng hộp thoại modal ở đó sẽ bật mỗi lần mở tab; tách nút Tải thành slot riêng để chỉ nó hiện hộp thoại. Logic quyết định thông báo nên là hàm thuần (không Qt) để unit test được ở môi trường Linux.
 📝 Test import `src.modules.*` kéo theo cả workflow (cv2, torch...) nên phải cài đủ requirements trước khi chạy test translator.
