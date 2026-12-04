@@ -57,6 +57,20 @@ class RowsToSegmentsTests(unittest.TestCase):
         self.assertEqual(seg["timing_source"], "ratio_fallback")
         self.assertEqual(seg["original"], "再见")
 
+    def test_every_reviewed_text_ends_with_sentence_punctuation(self):
+        rows = self._rows()
+        rows[0][2] = "Xin chào"
+        rows[1][2] = "Bạn khỏe không?"
+        rows[2][2] = "Rồi nhé,"
+        texts = [seg["text"] for seg in rows_to_segments(rows, SEGS)]
+        self.assertEqual(texts, ["Xin chào.", "Bạn khỏe không?", "Rồi nhé."])
+
+    def test_punctuation_only_comma_counts_as_empty(self):
+        rows = self._rows()
+        rows[0][2] = " , "
+        with self.assertRaises(ValueError):
+            rows_to_segments(rows, SEGS)
+
     def test_does_not_mutate_originals(self):
         rows = self._rows()
         rows[0][2] = "Đổi"

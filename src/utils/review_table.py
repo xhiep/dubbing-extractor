@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, NamedTuple, Sequence
 
+from .text_utils import ensure_sentence_end
+
 RISKY_TIMING_SOURCE = "ratio_fallback"
 _TIME_TOLERANCE = 0.0006  # > half a millisecond: a cell shown with ms precision still maps back to the exact original
 
@@ -59,7 +61,8 @@ def parse_time(value: Any) -> float:
 def rows_to_segments(rows: Sequence[Sequence[Any]], original_segs: Sequence[dict]) -> list[dict]:
     """Build the reviewed segments from table rows, keeping every other field of the originals.
 
-    Each row is ``(start, end, text[, ...])``. The table cannot add or remove rows, so the
+    Each row is ``(start, end, text[, ...])``; every text is returned ending in sentence
+    punctuation. The table cannot add or remove rows, so the
     row count must match ``original_segs``. Raises ``ValueError`` (Vietnamese message naming
     the 1-based row) when a row has empty text, an unreadable time, or ``end <= start``.
     """
@@ -80,7 +83,7 @@ def rows_to_segments(rows: Sequence[Sequence[Any]], original_segs: Sequence[dict
             end = float(original["end"])
         if end <= start:
             raise ValueError(f"Dòng {index}: thời gian kết thúc phải lớn hơn thời gian bắt đầu.")
-        text = str(row[2]).strip()
+        text = ensure_sentence_end(str(row[2]))
         if not text:
             raise ValueError(f"Dòng {index}: nội dung dịch đang để trống.")
         seg = dict(original)

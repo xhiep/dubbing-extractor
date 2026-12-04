@@ -11,6 +11,7 @@ import requests
 logger = logging.getLogger(__name__)
 
 from ...config import config
+from ...utils.text_utils import ensure_sentence_end, normalize_line
 
 _BATCH_SIZE = 50
 _REQUEST_INTERVAL_SECONDS = 0.26
@@ -23,8 +24,6 @@ _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
-# Dấu kết câu, cho phép đóng ngoặc/nháy theo sau.
-_SENTENCE_END_RE = re.compile(r"""[.!?…]["'”’»)\]]*$""")
 
 
 class RateLimitError(Exception):
@@ -45,12 +44,7 @@ def _ai_settings() -> tuple[str, str, str] | None:
 
 def _clean_translated_line(text: str, ensure_end_punct: bool = False) -> str:
     """Normalise spacing; optionally force sentence-ending punctuation (AI sentences only)."""
-    cleaned = " ".join((text or "").split())
-    cleaned = re.sub(r"\s+([,.;:!?…])", r"\1", cleaned)
-    if ensure_end_punct and cleaned and not _SENTENCE_END_RE.search(cleaned):
-        cleaned = cleaned.rstrip(" ,;:-–—")
-        cleaned = f"{cleaned}." if cleaned else ""
-    return cleaned
+    return ensure_sentence_end(text) if ensure_end_punct else normalize_line(text)
 
 
 def _word_map_spans(segment: dict, sentences: list[dict]) -> list[tuple[float, float, str]] | None:
