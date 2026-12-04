@@ -255,6 +255,52 @@ class AudioDubberTests(unittest.TestCase):
             self.assertGreaterEqual(clips[1]["start_ms"], 3000)
             self.assertTrue(any("Timeline" in line for line in logs))
 
+    def _render_texts(self, **kwargs):
+        from src.modules.tts.audio_dubber import render_dubbed_outputs
+
+        segments = [
+            {"start": 0.0, "end": 1.0, "text": "Xin chao"},
+            {"start": 1.1, "end": 3.0, "text": "ban nhe."},
+            {"start": 3.05, "end": 3.5, "text": "  "},
+        ]
+        spoken = []
+
+        def fake_synth(text, out_path, **_kw):
+            spoken.append(text)
+            out_path.write_bytes(b"wav")
+            return out_path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            video = out_dir / "video_ready.mp4"
+            video.write_bytes(b"mp4")
+            with patch.dict("os.environ", {"AI_TRANSLATION_ENABLED": "false"}), \
+                    patch("src.modules.tts.audio_dubber.ffmpeg_cmd", return_value="ffmpeg"), \
+                    patch("src.modules.tts.audio_dubber.probe_duration", return_value=1.0), \
+                    patch("src.modules.tts.audio_dubber._scene_safe_end", return_value=5.0), \
+                    patch("src.modules.tts.audio_dubber._build_dub_track"), \
+                    patch("src.modules.tts.audio_dubber._mux_dubbed_video"), \
+                    patch("src.modules.tts.audio_dubber.requests.post") as post, \
+                    patch("src.modules.tts.audio_dubber.synthesize_voicestudio_speech", side_effect=fake_synth):
+                res = render_dubbed_outputs(
+                    video, segments, out_dir, mode="preset", engine_mode="voicestudio",
+                    remote_api_base="http://127.0.0.1:3900", preset_voice="v1",
+                    ref_audio="", ref_text="", **kwargs,
+                )
+            post.assert_not_called()
+            clips = json.loads(res["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
+        return spoken, clips
+
+    def test_render_keeps_one_clip_per_sentence_by_default(self):
+        spoken, clips = self._render_texts()
+        self.assertEqual(spoken, ["Xin chao", "ban nhe."])
+        self.assertEqual([clip["target"]["start_ms"] for clip in clips], [0, 1100])
+
+    def test_render_merges_lines_only_when_requested(self):
+        spoken, clips = self._render_texts(merge_clusters=True)
+        self.assertEqual(spoken, ["Xin chao ban nhe."])
+        self.assertEqual(len(clips), 1)
+
     def test_render_dubbed_outputs_writes_v2_timeline_and_workflow_avoids_inplace_burn(self):
         from src.modules.tts.audio_dubber import render_dubbed_outputs
 
