@@ -1,4 +1,5 @@
 """Translation with bounded Google HTTP requests."""
+import json
 import logging
 import os
 import re
@@ -114,7 +115,7 @@ def _map_sentences_to_timing(segment: dict, sentences: list[dict]) -> list[dict]
     ]
 
 
-def _build_ai_system_prompt(target_lang: str, separator_rule: str) -> str:
+def _build_ai_system_prompt(target_lang: str) -> str:
     return (
         f"Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng video sang ngôn ngữ '{target_lang}'.\n"
         "Quy tắc bắt buộc:\n"
@@ -124,8 +125,13 @@ def _build_ai_system_prompt(target_lang: str, separator_rule: str) -> str:
         "3. NGẮT NGHỈ & DẤU CÂU CHUẨN LỒNG TIẾNG: Đặt dấu phẩy (,), dấu chấm (.), dấu hỏi (?), dấu chấm than (!) "
         "hợp lý theo nhịp nói và từng cụm ý trong mỗi câu để TTS đọc có nhịp thở tự nhiên, không nuốt chữ, không ngắt gãy giữa cụm từ.\n"
         "4. TÁCH/GỌN CÂU VỪA NHỊP VIDEO: Dịch văn nói gãy gọn, súc tích, tránh câu rườm rà dài hơn khẩu hình và thời lượng gốc.\n"
-        f"5. ĐỊNH DẠNG ĐẦU RA: Trả về ĐÚNG số lượng đoạn tương ứng với phần cần dịch, giữ nguyên chính xác dấu ngăn "
-        f"`{separator_rule}` giữa các đoạn. Không thêm số thứ tự, không giải thích, không lặp lại phần ngữ cảnh tham khảo."
+        "5. Đầu vào gồm các khối '### SEGMENT <id>'; mỗi từ gốc được đánh số dạng [0]từ [1]từ, "
+        "đánh số lại từ 0 ở mỗi khối.\n"
+        "6. Trong mỗi khối, tách bản dịch thành từng câu trọn ý. Mỗi câu kết thúc bằng dấu . ! ? hoặc …\n"
+        "7. src_word_start và src_word_end là số của từ gốc đầu tiên và cuối cùng mà câu đó dịch; "
+        "các câu theo đúng thứ tự, không chồng nhau.\n"
+        "8. ĐỊNH DẠNG ĐẦU RA: chỉ trả về JSON, không giải thích, không lặp lại ngữ cảnh tham khảo, đủ mọi id:\n"
+        '{"segments":[{"id":0,"sentences":[{"text":"...","src_word_start":0,"src_word_end":3}]}]}'
     )
 
 
@@ -137,13 +143,12 @@ def _translate_with_ai(
 ) -> str:
     """Translate one packed request through an OpenAI-compatible chat endpoint."""
     base_url, api_key, model = settings
-    separator_rule = _SEGMENT_SEPARATOR.strip()
     if context_lines:
         ctx_block = "\n".join(f"- Gốc: {src} => Đã dịch: {vi}" for src, vi in context_lines[-4:])
         user_content = (
             "[NGỮ CẢNH CÁC CÂU TRƯỚC — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
             f"{ctx_block}\n\n"
-            "[NỘI DUNG CẦN DỊCH — TRẢ VỀ ĐÚNG CÁC ĐOẠN NÀY]\n"
+            "[NỘI DUNG CẦN DỊCH]\n"
             f"{text}"
         )
     else:
@@ -158,7 +163,7 @@ def _translate_with_ai(
                     "model": model,
                     "temperature": 0.2,
                     "messages": [
-                        {"role": "system", "content": _build_ai_system_prompt(target_lang, separator_rule)},
+                        {"role": "system", "content": _build_ai_system_prompt(target_lang)},
                         {"role": "user", "content": user_content},
                     ],
                 },
@@ -225,34 +230,114 @@ def _translate_with_retry(text: str, target_lang: str) -> tuple[str, bool]:
     return text, True
 
 
+def _indexed_source(segments: list[dict]) -> str:
+    """Render segments for the AI with every source word numbered."""
+    blocks = []
+    for number, segment in enumerate(segments):
+        try:
+            body = " ".join(f"[{i}]{str(word['word']).strip()}" for i, word in enumerate(segment.get("words") or []))
+        except (KeyError, TypeError):
+            body = ""
+        blocks.append(f"### SEGMENT {number}\n{body or (segment.get('text') or '').strip()}")
+    return "\n".join(blocks)
+
+
+def _parse_ai_sentences(content: str) -> dict[int, list[dict]]:
+    """Read the AI JSON reply; segments without any usable sentence are left out.
+
+    Raises:
+        ValueError: If the reply is not the expected JSON object
+    """
+    start, end = content.find("{"), content.rfind("}")
+    payload = json.loads(content[start:end + 1])
+    if not isinstance(payload, dict) or not isinstance(payload.get("segments"), list):
+        raise ValueError("AI translation response has no 'segments' list")
+    parsed: dict[int, list[dict]] = {}
+    for entry in payload["segments"]:
+        if not isinstance(entry, dict) or type(entry.get("id")) is not int:
+            continue
+        raw = entry.get("sentences")
+        sentences = []
+        for item in raw if isinstance(raw, list) else []:
+            text = item.get("text") if isinstance(item, dict) else None
+            cleaned = _clean_translated_line(text, ensure_end_punct=True) if isinstance(text, str) else ""
+            if cleaned:
+                sentences.append({
+                    "text": cleaned,
+                    "src_word_start": item.get("src_word_start"),
+                    "src_word_end": item.get("src_word_end"),
+                })
+        if sentences:
+            parsed[entry["id"]] = sentences
+    return parsed
+
+
+def _joined_text(item: str | list[dict]) -> str:
+    """Flatten one translation result (plain string or AI sentence list)."""
+    return item if isinstance(item, str) else " ".join(sentence["text"] for sentence in item)
+
+
+def _translate_batch_with_ai(
+    segments: list[dict],
+    target_lang: str,
+    settings: tuple[str, str, str],
+    context_lines: list[tuple[str, str]],
+) -> list[str | list[dict]]:
+    """Translate one group into sentence lists; segments the AI skipped go to Google.
+
+    Raises:
+        ValueError: If the reply is unusable as a whole
+    """
+    source = _indexed_source(segments)
+    content = (
+        _translate_with_ai(source, target_lang, settings, context_lines=context_lines)
+        if context_lines
+        else _translate_with_ai(source, target_lang, settings)
+    )
+    parsed = _parse_ai_sentences(content)
+    if not parsed:
+        raise ValueError("AI translation response has no sentences")
+    results: list[str | list[dict]] = []
+    for number, segment in enumerate(segments):
+        if number in parsed:
+            results.append(parsed[number])
+            continue
+        text, failed = _translate_with_retry((segment.get("text") or "").strip(), target_lang)
+        if failed:
+            raise ValueError("AI skipped a segment and Google could not translate it")
+        results.append(_clean_translated_line(text))
+        time.sleep(_REQUEST_INTERVAL_SECONDS)
+    return results
+
+
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
                      log_cb: Optional[Callable[[str], None]],
-                     prior_context: list[tuple[str, str]] | None = None) -> tuple[list[str], int, bool]:
+                     prior_context: list[tuple[str, str]] | None = None,
+                     segments: list[dict] | None = None) -> tuple[list[str | list[dict]], int, bool]:
     """Translate packed subtitle requests while preserving one result per segment."""
     results = []
     errors = 0
     translated_count = 0
     ai_settings = _ai_settings()
     context_window = list(prior_context or [])
+    offset = 0
     for packed in _packed_batches(batch):
         source = _SEGMENT_SEPARATOR.join(packed)
+        group = segments[offset:offset + len(packed)] if segments else [{"text": text} for text in packed]
+        offset += len(packed)
         failed = False
+        split = None
         if ai_settings:
             try:
-                translated = (
-                    _translate_with_ai(source, target_lang, ai_settings, context_lines=context_window)
-                    if context_window
-                    else _translate_with_ai(source, target_lang, ai_settings)
-                )
+                split = _translate_batch_with_ai(group, target_lang, ai_settings, context_window)
             except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
                 logger.warning("AI translation failed; falling back to Google: %s", exc)
                 if log_cb:
                     log_cb("! Dich AI loi; chuyen sang Google cho nhom hien tai.")
-                translated, failed = _translate_with_retry(source, target_lang)
-        else:
+        if split is None:
             translated, failed = _translate_with_retry(source, target_lang)
-        split = [_clean_translated_line(item) for item in translated.split(_SEGMENT_SEPARATOR)]
-        if not failed and any(_CJK_RE.search(item) for item in split):
+            split = [_clean_translated_line(item) for item in translated.split(_SEGMENT_SEPARATOR)]
+        if not failed and any(_CJK_RE.search(_joined_text(item)) for item in split):
             failed = True
             if log_cb:
                 log_cb("! AI tra ve chu Trung; khong luu batch nay de tranh TTS doc sai ngon ngu.")
@@ -272,7 +357,7 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
                 errors += item_failed
                 time.sleep(_REQUEST_INTERVAL_SECONDS)
         results.extend(split)
-        context_window = (context_window + list(zip(packed, split)))[-4:]
+        context_window = (context_window + list(zip(packed, map(_joined_text, split))))[-4:]
         translated_count += len(packed)
         # ponytail: capped at ~4 packed requests/s; use an authenticated API for higher throughput.
         time.sleep(_REQUEST_INTERVAL_SECONDS)
@@ -284,13 +369,14 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
 def translate(
     segments: list,
     log_cb: Optional[Callable[[str], None]] = None,
-    initial_translations: list[str] | None = None,
-    progress_cb: Optional[Callable[[list[str]], None]] = None,
+    initial_translations: list[str | list[dict]] | None = None,
+    progress_cb: Optional[Callable[[list[str | list[dict]]], None]] = None,
 ) -> List[Dict[str, Any]]:
-    """Translate text segments to target language using Google Translate.
+    """Translate segments with the configured AI service, or Google Translate.
 
     Throttles individual requests to stay below the unauthenticated Google rate limit.
-    Preserves original timing information while translating text content.
+    Google keeps one output per segment; AI may split a segment into timed sentences.
+    Progress items are a string (Google) or a list of sentence dicts (AI).
 
     Args:
         segments: List of segments with 'text', 'start', and 'end' fields
@@ -298,10 +384,11 @@ def translate(
 
     Returns:
         List of translated segments, each containing:
-            - start: Original start time in seconds
-            - end: Original end time in seconds
+            - start: Start time in seconds
+            - end: End time in seconds
             - text: Translated text
             - original: Original text before translation
+            - timing_source: "word_map" or "ratio_fallback" (AI sentences only)
 
     Raises:
         ConnectionError: If translation API is unreachable
@@ -317,7 +404,7 @@ def translate(
     texts = [seg["text"].strip() for seg in segments]
     translated = list(initial_translations or [])[:total]
     for index, value in enumerate(translated):
-        if value == texts[index] or _CJK_RE.search(value):
+        if value == texts[index] or _CJK_RE.search(_joined_text(value)):
             translated = translated[:index]
             break
     if translated:
@@ -329,10 +416,11 @@ def translate(
     done = len(translated)
     for batch in batches:
         batch_errors = 0
-        prior_context = list(zip(texts[max(0, done - 4):done], translated[max(0, done - 4):done])) if done else None
+        prior_context = list(zip(texts[max(0, done - 4):done], map(_joined_text, translated[max(0, done - 4):done]))) if done else None
         try:
             results, batch_errors, service_failed = _translate_batch(
                 batch, target_lang, done, total, log_cb, prior_context=prior_context,
+                segments=segments[done:done + len(batch)],
             )
             errors += batch_errors
         except (requests.RequestException, ValueError, OSError) as exc:
@@ -354,6 +442,9 @@ def translate(
 
     out = []
     for seg, orig, vi in zip(segments, texts, translated):
+        if isinstance(vi, list):
+            out.extend(_map_sentences_to_timing(seg, vi))
+            continue
         out.append({
             "start": seg["start"],
             "end": seg["end"],
@@ -361,6 +452,9 @@ def translate(
             "text": vi or orig,
         })
 
+    fallbacks = sum(item.get("timing_source") == "ratio_fallback" for item in out)
+    if fallbacks:
+        _log(f"! {fallbacks} cau chia thoi gian theo ti le ky tu; nen kiem tra lai.")
     _log(f"✓  Dich xong ({errors} loi)")
     return out
 

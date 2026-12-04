@@ -258,8 +258,8 @@ def step3_translate(
     subtitle_offset_sec: float = 0.0,
     video_speed: float = 1.0,
     log_cb: Optional[Callable[[str], None]] = None,
-    translation_progress: Optional[list[str]] = None,
-    progress_cb: Optional[Callable[[list[str]], None]] = None,
+    translation_progress: Optional[list[str | list[dict]]] = None,
+    progress_cb: Optional[Callable[[list[str | list[dict]]], None]] = None,
 ) -> List[Dict[str, Any]]:
     """Translate segments to Vietnamese and apply timing adjustments.
 
@@ -679,7 +679,7 @@ def process_video(
             _save_checkpoint(source_input, state)
 
         if state["current_step"] < 3:
-            def save_translation_progress(translated: list[str]) -> None:
+            def save_translation_progress(translated: list[str | list[dict]]) -> None:
                 state["translation_progress"] = translated
                 _save_checkpoint(source_input, state)
 
