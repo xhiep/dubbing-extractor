@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import tempfile
 import json
+import subprocess
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,7 +13,7 @@ import requests
 from src.modules.tts.audio_dubber import (
     _build_dub_track, _fit_segment_duration, _group_dub_segments, _group_dub_segments_with_ai,
     _keep_natural_segment, _natural_read_duration, _remove_overlapping_duplicate_segments,
-    _scene_speech_slot, _validated_breaks, render_timeline_outputs,
+    _scene_speech_slot, _validated_breaks, ffmpeg_cmd, render_timeline_outputs,
 )
 
 
@@ -195,11 +196,64 @@ class AudioDubberTests(unittest.TestCase):
             dst = Path(tmp) / "fit.wav"
             raw.write_bytes(b"wav")
             with patch("src.modules.tts.audio_dubber._run", side_effect=fake_run):
-                _, speed = _fit_dub_segment_sync(raw, dst, raw_duration=2.4, target_slot=2.0)
+                _, speed = _fit_dub_segment_sync(raw, dst, raw_duration=2.4, target_slot=2.0, allow_speedup=True)
 
         self.assertAlmostEqual(speed, 1.2, places=2)
         self.assertIn("atempo=1.2", observed["filters"])
         self.assertNotIn("atrim", observed["filters"])
+
+    def test_fit_dub_segment_sync_keeps_native_speed_by_default(self):
+        from src.modules.tts.audio_dubber import _fit_dub_segment_sync
+
+        with tempfile.TemporaryDirectory() as tmp:
+            raw = Path(tmp) / "raw.wav"
+            dst = Path(tmp) / "fit.wav"
+            subprocess.run(
+                [ffmpeg_cmd(), "-y", "-f", "lavfi", "-i", "sine=frequency=440:duration=3", str(raw)],
+                check=True, capture_output=True,
+            )
+            with patch("src.modules.tts.audio_dubber._run") as run:
+                _, speed = _fit_dub_segment_sync(raw, dst, raw_duration=3.0, target_slot=2.0)
+
+            run.assert_not_called()
+            self.assertEqual(speed, 1.0)
+            self.assertEqual(dst.read_bytes(), raw.read_bytes())
+
+    def test_render_does_not_speed_up_overflowing_clips_and_pushes_the_next_one(self):
+        from src.modules.tts.audio_dubber import render_dubbed_outputs
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp)
+            video = out_dir / "video_ready.mp4"
+            video.write_bytes(b"mp4")
+
+            def fake_synth(text, out_path, **_kw):
+                out_path.write_bytes(b"wav")
+                return out_path
+
+            def fake_duration(path):
+                return 10.0 if Path(path).suffix == ".mp4" else 3.0
+
+            logs = []
+            with patch("src.modules.tts.audio_dubber.ffmpeg_cmd", return_value="ffmpeg"), \
+                    patch("src.modules.tts.audio_dubber.probe_duration", side_effect=fake_duration), \
+                    patch("src.modules.tts.audio_dubber._scene_safe_end", return_value=2.0), \
+                    patch("src.modules.tts.audio_dubber._run") as run, \
+                    patch("src.modules.tts.audio_dubber._build_dub_track"), \
+                    patch("src.modules.tts.audio_dubber._mux_dubbed_video"), \
+                    patch("src.modules.tts.audio_dubber.synthesize_voicestudio_speech", side_effect=fake_synth):
+                res = render_dubbed_outputs(
+                    video, [{"start": 0.0, "end": 1.0, "text": "Câu một."}, {"start": 1.5, "end": 2.0, "text": "Câu hai."}],
+                    out_dir, mode="preset", engine_mode="voicestudio",
+                    remote_api_base="http://127.0.0.1:3900", preset_voice="v1",
+                    ref_audio="", ref_text="", log_cb=logs.append,
+                )
+
+            clips = json.loads(res["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
+            run.assert_not_called()
+            self.assertEqual([clip["speed"] for clip in clips], [1.0, 1.0])
+            self.assertGreaterEqual(clips[1]["start_ms"], 3000)
+            self.assertTrue(any("Timeline" in line for line in logs))
 
     def test_render_dubbed_outputs_writes_v2_timeline_and_workflow_avoids_inplace_burn(self):
         from src.modules.tts.audio_dubber import render_dubbed_outputs

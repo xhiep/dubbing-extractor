@@ -400,9 +400,10 @@ def _fit_dub_segment_sync(
     target_slot: float,
     max_speed: float = _DUB_SYNC_MAX_TEMPO,
     log_cb=None,
+    allow_speedup: bool = False,
 ) -> tuple[Path, float]:
-    """Speed up mildly (up to max_speed) to stay synced with video without ever trimming speech."""
-    if raw_duration <= target_slot + 0.03 or target_slot <= 0.1:
+    """Keep native speed; with allow_speedup, speed up mildly (up to max_speed). Never trims speech."""
+    if not allow_speedup or raw_duration <= target_slot + 0.03 or target_slot <= 0.1:
         _keep_natural_segment(src, dst)
         return dst, 1.0
 
@@ -439,11 +440,11 @@ def render_dubbed_outputs(
     mix_mode: str = "nen_nho",
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
+    allow_speedup: bool = False,
 ) -> Dict[str, Path]:
     """Render dubbed video with Vietnamese TTS audio mixed with original.
 
-    Synthesizes speech for each subtitle segment, adjusts timing to match segment
-    duration, builds a complete dubbed audio track, and mixes it with the original
+    Synthesizes speech for each subtitle segment, places it on the timeline, builds a complete dubbed audio track, and mixes it with the original
     video audio at specified volume levels.
 
     Args:
@@ -461,6 +462,8 @@ def render_dubbed_outputs(
         mix_mode: Mixing mode (nen_nho keeps original, tat_goc mutes it)
         output_video_name: Output video filename
         log_cb: Optional callback function for logging progress
+        allow_speedup: Speed up TTS that overflows its slot (default: keep native speed
+            and push later clips back)
 
     Returns:
         Dictionary containing:
@@ -519,7 +522,7 @@ def render_dubbed_outputs(
         hard_end = min(scene_end, max(target_end, next_start - _DUB_GAP_SECONDS))
         sync_slot = max(target_end - start, hard_end - start)
         target_duration, hard_stop = _scene_speech_slot(text, start, target_end, raw_duration, scene_end)
-        _, applied_speed = _fit_dub_segment_sync(raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb)
+        _, applied_speed = _fit_dub_segment_sync(raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb, allow_speedup=allow_speedup)
         placements.append((fit_wav, start))
         rendered_duration = max(0.05, probe_duration(fit_wav))
         _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | {applied_speed:.2f}x -> {rendered_duration:.2f}s | slot {sync_slot:.2f}s")
