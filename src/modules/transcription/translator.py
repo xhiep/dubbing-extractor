@@ -52,6 +52,68 @@ def _clean_translated_line(text: str, ensure_end_punct: bool = False) -> str:
     return cleaned
 
 
+def _word_map_spans(segment: dict, sentences: list[dict]) -> list[tuple[float, float, str]] | None:
+    """Return (start, end, original) per sentence, or None when the mapping is unusable."""
+    words = segment.get("words")
+    if not isinstance(words, list) or not words:
+        return None
+    seg_start, seg_end = float(segment["start"]), float(segment["end"])
+    spans = []
+    previous_last = -1
+    previous_end = seg_start
+    try:
+        for position, sentence in enumerate(sentences):
+            first, last = sentence.get("src_word_start"), sentence.get("src_word_end")
+            if type(first) is not int or type(last) is not int:
+                return None
+            if not previous_last < first <= last < len(words):
+                return None
+            # Hai biên ngoài khớp segment gốc; mốc giữa lấy từ words, kẹp trong khung.
+            start = seg_start if position == 0 else float(words[first]["start"])
+            end = seg_end if position == len(sentences) - 1 else float(words[last]["end"])
+            start, end = max(start, seg_start), min(end, seg_end)
+            if not previous_end <= start < end:
+                return None
+            original = "".join(str(word["word"]) for word in words[first:last + 1]).strip()
+            spans.append((start, end, original))
+            previous_last, previous_end = last, end
+    except (KeyError, TypeError, ValueError):
+        return None
+    return spans
+
+
+def _map_sentences_to_timing(segment: dict, sentences: list[dict]) -> list[dict]:
+    """Split one segment into timed sentences; never fails on bad word indices.
+
+    Args:
+        segment: Whisper segment with 'start', 'end', 'text' and optionally 'words'
+        sentences: Non-empty list of {"text", "src_word_start", "src_word_end"},
+            every 'text' being a non-blank translated sentence
+
+    Returns:
+        Child segments with 'start', 'end', 'original', 'text' and 'timing_source'
+    """
+    texts = [_clean_translated_line(item["text"], ensure_end_punct=True) for item in sentences]
+    spans = _word_map_spans(segment, sentences)
+    source = "word_map"
+    if spans is None:
+        # Chia khung gốc theo tỉ lệ số ký tự của câu dịch.
+        source = "ratio_fallback"
+        seg_start, seg_end = float(segment["start"]), float(segment["end"])
+        total_chars = sum(len(text) for text in texts) or 1
+        original = (segment.get("text") or "").strip()
+        spans, used = [], 0
+        for text in texts:
+            start = seg_start + (seg_end - seg_start) * used / total_chars
+            used += len(text)
+            end = seg_start + (seg_end - seg_start) * used / total_chars
+            spans.append((start, end, original))
+    return [
+        {"start": start, "end": end, "original": original, "text": text, "timing_source": source}
+        for (start, end, original), text in zip(spans, texts)
+    ]
+
+
 def _build_ai_system_prompt(target_lang: str, separator_rule: str) -> str:
     return (
         f"Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng video sang ngôn ngữ '{target_lang}'.\n"

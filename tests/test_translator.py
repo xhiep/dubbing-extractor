@@ -19,6 +19,14 @@ class _Response:
         return self.payload
 
 
+def _three_sentence_segment():
+    times = [(10.0, 10.5), (10.5, 11.0), (11.2, 11.6), (11.6, 12.0), (12.5, 12.8), (12.8, 13.0)]
+    return {
+        "start": 10.0, "end": 13.0, "text": "abcdef",
+        "words": [{"word": char, "start": a, "end": b} for char, (a, b) in zip("abcdef", times)],
+    }
+
+
 class TranslatorTests(unittest.TestCase):
     def test_retries_rate_limit_and_preserves_segment_fields(self):
         self.calls = 0
@@ -188,6 +196,58 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(len(seen_users), 2)
         self.assertIn("[NGỮ CẢNH CÁC CÂU TRƯỚC", seen_users[1])
         self.assertIn("vi_49", seen_users[1])
+
+    def test_maps_three_sentences_from_word_timestamps(self):
+        result = translator._map_sentences_to_timing(_three_sentence_segment(), [
+            {"text": "Một", "src_word_start": 0, "src_word_end": 1},
+            {"text": "Hai?", "src_word_start": 2, "src_word_end": 3},
+            {"text": "Ba", "src_word_start": 4, "src_word_end": 5},
+        ])
+
+        self.assertEqual([item["text"] for item in result], ["Một.", "Hai?", "Ba."])
+        self.assertEqual([item["original"] for item in result], ["ab", "cd", "ef"])
+        self.assertEqual([(item["start"], item["end"]) for item in result], [(10.0, 11.0), (11.2, 12.0), (12.5, 13.0)])
+        self.assertEqual({item["timing_source"] for item in result}, {"word_map"})
+
+    def test_bad_word_mapping_falls_back_to_character_ratio(self):
+        good = _three_sentence_segment()
+        cases = {
+            "out of range": (good, [(0, 1), (2, 99)]),
+            "overlap": (good, [(0, 3), (2, 5)]),
+            "reversed": (good, [(1, 0), (2, 5)]),
+            "negative": (good, [(-1, 1), (2, 5)]),
+            "not int": (good, [("0", 1), (2, 5)]),
+            "missing": (good, [(None, None), (2, 5)]),
+            "no words": ({**good, "words": []}, [(0, 1), (2, 5)]),
+            "broken word": ({**good, "words": [{}] * 6}, [(0, 1), (2, 5)]),
+        }
+        for name, (segment, ranges) in cases.items():
+            with self.subTest(name):
+                result = translator._map_sentences_to_timing(segment, [
+                    {"text": text, "src_word_start": first, "src_word_end": last}
+                    for text, (first, last) in zip(["aa", "bbbbbbbb"], ranges)
+                ])
+
+                self.assertEqual({item["timing_source"] for item in result}, {"ratio_fallback"})
+                self.assertEqual(result[0]["start"], 10.0)
+                self.assertAlmostEqual(result[0]["end"], 10.0 + 3.0 * 3 / 12)
+                self.assertEqual(result[1]["start"], result[0]["end"])
+                self.assertAlmostEqual(result[1]["end"], 13.0)
+
+    def test_maps_real_whisper_segment_to_full_window(self):
+        segment = {"start": 0.0, "end": 0.68, "text": "我叫陈宇", "words": [
+            {"word": "我", "start": 0.0, "end": 0.24}, {"word": "叫", "start": 0.24, "end": 0.36},
+            {"word": "陈", "start": 0.36, "end": 0.52}, {"word": "宇", "start": 0.52, "end": 0.68},
+        ]}
+
+        result = translator._map_sentences_to_timing(
+            segment, [{"text": "Tôi là Trần Vũ", "src_word_start": 0, "src_word_end": 3}],
+        )
+
+        self.assertEqual(result, [{
+            "start": 0.0, "end": 0.68, "original": "我叫陈宇",
+            "text": "Tôi là Trần Vũ.", "timing_source": "word_map",
+        }])
 
     def test_end_punctuation_is_added_only_when_requested(self):
         clean = translator._clean_translated_line
