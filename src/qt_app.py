@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSlider, QSpinBox,
-    QStackedWidget, QStyledItemDelegate, QTextEdit,
+    QStackedWidget, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTextEdit,
     QStyle, QVBoxLayout, QWidget,
 )
 
@@ -25,6 +25,7 @@ from .modules.workflow import load_pending_segments, process_video
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
+from .utils.review_table import segments_to_rows
 from .helpers.preview_helpers import (
     load_render_meta, parse_srt_segments, render_local_preview_composite,
     resolve_latest_srt_output, wrap_preview_text,
@@ -446,6 +447,24 @@ class StudioWindow(QMainWindow):
         ai_form.addWidget(self.ai_api_key, 3, 0, 1, 2)
         ai_layout.addLayout(ai_form)
         grid.addWidget(ai, 2, 0, 1, 2)
+        review = GlassPanel()
+        review_layout = QVBoxLayout(review)
+        review_layout.setContentsMargins(22, 18, 22, 18)
+        review_layout.addWidget(self._title(
+            "Kiểm tra bản dịch",
+            "Sửa thời gian hoặc nội dung nếu cần rồi bấm Tiếp tục xử lý. Dòng tô vàng có thời gian ước lượng theo tỉ lệ ký tự, rủi ro cao hơn: nên xem kỹ.",
+        ))
+        self.review_table = QTableWidget(0, 3)
+        self.review_table.setHorizontalHeaderLabels(["Bắt đầu", "Kết thúc", "Bản dịch"])
+        self.review_table.horizontalHeader().setStretchLastSection(True)
+        self.review_table.setColumnWidth(0, 110)
+        self.review_table.setColumnWidth(1, 110)
+        self.review_table.setMinimumHeight(280)
+        review_layout.addWidget(self.review_table)
+        review.hide()
+        self.review_panel = review
+        self._review_segments: list[dict] = []
+        grid.addWidget(review, 3, 0, 1, 2)
         outer.addWidget(canvas, 0, Qt.AlignTop)
         outer.addStretch(1)
         return page
@@ -689,6 +708,7 @@ class StudioWindow(QMainWindow):
         self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")
         self.start_button.setEnabled(False)
         self.continue_button.hide()
+        self.review_panel.hide()
         self.log.clear()
         options = build_options(values)
         self._pending_options = dict(options) if options["stop_after_translate"] else None
@@ -700,6 +720,31 @@ class StudioWindow(QMainWindow):
         self.worker.done.connect(self._complete)
         self.worker.failed.connect(self._failed)
         self.worker.start()
+
+    def _show_review_table(self, segs_vi):
+        """Fill the review table; rows with ratio-fallback timing get a yellow background."""
+        self._review_segments = [dict(seg) for seg in segs_vi]
+        rows = segments_to_rows(self._review_segments)
+        table = self.review_table
+        table.setRowCount(0)
+        table.setRowCount(len(rows))
+        for index, row in enumerate(rows):
+            for column, value in enumerate((format_timecode(row.start), format_timecode(row.end), row.text)):
+                item = QTableWidgetItem(value)
+                if row.is_risky:
+                    item.setBackground(QColor("#fff3c4"))
+                    item.setToolTip("Thời gian ước lượng theo tỉ lệ ký tự (ratio_fallback) — nên xem lại kỹ.")
+                table.setItem(index, column, item)
+        self.review_panel.show()
+
+    def _review_rows(self):
+        table = self.review_table
+
+        def cell(row, column):
+            item = table.item(row, column)
+            return item.text() if item else ""
+
+        return [[cell(row, column) for column in range(3)] for row in range(table.rowCount())]
 
     def _continue_after_review(self):
         """Resume from step 4 using the translation saved in the checkpoint."""
@@ -714,14 +759,17 @@ class StudioWindow(QMainWindow):
         self._run_worker(options)
 
     def _complete(self, output):
-        if self._pending_options and load_pending_segments(self._pending_options["source_input"]) is not None:
+        pending = load_pending_segments(self._pending_options["source_input"]) if self._pending_options else None
+        if pending is not None:
+            self._show_review_table(pending)
             self.status.setText("Đã dịch xong · kiểm tra bản dịch rồi bấm Tiếp tục xử lý")
-            self.log.append("[INFO] Đã dừng sau bước dịch để kiểm tra; bấm 'Tiếp tục xử lý' ở tab Xử lý.")
+            self.log.append("[INFO] Đã dừng sau bước dịch để kiểm tra; sửa bản dịch ở tab Xử lý rồi bấm 'Tiếp tục xử lý'.")
             self.start_button.setEnabled(True)
             self.continue_button.show()
             self.pages.setCurrentIndex(0)
             return
         self._pending_options = None
+        self.review_panel.hide()
         self.status.setText(f"Hoàn tất · {output or 'Output sẵn sàng'}")
         self.start_button.setEnabled(True)
         self.log.append("[SUCCESS] Hoàn tất xử lý")
@@ -733,6 +781,7 @@ class StudioWindow(QMainWindow):
         self.status.setText("Xử lý thất bại · xem Nhật ký")
         self.start_button.setEnabled(True)
         self.continue_button.hide()
+        self.review_panel.hide()
         self._pending_options = None
         self.log.append(f"[ERROR] {message}")
 
