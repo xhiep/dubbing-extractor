@@ -59,7 +59,7 @@
 ### E. Xuất/nhập bản dịch + sửa UI + không gộp câu
 - [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`) — ĐÃ VIẾT code + `tests/test_studio_scroll_ui.py`, CHƯA chạy (môi trường code không có PySide6); tick sau khi test pass trên Windows
 - [x] E2. `ensure_sentence_end`: mỗi câu có dấu kết câu (khi nhập file và khi bấm "Tiếp tục xử lý") — `utils/text_utils.py::ensure_sentence_end`, áp dụng trong `review_table.rows_to_segments` (phần khi nhập file nằm ở E3); `tests/test_sentence_end.py` + test_review_table pass. Rủi ro còn lại: segment Whisper tiếng Trung rất ngắn có thể bị ép dấu chấm giữa câu (CHƯA giải quyết)
-- [ ] E3. `src/utils/translation_io.py`: xuất/nhập bản dịch + unit test
+- [x] E3. `src/utils/translation_io.py`: xuất/nhập bản dịch + unit test — `export_for_translation` / `import_translation` (mỗi id đúng 1 lần, chặn thiếu/trùng/chồng thời gian do file sửa, giữ original + timing_source); `tests/test_translation_io.py` pass. Chưa hỗ trợ tách 1 câu thành nhiều
 - [ ] E4. Nút "Xuất file để dịch" / "Nhập bản đã sửa" trong card "Kiểm tra bản dịch"
 - [ ] E5. Cập nhật PROGRESS.md (tick E1–E4, ghi Bước tiếp theo)
 - [ ] E6. Không gộp câu khi lồng tiếng (`audio_dubber.py`, `merge_clusters=False` mặc định)
