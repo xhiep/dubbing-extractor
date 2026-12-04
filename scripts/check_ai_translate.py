@@ -11,20 +11,21 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from src.config import config  # noqa: E402
+from src.config import config, load_app_config  # noqa: E402
 from src.modules.transcription.translator import translate  # noqa: E402
 
 
 def main() -> int:
     logging.basicConfig(level=logging.WARNING)
     sys.stdout.reconfigure(encoding="utf-8")
+    app_config = load_app_config()  # nơi app lưu Endpoint/Model/API key (config.json)
     for env_name, key in (
         ("AI_TRANSLATION_BASE_URL", "ai_translation_base_url"),
         ("AI_TRANSLATION_API_KEY", "ai_translation_api_key"),
         ("AI_TRANSLATION_MODEL", "ai_translation_model"),
     ):
-        if config.get(key):
-            os.environ[env_name] = str(config.get(key))
+        if app_config.get(key):
+            os.environ[env_name] = str(app_config[key]).strip()
     os.environ["AI_TRANSLATION_ENABLED"] = "true"
     missing = [n for n in ("BASE_URL", "API_KEY", "MODEL") if not os.getenv(f"AI_TRANSLATION_{n}")]
     if missing:
