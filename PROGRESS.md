@@ -13,7 +13,7 @@
 
 ## Trạng thái tổng quan
 - [ ] A. translator.py — tách câu + timing thật + dấu câu cuối
-- [ ] B. audio_dubber.py — tắt auto tăng tốc TTS
+- [x] B. audio_dubber.py — tắt auto tăng tốc TTS
 - [ ] C. qt_app.py — điểm dừng review (bật/tắt) + sửa lỗi "Tải" timeline
 - [ ] D. Dọn code UI Tkinter chết
 
@@ -29,14 +29,14 @@
 - [x] Giữ nguyên Google Translate fallback (không tách câu)
 - [x] Test: segment giả 3 câu ghép → verify tách đúng + khung đầu/cuối khớp segment gốc
 - [x] Test: AI trả index sai → verify fallback chạy, không crash
-- [ ] Chạy với AI THẬT: `venv\Scripts\python.exe scripts\check_ai_translate.py` (mới test mock + server giả)
+- [ ] (BỎ QUA theo yêu cầu: chủ repo không có API AI) Chạy với AI THẬT: `venv\Scripts\python.exe scripts\check_ai_translate.py` (mới test mock + server giả)
 - Commit(s) liên quan: 80eba94,f1f444f,b10143c,464b605
 
 ### B. audio_dubber.py
-- [ ] Thêm allow_speedup=False mặc định vào _fit_dub_segment_sync + render_dubbed_outputs
-- [ ] Không đụng _fit_segment_duration (Timeline Editor)
-- [ ] Test: audio tràn khung, allow_speedup=False → verify không có atempo, giữ tốc độ gốc
-- Commit(s) liên quan:
+- [x] Thêm allow_speedup=False mặc định vào _fit_dub_segment_sync + render_dubbed_outputs
+- [x] Không đụng _fit_segment_duration (Timeline Editor)
+- [x] Test: audio tràn khung, allow_speedup=False → verify không có atempo, giữ tốc độ gốc (unit test + render ffmpeg thật với TTS giả: 2 clip speed 1.0, WAV giữ 3.0s, clip 2 bị đẩy tới 3120ms)
+- Commit(s) liên quan: 91d4d54
 
 ### C. qt_app.py
 - [ ] Checkbox "Dừng lại để kiểm tra bản dịch" (review_before_dub), mặc định bật
@@ -64,8 +64,12 @@
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-1. **Chủ repo (Windows):** `cd C:\Users\xhiep\Documents\claude\dubbing-extractor`, `git fetch`, `git checkout feature/ai-translate-timeline-rework`, `git pull`, rồi `venv\Scripts\python.exe scripts\check_ai_translate.py`. Xem: AI có trả JSON đúng không (log "Dich AI loi" = không), tỉ lệ `ratio_fallback`, câu có bị chèn dấu chấm giữa chừng không. Đạt thì tick mục A.
-2. **Phiên code tiếp:** Phần B — `src/modules/tts/audio_dubber.py`, thêm `allow_speedup: bool = False` vào `_fit_dub_segment_sync` và `render_dubbed_outputs`; không đụng `_fit_segment_duration`. Test trong `tests/test_audio_dubber.py`.
+**Phiên code tiếp: Phần C** — `src/qt_app.py`. Chưa viết dòng nào. Thứ tự đề xuất, mỗi việc 1 commit:
+1. Đọc `src/helpers/preview_helpers.py::resolve_latest_srt_output`, rồi sửa thông báo lỗi trong `src/views/timeline_editor.py::TimelineEditor.load()`.
+2. Xóa code chết trong `StudioWindow` (danh sách ở prompt_thuc_thi.md mục C).
+3. Checkbox `review_before_dub` + tách `_start()` + bảng review. Không có AI key thì không dòng nào có `timing_source`.
+
+Chưa kiểm chứng: Phần A chưa chạy với AI thật (chủ repo không có API; không có AI thì app dùng Google, không tách câu). B chưa chạy với VoiceStudio thật.
 
 Quyết định đã áp dụng ở A (khác chữ trong prompt_thuc_thi.md):
 - JSON theo `segments[].id` vì 1 batch có nhiều segment; index từ tính riêng từng segment.
@@ -79,7 +83,7 @@ Cần để ý:
 - `audio_dubber.py::_group_dub_segments` / `_group_dub_segments_with_ai` có thể gộp lại câu đã tách.
 - `workflow.py::process_video` đọc lại SRT (`parse_srt`) trước khi lồng tiếng → mất `timing_source` (ảnh hưởng C).
 
-Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này.
+Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
 <!-- 📝 ... -->
