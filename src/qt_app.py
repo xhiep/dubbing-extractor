@@ -21,7 +21,7 @@ from PySide6.QtWidgets import (
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
-from .modules.workflow import process_video
+from .modules.workflow import load_pending_segments, process_video
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
@@ -47,11 +47,17 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "cover_offset_px": values["cover_offset_px"],
         "blur_power": values["blur_power"],
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
+        "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
         "dub_backend_mode": "voicestudio", "dub_mode": "preset",
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
         "dub_mix_mode": "tat_goc",
     }
+
+
+def should_stop_for_review(enable_dub: bool, review_before_dub: bool) -> bool:
+    """Pause after translation only when a dub will follow and the user asked to review."""
+    return bool(enable_dub and review_before_dub)
 
 
 def configure_ai_translation(enabled: bool, base_url: str, api_key: str, model: str) -> str | None:
@@ -199,6 +205,7 @@ class StudioWindow(QMainWindow):
         super().__init__()
         self.config = load_app_config()
         self.worker = None
+        self._pending_options: dict[str, Any] | None = None
         self.setWindowTitle("Dubbing Extractor")
         self.resize(1360, 880)
         self.setMinimumSize(1080, 720)
@@ -403,6 +410,11 @@ class StudioWindow(QMainWindow):
         self.start_button.setObjectName("primaryButton")
         self.start_button.clicked.connect(self._start)
         action_layout.addWidget(self.start_button)
+        self.continue_button = QPushButton("Tiếp tục xử lý")
+        self.continue_button.setObjectName("primaryButton")
+        self.continue_button.clicked.connect(self._continue_after_review)
+        self.continue_button.hide()
+        action_layout.addWidget(self.continue_button)
         output = QPushButton("Mở thư mục output")
         output.setObjectName("secondaryButton")
         self._set_icon(output, QStyle.SP_DirOpenIcon)
@@ -449,6 +461,11 @@ class StudioWindow(QMainWindow):
         self.dub = QCheckBox("Tạo video lồng tiếng Việt")
         self.dub.setChecked(bool(self.config.get("enable_dub", False)))
         card_layout.addWidget(self.dub)
+        self.review_before_dub = QCheckBox("Dừng lại để kiểm tra bản dịch trước khi lồng tiếng")
+        self.review_before_dub.setChecked(bool(self.config.get("review_before_dub", True)))
+        self.review_before_dub.setEnabled(self.dub.isChecked())
+        self.dub.toggled.connect(self.review_before_dub.setEnabled)
+        card_layout.addWidget(self.review_before_dub)
         row = QHBoxLayout()
         row.setSpacing(10)
         row.addWidget(QLabel("Giọng VoiceStudio"))
@@ -653,7 +670,7 @@ class StudioWindow(QMainWindow):
             self.status.setText(ai_error)
             return
         values = {
-            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "voice": self.voice.currentText(),
+            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "blur_padding_px": self.preview_padding.value(), "cover_offset_px": self.preview_cover_offset.value(), "blur_power": self.preview_power.value(),
         }
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
@@ -671,14 +688,40 @@ class StudioWindow(QMainWindow):
         self.pages.setCurrentIndex(4)
         self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")
         self.start_button.setEnabled(False)
+        self.continue_button.hide()
         self.log.clear()
-        self.worker = Worker(build_options(values))
+        options = build_options(values)
+        self._pending_options = dict(options) if options["stop_after_translate"] else None
+        self._run_worker(options)
+
+    def _run_worker(self, options):
+        self.worker = Worker(options)
         self.worker.log.connect(self.log.append)
         self.worker.done.connect(self._complete)
         self.worker.failed.connect(self._failed)
         self.worker.start()
 
+    def _continue_after_review(self):
+        """Resume from step 4 using the translation saved in the checkpoint."""
+        if not self._pending_options:
+            return
+        options = {**self._pending_options, "stop_after_translate": False}
+        self._pending_options = None
+        self.continue_button.hide()
+        self.start_button.setEnabled(False)
+        self.status.setText("Đang xử lý tiếp · Nhật ký đang cập nhật trực tiếp")
+        self.pages.setCurrentIndex(4)
+        self._run_worker(options)
+
     def _complete(self, output):
+        if self._pending_options and load_pending_segments(self._pending_options["source_input"]) is not None:
+            self.status.setText("Đã dịch xong · kiểm tra bản dịch rồi bấm Tiếp tục xử lý")
+            self.log.append("[INFO] Đã dừng sau bước dịch để kiểm tra; bấm 'Tiếp tục xử lý' ở tab Xử lý.")
+            self.start_button.setEnabled(True)
+            self.continue_button.show()
+            self.pages.setCurrentIndex(0)
+            return
+        self._pending_options = None
         self.status.setText(f"Hoàn tất · {output or 'Output sẵn sàng'}")
         self.start_button.setEnabled(True)
         self.log.append("[SUCCESS] Hoàn tất xử lý")
@@ -689,6 +732,8 @@ class StudioWindow(QMainWindow):
     def _failed(self, message):
         self.status.setText("Xử lý thất bại · xem Nhật ký")
         self.start_button.setEnabled(True)
+        self.continue_button.hide()
+        self._pending_options = None
         self.log.append(f"[ERROR] {message}")
 
     def _open_output(self):
