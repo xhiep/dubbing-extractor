@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSlider, QSpinBox,
-    QStackedWidget, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTextEdit,
+    QScrollArea, QStackedWidget, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTextEdit,
     QStyle, QVBoxLayout, QWidget,
 )
 
@@ -339,7 +339,13 @@ class StudioWindow(QMainWindow):
         page = QWidget()
         outer = QVBoxLayout(page)
         outer.setContentsMargins(0, 0, 0, 0)
+        # Cuộn dọc: khi bảng review hiện ra, các card giữ đủ chiều cao thay vì bị nén đè lên nhau.
+        self.studio_scroll = QScrollArea()
+        self.studio_scroll.setObjectName("studioScroll")
+        self.studio_scroll.setWidgetResizable(True)
+        self.studio_scroll.setFrameShape(QFrame.NoFrame)
         canvas = QWidget()
+        canvas.setObjectName("studioCanvas")
         grid = QGridLayout(canvas)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(16)
@@ -465,8 +471,12 @@ class StudioWindow(QMainWindow):
         self.review_panel = review
         self._review_segments: list[dict] = []
         grid.addWidget(review, 3, 0, 1, 2)
-        outer.addWidget(canvas, 0, Qt.AlignTop)
-        outer.addStretch(1)
+        grid.setRowStretch(4, 1)  # phần cao dư dồn xuống đáy, các card vẫn neo trên cùng
+        self.studio_scroll.setWidget(canvas)
+        # setWidget() bật autoFillBackground, phải tắt sau đó để giữ nền của cửa sổ.
+        canvas.setAutoFillBackground(False)
+        self.studio_scroll.viewport().setAutoFillBackground(False)
+        outer.addWidget(self.studio_scroll)
         return page
 
     def _voice_page(self):
@@ -873,6 +883,7 @@ class StudioWindow(QMainWindow):
 
 STYLESHEET = """
 QWidget { color:#0f1d32; font-family:'SF Pro Display','Segoe UI Variable','Segoe UI'; font-size:13px; }
+#studioScroll, #studioScroll > QWidget, #studioCanvas { background:transparent; }
 #root {
   background:qradialgradient(cx:0.86,cy:0.06,radius:1.15,fx:0.86,fy:0.06,
     stop:0 #cce2ff, stop:0.38 #e8f1fd, stop:0.72 #eef4fb, stop:1 #d3dfef);

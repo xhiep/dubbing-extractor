@@ -57,7 +57,7 @@
 - Commit(s) liên quan:
 
 ### E. Xuất/nhập bản dịch + sửa UI + không gộp câu
-- [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`)
+- [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`) — ĐÃ VIẾT code + `tests/test_studio_scroll_ui.py`, CHƯA chạy (môi trường code không có PySide6); tick sau khi test pass trên Windows
 - [ ] E2. `ensure_sentence_end`: mỗi câu có dấu kết câu (khi nhập file và khi bấm "Tiếp tục xử lý")
 - [ ] E3. `src/utils/translation_io.py`: xuất/nhập bản dịch + unit test
 - [ ] E4. Nút "Xuất file để dịch" / "Nhập bản đã sửa" trong card "Kiểm tra bản dịch"
