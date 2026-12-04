@@ -22,6 +22,8 @@ _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
+# Dấu kết câu, cho phép đóng ngoặc/nháy theo sau.
+_SENTENCE_END_RE = re.compile(r"""[.!?…]["'”’»)\]]*$""")
 
 
 class RateLimitError(Exception):
@@ -40,9 +42,13 @@ def _ai_settings() -> tuple[str, str, str] | None:
     return base_url, api_key, model
 
 
-def _clean_translated_line(text: str) -> str:
+def _clean_translated_line(text: str, ensure_end_punct: bool = False) -> str:
+    """Normalise spacing; optionally force sentence-ending punctuation (AI sentences only)."""
     cleaned = " ".join((text or "").split())
     cleaned = re.sub(r"\s+([,.;:!?…])", r"\1", cleaned)
+    if ensure_end_punct and cleaned and not _SENTENCE_END_RE.search(cleaned):
+        cleaned = cleaned.rstrip(" ,;:-–—")
+        cleaned = f"{cleaned}." if cleaned else ""
     return cleaned
 
 

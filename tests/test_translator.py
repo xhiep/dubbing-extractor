@@ -189,6 +189,16 @@ class TranslatorTests(unittest.TestCase):
         self.assertIn("[NGỮ CẢNH CÁC CÂU TRƯỚC", seen_users[1])
         self.assertIn("vi_49", seen_users[1])
 
+    def test_end_punctuation_is_added_only_when_requested(self):
+        clean = translator._clean_translated_line
+        self.assertEqual(clean("Xin chào"), "Xin chào")
+        self.assertEqual(clean("Xin chào", ensure_end_punct=True), "Xin chào.")
+        self.assertEqual(clean("Xin chào ,", ensure_end_punct=True), "Xin chào.")
+        for done in ("Đi đi!", "Ai đó?", "Thôi…", "Rồi.", 'Anh bảo "đi."'):
+            self.assertEqual(clean(done, ensure_end_punct=True), done)
+        self.assertEqual(clean("  ", ensure_end_punct=True), "")
+        self.assertEqual(clean(" , ", ensure_end_punct=True), "")
+
 
 if __name__ == "__main__":
     unittest.main()
