@@ -16,6 +16,7 @@
 - [x] B. audio_dubber.py — tắt auto tăng tốc TTS
 - [x] C. qt_app.py — điểm dừng review (bật/tắt) + sửa lỗi "Tải" timeline
 - [ ] D. Dọn code UI Tkinter chết
+- [ ] E. Xuất/nhập bản dịch + sửa UI + không gộp câu
 
 ## Chi tiết từng phần
 
@@ -53,6 +54,15 @@
 - [ ] Search toàn repo xác nhận không còn nơi nào import các file sắp xóa
 - [ ] Xóa theo nhóm nhỏ + test `python main.py` sau mỗi nhóm (xem danh sách nhóm trong prompt_thuc_thi.md mục D)
 - [ ] Rút gọn main.py sau khi xóa launch_gui()
+- Commit(s) liên quan:
+
+### E. Xuất/nhập bản dịch + sửa UI + không gộp câu
+- [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`)
+- [ ] E2. `ensure_sentence_end`: mỗi câu có dấu kết câu (khi nhập file và khi bấm "Tiếp tục xử lý")
+- [ ] E3. `src/utils/translation_io.py`: xuất/nhập bản dịch + unit test
+- [ ] E4. Nút "Xuất file để dịch" / "Nhập bản đã sửa" trong card "Kiểm tra bản dịch"
+- [ ] E5. Cập nhật PROGRESS.md (tick E1–E4, ghi Bước tiếp theo)
+- [ ] E6. Không gộp câu khi lồng tiếng (`audio_dubber.py`, `merge_clusters=False` mặc định)
 - Commit(s) liên quan:
 
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
