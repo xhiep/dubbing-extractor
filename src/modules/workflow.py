@@ -48,7 +48,8 @@ def _save_checkpoint(source_input: str, state: dict[str, Any]) -> None:
     _ACTIVE_CHECKPOINTS[_source_key(source_input)] = path
 
 
-def _load_checkpoint(source_input: str, enable_dub: bool) -> dict[str, Any] | None:
+def _find_checkpoint(source_input: str) -> tuple[Path, dict[str, Any]] | None:
+    """Return (path, state) of the newest resumable checkpoint for this source."""
     key = _source_key(source_input)
     candidates = []
     active = _ACTIVE_CHECKPOINTS.get(key)
@@ -63,11 +64,43 @@ def _load_checkpoint(source_input: str, enable_dub: bool) -> dict[str, Any] | No
             current_step = int(state.get("current_step", 0))
             if state.get("source_input") == key and 1 <= current_step < 5:
                 _ACTIVE_CHECKPOINTS[key] = path
-                return state
+                return path, state
         except (OSError, ValueError, TypeError):
             continue
 
     return None
+
+
+def _load_checkpoint(source_input: str, enable_dub: bool) -> dict[str, Any] | None:
+    found = _find_checkpoint(source_input)
+    return found[1] if found else None
+
+
+def load_pending_segments(source_input: str) -> list[dict] | None:
+    """Translated segments waiting for review (checkpoint stopped right after step 3)."""
+    found = _find_checkpoint(source_input)
+    if not found or int(found[1].get("current_step", 0)) != 3:
+        return None
+    segs_vi = found[1].get("segs_vi")
+    return segs_vi if isinstance(segs_vi, list) else None
+
+
+def save_reviewed_segments(source_input: str, segs_vi: list[dict]) -> Path:
+    """Replace the translated segments in a step-3 checkpoint with reviewed ones."""
+    found = _find_checkpoint(source_input)
+    if not found or int(found[1].get("current_step", 0)) != 3:
+        raise ValueError("Không có bản dịch nào đang chờ kiểm tra cho nguồn này.")
+    if not segs_vi:
+        raise ValueError("Danh sách phân đoạn trống.")
+    for index, seg in enumerate(segs_vi, start=1):
+        if not isinstance(seg, dict) or not {"start", "end", "text"} <= seg.keys():
+            raise ValueError(f"Phân đoạn {index} thiếu start/end/text.")
+        if float(seg["end"]) <= float(seg["start"]):
+            raise ValueError(f"Phân đoạn {index} có end <= start.")
+    path, state = found
+    state["segs_vi"] = segs_vi
+    path.write_text(json.dumps(state, ensure_ascii=False), encoding="utf-8")
+    return path
 
 
 def _make_log(log_cb: Optional[Callable]):
@@ -627,6 +660,7 @@ def process_video(
     dub_source_volume: float = 0.18,
     dub_mix_mode: str = "nen_nho",
     isolate_vocals: bool = True,
+    stop_after_translate: bool = False,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -635,6 +669,8 @@ def process_video(
         cover_mode: Subtitle covering mode (none, blur, blackbar)
         burn_sub: Whether to burn subtitles into video
         log_cb: Logging callback function
+        stop_after_translate: Stop right after step 3 (checkpoint kept) so the
+            translation can be reviewed; call again to resume from step 4.
 
     Returns:
         Output directory path if successful, None otherwise
@@ -690,6 +726,10 @@ def process_video(
             state.update(segs_vi=segs_vi, current_step=3)
             state.pop("translation_progress", None)
             _save_checkpoint(source_input, state)
+
+        if stop_after_translate and state["current_step"] == 3:
+            _log("⏸  Đã dịch xong — dừng để kiểm tra bản dịch trước khi che sub/lồng tiếng.")
+            return str(Path(out_dir).resolve())
 
         if state["current_step"] < 4:
             result4 = step4_cover(
