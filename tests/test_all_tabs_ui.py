@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 import wave
 from pathlib import Path
@@ -116,7 +117,8 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
     def test_tab3_timeline_editor_all_controls_and_real_export(self):
         sample_mp4 = Path("data/sample/test.mp4")
-        with tempfile.TemporaryDirectory() as tmp:
+        # ignore_cleanup_errors: lưới an toàn nếu Windows nhả file chậm.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             job = Path(tmp) / "job"
             dub_dir = job / "dub_segments"
             dub_dir.mkdir(parents=True)
@@ -180,6 +182,10 @@ class AllTabsEndToEndTests(unittest.TestCase):
             self.assertLessEqual(abs(v_dur - a_dur), 1.0 / 30.0 + 0.005)
             self.assertIn("Câu một đã sửa", res["dub_srt"].read_text(encoding="utf-8"))
 
+            # cancel() chỉ đặt cờ: đợi thread ffmpeg xong rồi mới nhả video và xoá thư mục (Windows).
+            for thread in threading.enumerate():
+                if thread.name == "timeline-media-prep":
+                    thread.join(timeout=30)
             ed.playback.unload()
             win.deleteLater()
             QApplication.processEvents()
