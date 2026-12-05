@@ -13,6 +13,7 @@ import json
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -23,6 +24,23 @@ from src.views.timeline_editor import TimelineEditor
 
 FRAME_W, FRAME_H = 640, 360
 PROXY = QSize(854, 480)
+
+
+def _dispose_editor(editor: TimelineEditor, app: QApplication) -> None:
+    """Nhả mọi handle vào file video trong thư mục tạm TRƯỚC khi xóa thư mục.
+
+    Windows không xóa được file đang mở (Linux thì được, nên lỗi này chỉ lộ trên Windows):
+    ``MediaPrepWorker`` là thread nền chạy ffmpeg tạo proxy (``cancel()`` chỉ đặt cờ), và
+    QMediaPlayer giữ nguồn video. Phải đợi thread xong rồi ``playback.unload()``.
+    """
+    if editor._prep_worker:
+        editor._prep_worker.cancel()
+    for t in threading.enumerate():
+        if t.name == "timeline-media-prep":
+            t.join(timeout=30)
+    editor.playback.unload()
+    editor.deleteLater()
+    app.processEvents()
 
 
 class OverlaySourceSizeTests(unittest.TestCase):
@@ -91,8 +109,8 @@ class LoadPathSourceSizeTests(unittest.TestCase):
     def setUpClass(cls):
         cls.app = QApplication.instance() or QApplication([])
 
-    def _job(self, tmp: str, meta: dict, with_video: bool = True) -> Path:
-        job = Path(tmp) / "job"
+    def _job(self, tmp, meta: dict, with_video: bool = True) -> Path:
+        job = Path(tmp) if Path(tmp).name in ("a", "b") else Path(tmp) / "job"
         (job / "dub_segments").mkdir(parents=True)
         if with_video:
             subprocess.run(
@@ -116,12 +134,13 @@ class LoadPathSourceSizeTests(unittest.TestCase):
         return editor
 
     def test_load_records_probed_size_of_the_video_file(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             editor = self._load(self._job(tmp, {"subtitle_top_y": 100, "subtitle_bottom_y": 150}))
             self.assertEqual(editor._probed_video_dims, (320, 180))
+            _dispose_editor(editor, self.app)
 
     def test_layout_after_real_load_uses_meta_height_even_if_proxy_frame_arrives(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             meta = {"video_width": 1920, "video_height": 1080, "subtitle_top_y": 930, "subtitle_bottom_y": 1000}
             editor = self._load(self._job(tmp, meta))
             editor.video_widget.video_rect = lambda: QRect(0, 0, FRAME_W, FRAME_H)
@@ -130,23 +149,27 @@ class LoadPathSourceSizeTests(unittest.TestCase):
             editor._layout_sub_overlay()
             o = editor.sub_overlay
             self.assertEqual(FRAME_H - (o.y() + o.height()), 33)
+            _dispose_editor(editor, self.app)
 
     def test_missing_video_file_takes_size_from_meta(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             meta = {"video_width": 1080, "video_height": 1920}
             editor = self._load(self._job(tmp, meta, with_video=False))
             self.assertIsNone(editor._probed_video_dims)
             self.assertEqual(editor.video_widget.video_dimensions(), (1080, 1920))
+            _dispose_editor(editor, self.app)
 
     def test_reload_does_not_keep_probed_size_of_previous_project(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            editor = self._load(self._job(tmp, {}))
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+            with_video = self._job(Path(tmp) / "a", {})
+            without_video = self._job(Path(tmp) / "b", {}, with_video=False)
+            editor = self._load(with_video)
             self.assertEqual(editor._probed_video_dims, (320, 180))
-        with tempfile.TemporaryDirectory() as tmp2:
-            editor.load_path(self._job(tmp2, {}, with_video=False) / "dub_timeline.json")
+            editor.load_path(without_video / "dub_timeline.json")
             if editor._prep_worker:
                 editor._prep_worker.cancel()
             self.assertIsNone(editor._probed_video_dims)
+            _dispose_editor(editor, self.app)
 
 
 if __name__ == "__main__":
