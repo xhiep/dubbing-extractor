@@ -1161,19 +1161,25 @@ class TimelineEditor(QWidget):
         return True
 
     def on_partial_timeline(self, path: str, done: int, total: int) -> None:
-        """Có bản timeline dở mới (đang tạo giọng): nạp để xem + nghe thử, KHÔNG ghi gì.
+        """Có bản timeline dở mới (đang tạo giọng): nạp để xem + nghe thử.
 
-        Không đè lên timeline thật đang mở để chỉnh, và không nạp lại khi đang phát (sẽ ngắt tiếng);
-        lần báo kế tiếp sẽ bắt kịp.
+        Lượt xử lý đang chạy là việc người dùng vừa yêu cầu nên nó thay timeline đang mở (giống
+        ``load_after_processing``): chỉnh sửa chưa lưu của timeline cũ được lưu vào đúng file cũ trước.
+        Không nạp lại khi đang phát (sẽ ngắt tiếng); lần báo kế tiếp sẽ bắt kịp.
         """
         target = Path(path)
         if not target.exists():
             return
-        if self.project is not None and not self._read_only:
-            return
         if not self.playback.playing:
             position = int(self.playback.playhead_ms)
             self._autosave_timer.stop()
+            # Cùng thư mục = chính timeline mà lượt này đang ghi lại: bản trong bộ nhớ đã cũ, lưu sẽ đè kết quả mới.
+            same_folder = self.path is not None and Path(self.path).resolve().parent == target.resolve().parent
+            if self._dirty and self.project and self.path and not self._read_only and not same_folder:
+                try:
+                    save_project(self.project, self.path)
+                except OSError:
+                    logger.warning("Không lưu được timeline đang mở: %s", self.path, exc_info=True)
             self._dirty = False
             self.load_path(target)
             if self.project is not None:

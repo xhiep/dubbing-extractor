@@ -66,13 +66,62 @@ class EditorPartialHandlerTests(unittest.TestCase):
         e.on_partial_timeline(str(self.partial), 3, 4)
         self.assertEqual(len(e.project.dub_track.clips), 2)
 
-    def test_does_not_replace_an_editable_timeline(self):
+    def other_folder_timeline(self, clips=1):
+        other = self.out / "video_khac"
+        other.mkdir()
+        save_project(make_project(clips), other / "dub_timeline.json")
+        return other / "dub_timeline.json"
+
+    def test_partial_of_a_new_run_replaces_an_open_timeline_of_another_video(self):
+        e = self.editor
+        old = self.other_folder_timeline()
+        e.load_path(old)
+        self.assertFalse(e._read_only)
+        e.on_partial_timeline(str(self.partial), 1, 9)
+        self.assertTrue(e._read_only)
+        self.assertEqual(e.path, self.partial)
+        self.assertIn("1/9", e.status.text())
+
+    def test_unsaved_edits_of_the_old_timeline_are_saved_before_switching(self):
+        e = self.editor
+        old = self.other_folder_timeline()
+        e.load_path(old)
+        e._dirty = True
+        with patch.object(te, "save_project") as save:
+            e.on_partial_timeline(str(self.partial), 1, 9)
+        save.assert_called_once()
+        self.assertEqual(save.call_args.args[1], old)
+        self.assertTrue(e._read_only)
+
+    def test_clean_old_timeline_is_not_saved_needlessly(self):
+        e = self.editor
+        e.load_path(self.other_folder_timeline())
+        with patch.object(te, "save_project") as save:
+            e.on_partial_timeline(str(self.partial), 1, 9)
+        save.assert_not_called()
+
+    def test_stale_copy_of_the_same_folder_is_not_saved_over_the_new_run(self):
         e = self.editor
         save_project(make_project(1), self.real)
         e.load_path(self.real)
-        e.on_partial_timeline(str(self.partial), 5, 10)
+        e._dirty = True
+        with patch.object(te, "save_project") as save:
+            e.on_partial_timeline(str(self.partial), 5, 10)
+        save.assert_not_called()
+        self.assertTrue(e._read_only)
+        self.assertEqual(e.path, self.partial)
+
+    def test_open_timeline_is_kept_while_playing(self):
+        e = self.editor
+        old = self.other_folder_timeline()
+        e.load_path(old)
+        e._dirty = True
+        e.playback.playing = True
+        with patch.object(te, "save_project") as save:
+            e.on_partial_timeline(str(self.partial), 1, 9)
+        save.assert_not_called()
+        self.assertEqual(e.path, old)
         self.assertFalse(e._read_only)
-        self.assertEqual(e.path, self.real)
 
     def test_missing_partial_file_is_ignored(self):
         e = self.editor
