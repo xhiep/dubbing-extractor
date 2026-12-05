@@ -294,6 +294,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U4c). Khối này thay khối "phiên U4b" ngay bên dưới ở các điểm trùng.**
+1. U4b: 33 test OK trên Windows (chủ repo chạy).
+2. U4c: `Clip.voice_text` (lưu trong `dub_timeline.json`), `Clip.voice_stale`; tab Biên tập hiện `[GIỌNG CŨ]` (màu tím), cảnh báo ở khung clip, đếm 'N giọng cũ', lọt bộ lọc 'Chỉ cụm lệch'. Không chặn nút xuất. Timeline tạo trước U4c không có `voice_text` nên không được đánh dấu. Test `tests/test_voice_stale.py` (5) + domain/lồng tiếng OK ở Linux; test giao diện chờ Windows.
+3. Còn mở của U4: (a) chạy lại lồng tiếng ghi đè `dub_timeline.json` (mất chỉnh tay); (b) bản 'Tạo lại giọng' không có `.key` nên lần lồng tiếng sau không dùng lại. Chưa tick U4 cho tới khi chủ repo bấm tay và quyết định (a)/(b). Sau đó U5.
+
 **CẬP NHẬT 2026-12-06 (phiên U4b). Khối này thay khối "phiên U4a" ngay bên dưới ở các điểm trùng.**
 1. U4a: 13 test OK trên Windows (chủ repo chạy). Chưa bấm tay.
 2. U4b: giọng lưu ở `dub_segments/tts_<20 ký tự đầu khoá>_raw.wav` + `.key`; hai câu giống nhau dùng chung file. File cũ `seg_NNNN_raw.wav` có `.key` khớp được CHÉP sang tên mới (giữ file cũ). Test `tests/test_dub_tts_reuse.py` (11) OK ở Linux, chờ Windows.
