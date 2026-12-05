@@ -23,7 +23,8 @@ def _exported_burn_flag(win) -> bool:
     with tempfile.TemporaryDirectory() as tmp:
         video = Path(tmp) / "raw.mp4"
         video.write_bytes(b"x")
-        editor.project, editor.output_dir, editor.video = object(), Path(tmp), video
+        project = type("P", (), {"subtitles": []})()
+        editor.project, editor.output_dir, editor.video = project, Path(tmp), video
         with patch.object(editor, "save"), patch("src.views.timeline_editor.ExportWorker") as worker:
             editor.export()
         editor.project = None

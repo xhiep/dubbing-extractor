@@ -169,9 +169,7 @@ def render_export_preview_frame(
         RuntimeError: Nếu FFmpeg không dựng được khung (vd. thời điểm ngoài video).
     """
     cache_dir.mkdir(parents=True, exist_ok=True)
-    out_path = cache_dir / "real_frame.png"
-    out_path.unlink(missing_ok=True)
-    cmd = [ffmpeg_cmd(), "-y", "-ss", f"{max(0.0, time_sec):.3f}", "-i", str(video_path)]
+    filters: list[str] = []
     if burn_sub and text.strip():
         srt_path = cache_dir / "real_frame.srt"
         write_srt([{"start": 0.0, "end": 3600.0, "text": text}], srt_path)
@@ -186,7 +184,23 @@ def render_export_preview_frame(
         )
         style = build_burn_force_style(layout["font_size"], layout["margin_v"])
         escaped = str(srt_path).replace("\\", "\\\\").replace(":", "\\:")
-        cmd += ["-vf", f"subtitles='{escaped}':force_style='{style}'"]
+        filters = ["-vf", f"subtitles='{escaped}':force_style='{style}'"]
+    return _grab_frame(video_path, time_sec, cache_dir / "real_frame.png", filters)
+
+
+def extract_video_frame(video_path: Path, time_sec: float, cache_dir: Path) -> Path:
+    """Lấy nguyên một khung từ file video có sẵn (dùng để soi lại file vừa xuất).
+
+    Raises:
+        RuntimeError: Nếu FFmpeg không lấy được khung.
+    """
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return _grab_frame(video_path, time_sec, cache_dir / "exported_frame.png", [])
+
+
+def _grab_frame(video_path: Path, time_sec: float, out_path: Path, filters: list[str]) -> Path:
+    out_path.unlink(missing_ok=True)
+    cmd = [ffmpeg_cmd(), "-y", "-ss", f"{max(0.0, time_sec):.3f}", "-i", str(video_path), *filters]
     cmd += ["-frames:v", "1", "-update", "1", str(out_path)]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0 or not out_path.exists():

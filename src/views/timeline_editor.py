@@ -71,8 +71,8 @@ from ..timeline.commands import (
     make_trim_clip_command,
     make_trim_subtitle_command,
 )
-from ..timeline.export import export_timeline_project, render_export_preview_frame
-from ..timeline.subtitles import subtitle_at
+from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
+from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
     SPEED_MAX_SAFE,
@@ -467,6 +467,8 @@ class RealFrameWorker(QObject):
     done = Signal(str)
     failed = Signal(str)
 
+    render = staticmethod(lambda *args, **kwargs: render_export_preview_frame(*args, **kwargs))
+
     def __init__(self, *args, **kwargs) -> None:
         super().__init__()
         self._args, self._kwargs = args, kwargs
@@ -476,9 +478,15 @@ class RealFrameWorker(QObject):
 
     def _run(self) -> None:
         try:
-            self.done.emit(str(render_export_preview_frame(*self._args, **self._kwargs)))
+            self.done.emit(str(self.render(*self._args, **self._kwargs)))
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class ExportedFrameWorker(RealFrameWorker):
+    """Lấy khung từ chính file đã xuất ở luồng nền."""
+
+    render = staticmethod(lambda *args: extract_video_frame(*args))
 
 
 class RegenerateVoiceWorker(QObject):
@@ -930,6 +938,8 @@ class TimelineEditor(QWidget):
         sub_form.addRow(self.real_frame_btn)
         self._real_frame_dialog: Optional[QDialog] = None
         self._real_frame_label: Optional[QLabel] = None
+        self._export_verify_ms = 0
+        self._export_summary = "Đã xuất"
         insp_l.addLayout(sub_form)
 
         self.sub_text_edit = QPlainTextEdit()
@@ -1217,6 +1227,7 @@ class TimelineEditor(QWidget):
         self.export_btn.setEnabled(False)
         self._set_status("Đang xuất video & SRT khớp timeline…")
         cover_meta = load_render_meta(str(self.output_dir))
+        self._export_verify_ms = pick_verify_time_ms(self.project.subtitles, int(self.playback.playhead_ms))
         self._export_worker = ExportWorker(
             self.video,
             self.output_dir,
@@ -1256,18 +1267,21 @@ class TimelineEditor(QWidget):
 
     def _on_real_frame_done(self, path: str) -> None:
         self.real_frame_btn.setEnabled(True)
+        self._show_frame_dialog(path, "Khung thật (như video xuất)")
+        self._set_status("Đã dựng khung thật")
+
+    def _show_frame_dialog(self, path: str, title: str) -> None:
         if self._real_frame_dialog is None:
             self._real_frame_dialog = QDialog(self)
-            self._real_frame_dialog.setWindowTitle("Khung thật (như video xuất)")
             self._real_frame_label = QLabel()
             self._real_frame_label.setAlignment(Qt.AlignCenter)
             QVBoxLayout(self._real_frame_dialog).addWidget(self._real_frame_label)
+        self._real_frame_dialog.setWindowTitle(title)
         pixmap = QPixmap(path)
         self._real_frame_label.setPixmap(pixmap.scaled(960, 720, Qt.KeepAspectRatio, Qt.SmoothTransformation))
         self._real_frame_dialog.adjustSize()
         self._real_frame_dialog.show()
         self._real_frame_dialog.raise_()
-        self._set_status("Đã dựng khung thật")
 
     def _on_real_frame_failed(self, err: str) -> None:
         self.real_frame_btn.setEnabled(True)
@@ -1277,7 +1291,24 @@ class TimelineEditor(QWidget):
         self.export_btn.setEnabled(True)
         vid = result.get("dub_video")
         srt = result.get("dub_srt")
-        self._set_status(f"Đã xuất {vid.name if vid else ''} + {srt.name if srt else ''}")
+        burned = result.get("burned_video")
+        names = " + ".join(p.name for p in (vid, srt, burned) if p)
+        self._export_summary = f"Đã xuất {names}"
+        self._set_status(self._export_summary)
+        if burned and self.output_dir:
+            self._exported_frame_worker = ExportedFrameWorker(
+                burned, self._export_verify_ms / 1000.0, self.output_dir / "_timeline_cache"
+            )
+            self._exported_frame_worker.done.connect(self._on_exported_frame_done)
+            self._exported_frame_worker.failed.connect(self._on_exported_frame_failed)
+            self._exported_frame_worker.start()
+
+    def _on_exported_frame_done(self, path: str) -> None:
+        seconds = self._export_verify_ms / 1000.0
+        self._show_frame_dialog(path, f"Khung từ file đã xuất (giây {seconds:.2f})")
+
+    def _on_exported_frame_failed(self, err: str) -> None:
+        self._set_status(f"{self._export_summary}. Không lấy được khung để soi lại: {err}")
 
     def _on_export_failed(self, err: str) -> None:
         self.export_btn.setEnabled(True)
