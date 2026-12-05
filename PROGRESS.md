@@ -34,8 +34,37 @@
 - [ ] P. Bảng review báo 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05) — P1 xong ở Linux (test thuần + test tích hợp trên bản trích workflow), CHƯA chạy trên repo thật/Windows; xem mục P
 - [ ] S. Trạng thái máy + tự khởi động VoiceStudio + nút trạng thái (yêu cầu 2026-12-05) — S1–S4 xong ở Linux, CHƯA chạy Windows/VoiceStudio thật; xem mục S
 - [ ] T. Giọng lồng trễ dần ~3 phút ở video dài (thấy trong log 2026-12-05) — CHƯA sửa, chờ chủ repo chọn hướng; xem mục T
+- [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — CHỈ CÓ PLAN (2026-12-05), CHƯA CODE; việc kế tiếp U1; xem mục U và PLAN_LUONG_MOI.md
 
 ## Chi tiết từng phần
+
+### U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần (2026-12-05) — CHỈ CÓ PLAN, CHƯA CODE (nội dung = PLAN_LUONG_MOI.md)
+
+Nhánh: `feature/ai-translate-timeline-rework`. Quy tắc như PROGRESS.md: plan trước code sau, mỗi bước nhỏ xong + test thật pass → 1 commit `[Un]`, cập nhật PROGRESS.md trước khi dừng.
+
+#### Mục tiêu (chủ repo quyết định 2026-12-05)
+Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xong thì tạo giọng từng câu, mở tab Biên tập với đủ video + sub + clip giọng để chỉnh hết (cả giọng), mọi thay đổi chỉ làm lại phần bị đổi; bước nặng (che sub, ghi sub, trộn giọng, mã hóa) chạy lúc Xuất.
+
+#### RÀNG BUỘC BẮT BUỘC: tab Biên tập và video xuất phải KHỚP
+- Vị trí, cỡ chữ, ngắt dòng sub trong tab Biên tập phải theo đúng hình học libass như video xuất (đã có hàm dùng chung từ K2: `subtitle_burner.project_layout_to_frame` / `build_burn_force_style`; mọi chỗ mới phải dùng lại, KHÔNG tự tính riêng).
+- Vùng che (dải mờ/đen, ô đen đầu khung) khi dời sang bước Xuất: tab Biên tập phải cho thấy đúng kết quả sẽ xuất. Qt không vẽ lại được blur của FFmpeg → dùng khung dựng bằng chính filter của FFmpeg (nút 'Khung thật', K4) và/hoặc lớp phủ có ghi rõ là xấp xỉ.
+- Thời gian clip giọng trong editor = thời gian trong video xuất (cùng một hàm dựng timeline; không có hai cách tính).
+- Nghiệm thu: test golden — dựng khung từ editor và khung từ file xuất tại cùng mốc thời gian, so sánh vị trí sub + vùng che (sai số cho phép ghi rõ). Chưa có test này pass thì chưa được báo 'khớp'.
+
+#### Thứ tự làm (mỗi mục độc lập dùng được, quay lại được)
+- [ ] U1 (= R1). Sửa lỗi hình bị thay: `step1_prepare` chuyển (`shutil.move`, cùng ổ đĩa nên chỉ đổi tên) `raw_video` tải về từ `output/_temp` vào thư mục output của chính video đó (`video_goc.<đuôi>`), cập nhật `raw_video` trong checkpoint; video chọn từ file cục bộ giữ nguyên đường dẫn gốc. Kiểm tra `utils/render_preview.keep_original_video` (chưa đọc) để bước 4 không sao chép trùng/ghi đè sai. Test thật: 2 nguồn liên tiếp, video 1 dừng ở review, xử lý nguồn 2, tiếp tục nguồn 1 → hình vẫn đúng video 1; kèm mutation check (bỏ bước chuyển → test phải fail).
+- [ ] U2 (= R2). Khi nạp checkpoint kiểm tra `raw_video`, `final_video`, `raw_audio` còn tồn tại; thiếu thì báo rõ và quay về bước phù hợp (hàm thuần + unit test).
+- [ ] U3 (= R3). Bước 3 trả rỗng (video không có lời) → báo rõ thay vì 'HOÀN TẤT'.
+- [ ] U4. Lưu giọng theo từng câu (mỗi câu một WAV, khóa `(nội dung, giọng, tham số)`); sửa một câu chỉ tạo lại câu đó. CẦN ĐỌC TRƯỚC: `src/modules/tts/audio_dubber.py` (hiện `render_dubbed_outputs` gom/dựng clip thế nào), `views/timeline_editor.py` (nút tạo lại giọng hiện làm gì).
+- [ ] U5. Dời bước che sub (bước 4) về lúc Xuất; editor xem trên `video_goc` + khung thật. Đụng `workflow.step4_cover`, `process_video`, `timeline/export.py::export_timeline_project`.
+- [ ] U6. Mở tab Biên tập sớm sau khi tạo giọng (cho phép mở khi mới có một phần giọng đối với video dài).
+- [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
+
+#### Việc còn mở, KHÔNG nằm trong U (xem PROGRESS.md)
+S5 (Windows), T (giọng trễ dần — luồng mới giúp thấy sớm nhưng chưa phải là bản sửa), I (Gemini thật), 'Test end-to-end cuối cùng', D7.
+
+#### Chưa kiểm chứng
+Chưa đọc `audio_dubber.py`, `timeline_editor.py`, `render_preview.py`, `srt_generator.py` → độ khó của U4–U6 là ước lượng. Hai điểm phụ (checkpoint không lưu tham số render; thời gian đã nhân offset/scale/speed ở bước 3) cần chủ repo chọn hướng, chưa sửa.
 
 ### S. Trạng thái máy, VoiceStudio tự khởi động, nút trạng thái (2026-12-05)
 - [x] S1. GPU/VRAM đọc bằng `nvidia-smi` (toàn máy, luồng nền); torch chỉ là dự phòng (`components/machine_status.py`). Giả thuyết 'chưa đúng' = VRAM 0/8123 MB; chủ repo chưa nói rõ ô nào sai.
@@ -264,6 +293,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên lập plan U, nền `919a33b`). CHƯA có dòng code nào của U. Khối này là việc hiện hành; các khối bên dưới vẫn còn hiệu lực ở điểm không trùng.**
+1. Quyết định của chủ repo: đi dần tới luồng mới (mục U), làm lần lượt U1 → U7, tab Biên tập và video xuất phải khớp. Việc kế tiếp: **U1**.
+2. U1 sau khi đọc `utils/render_preview.py::keep_original_video`: bước 4 tạo `video_goc.<đuôi>` bằng hard link từ `raw_video` nên TỪ BƯỚC 4 video đã an toàn; lỗ hổng chỉ nằm giữa bước 1 và bước 4 (video chờ ở điểm dừng review trong `output/_temp` dùng chung, bị `ytdlp_wrapper.clean_stale_downloads` xoá/ghi đè khi xử lý link khác, hoặc bị `shutil.rmtree(_temp)` khi link khác xong). Sửa: trong `workflow.step1_prepare`, với video tải về, `shutil.move` `raw_video` sang `out_dir/video_goc.<đuôi>` (dùng hằng `ORIGINAL_STEM`), trả đường dẫn mới để checkpoint lưu; `keep_original_video` thấy `samefile` nên trả về luôn, không cần sửa. Video chọn từ file cục bộ giữ nguyên.
+3. Test viết TRƯỚC (`tests/test_step1_keeps_video.py`): giả `download` ghi 'V1' rồi 'V2' vào cùng `_temp/raw_video.mp4`; gọi `step1_prepare` 2 lần với 2 tiêu đề khác nhau; `raw_video` của lần 1 phải nằm trong output của nó và còn 'V1'. Mutation: bỏ bước chuyển → test phải fail.
+4. Cần môi trường chạy được test (repo cục bộ trong sandbox: upload zip repo bỏ `venv`/`output`/`tools`, hoặc bật mạng sandbox để clone). Sandbox phiên này không có mạng, connector GitHub chỉ-đọc (ghi trả 403) → giao bằng patch/script, chủ repo tự áp.
+5. Ghi nhận, chưa sửa: thư mục output đặt tên `tiêu đề_ngàyGiờPhút` nên 2 lần xử lý cùng tiêu đề trong cùng một phút sẽ trùng thư mục.
 
 **CẬP NHẬT 2026-12-05 (phiên S, nhánh `feature/ai-translate-timeline-rework`, nền `38b90e5`). Không có code dở. Khối này là việc hiện hành.**
 1. Giao bằng patch: `git checkout feature/ai-translate-timeline-rework`, `git pull`, `git am --keep-non-patch 00*.patch`.
