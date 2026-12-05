@@ -34,6 +34,10 @@
 
 ## Chi tiết từng phần
 
+### O. Tiến độ bước 2 (Whisper) trong Nhật ký (2026-12-05) — code xong, chờ Windows
+- [x] `utils/progress.py`, `whisper_engine._whisper_progress`, tiến độ theo đoạn trong `vocal_isolator`. Test `tests/test_step2_progress.py`. Commit `6f63e9f`.
+- [ ] Chủ repo xác nhận trên Windows.
+
 ### N. Bôi đen mép trên video để che logo (yêu cầu 2026-12-05) — DONE
 - [x] `cover_band.top_box_from_percent`, `render_clean_video(top_box)`, `step4_cover/process_video(top_box_pct)`, xem trước, giao diện + config `top_box_*` (mặc định tắt, dải full ngang cao 8%). Test `tests/test_top_box.py` (10). Commit `a066173`.
 - [x] Chủ repo báo 'test ok' (2026-12-05, không kèm log).
@@ -234,6 +238,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên O, commit `6f63e9f`). Không có code dở. Khối này là việc hiện hành; việc chờ Windows của N2 vẫn còn.**
+1. O xong ở Linux: 361 test (2 skip vì cần torch thật), cùng 5 lỗi môi trường cũ. Với torch + whisper thật (CPU, model tí hon trọng số ngẫu nhiên) 9/9 test `tests.test_step2_progress` pass và `step2_transcribe` in tiến độ 0% -> 100%. Chưa chạy với model thật/GPU/Windows; HDemucs mới thử bằng model giả.
+2. Chủ repo: `git pull`, xử lý video, xem tab Nhật ký ở bước 2; `venv\Scripts\python.exe -m unittest tests.test_step2_progress`.
+3. Hạn chế: Whisper báo theo từng cửa sổ ~30s audio (video ngắn hơn chỉ có 0% và 100%); lúc tải model và dò ngôn ngữ chưa có %.
+
 **CẬP NHẬT 2026-12-05 (phiên N2, commit `463a2b9`). Không có code dở. Khối này là việc hiện hành.**
 1. N2 xong ở Linux (352 test, cùng 5 lỗi môi trường cũ; đã xem khung xuất 1280x720 với font DejaVu). CHƯA chạy Windows (font Segoe UI/Arial).
 2. Chủ repo: `git pull` -> tick 'Bôi đen mép trên' -> 'Xem vùng che' -> Xử lý video ngắn. Test: `venv\Scripts\python.exe -m unittest tests.test_top_box_text tests.test_top_box`.
@@ -428,6 +437,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Móc vào thanh tiến độ nội bộ của thư viện thì phải test bằng chính thư viện thật (không cần trọng số: dựng model tí hon), vì stub không phát hiện được khi thư viện đổi cách gọi.
 📝 Thêm bộ lọc hình mới vào bước render phải xét cả nhánh passthrough (không che, tốc độ 1.0) và ánh xạ audio; test ma trận mọi chế độ che x tốc độ.
 📝 Gỡ một tính năng nằm trong dải commit liền nhau: xác nhận dải chỉ chứa tính năng đó rồi khôi phục file về mốc trước nó, ít sót hơn xoá tay. Giá trị config cũ trỏ tới tính năng đã gỡ phải có test đường lùi.
 📝 Công cụ dùng OpenCV trên Windows không đọc được đường dẫn không-ASCII; tên video/thư mục output của app thường là tiếng Trung/Việt nên mọi tiến trình ngoài đọc ảnh bằng cv2 phải chạy trên thư mục tạm ASCII. Test phải dùng tên thư mục tiếng Trung thật. Mỗi lần sửa một lỗi môi trường thật chỉ lộ lỗi kế tiếp: đừng báo xong trước khi chạy thật trên máy chủ repo.
