@@ -276,10 +276,16 @@ class StudioWindow(QMainWindow):
         for _w in (self.preview_font_scale, self.preview_font_size, self.preview_margin):
             _w.valueChanged.connect(self._sync_timeline_subtitle_style)
         self._sync_timeline_subtitle_style()
+        self.timeline_editor.subtitleStyleEdited.connect(self._on_timeline_subtitle_style_edited)
         self.pages.addWidget(self.timeline_editor)
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
+
+    def _on_timeline_subtitle_style_edited(self, font_size: int, margin_px: int) -> None:
+        """Đổi lên/xuống hoặc cỡ chữ ở tab Chỉnh lồng tiếng -> cập nhật ô tab Xem trước (và config qua valueChanged)."""
+        self.preview_font_size.setValue(font_size)
+        self.preview_margin.setValue(margin_px)
 
     def _sync_timeline_subtitle_style(self) -> None:
         if not hasattr(self, "timeline_editor"):

@@ -483,6 +483,7 @@ class TimelineEditor(QWidget):
     """Multi-track timeline editor mounted by StudioWindow."""
 
     statusChanged = Signal(str)
+    subtitleStyleEdited = Signal(int, int)  # (cỡ chữ, lề lên/xuống) do người dùng chỉnh ở tab này
 
     def __init__(self, config: dict, parent=None) -> None:
         super().__init__(parent)
@@ -501,6 +502,7 @@ class TimelineEditor(QWidget):
         self._export_worker: Optional[ExportWorker] = None
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
         self._inspector_guard = False
+        self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ tab Xem trước
         self._dirty = False
         self._render_meta: dict[str, Any] = {}
         # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
@@ -838,6 +840,33 @@ class TimelineEditor(QWidget):
         sub_form.addRow("Bắt đầu (s)", self.sub_start_spin)
         sub_form.addRow("Kết thúc (s)", self.sub_end_spin)
         sub_form.addRow("", self.show_sub_chk)
+
+        # Kiểu hiển thị sub Việt (chung cho cả video, không phải dữ liệu của từng dòng): chỉ lên/xuống + cỡ chữ.
+        # Dùng chung khóa config với tab Xem trước (subtitle_margin_px / subtitle_font_size).
+        self.sub_margin_spin = QSpinBox()
+        self.sub_margin_spin.setRange(-240, 240)
+        self.sub_margin_spin.setSingleStep(4)
+        self.sub_margin_spin.setSuffix(" px")
+        self.sub_margin_spin.setValue(self._sub_margin_px)
+        self.sub_margin_spin.setAccessibleName("Nâng phụ đề Việt lên (px), số âm là hạ xuống")
+        self.sub_margin_spin.setToolTip("Số dương: nâng sub lên; số âm: hạ xuống; 0: vị trí mặc định. Cùng đơn vị với ô 'Lệch vị trí phụ đề' ở tab Xem trước.")
+        self.sub_margin_spin.valueChanged.connect(self._on_sub_style_changed)
+
+        self.sub_fontsize_spin = QSpinBox()
+        self.sub_fontsize_spin.setRange(0, 96)
+        self.sub_fontsize_spin.setSpecialValueText("Tự động")
+        self.sub_fontsize_spin.setValue(self._sub_font_size)
+        self.sub_fontsize_spin.setAccessibleName("Cỡ chữ phụ đề Việt (0 là tự động)")
+        self.sub_fontsize_spin.setToolTip("0 = tự động theo độ phân giải video. Cùng giá trị với ô 'Cỡ chữ' ở tab Xem trước.")
+        self.sub_fontsize_spin.valueChanged.connect(self._on_sub_style_changed)
+
+        self.sub_style_reset_btn = QPushButton("Đặt lại vị trí & cỡ chữ")
+        self.sub_style_reset_btn.setAccessibleName("Đặt lại vị trí và cỡ chữ phụ đề")
+        self.sub_style_reset_btn.clicked.connect(self._reset_sub_style)
+
+        sub_form.addRow("Nâng sub lên", self.sub_margin_spin)
+        sub_form.addRow("Cỡ chữ", self.sub_fontsize_spin)
+        sub_form.addRow("", self.sub_style_reset_btn)
         insp_l.addLayout(sub_form)
 
         self.sub_text_edit = QPlainTextEdit()
@@ -1482,6 +1511,24 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     # --- Subtitle overlay on the video preview ---
+    def _on_sub_style_changed(self, _value: int = 0) -> None:
+        """Người dùng đổi ô lên/xuống hoặc cỡ chữ: cập nhật overlay + báo tab Xem trước/config."""
+        if self._style_guard:
+            return
+        self._sub_font_size = int(self.sub_fontsize_spin.value())
+        self._sub_margin_px = int(self.sub_margin_spin.value())
+        self._layout_sub_overlay()
+        self.subtitleStyleEdited.emit(self._sub_font_size, self._sub_margin_px)
+
+    def _reset_sub_style(self) -> None:
+        self._style_guard = True
+        try:
+            self.sub_margin_spin.setValue(0)
+            self.sub_fontsize_spin.setValue(0)
+        finally:
+            self._style_guard = False
+        self._on_sub_style_changed()
+
     def set_subtitle_style(
         self,
         font_scale: float | None = None,
@@ -1503,6 +1550,13 @@ class TimelineEditor(QWidget):
             self._sub_color = color
         if outline_color is not None:
             self._sub_outline_color = outline_color
+        # Đồng bộ ô điều khiển với giá trị đến từ ngoài (tab Xem trước) mà KHÔNG phát lại tín hiệu.
+        self._style_guard = True
+        try:
+            self.sub_margin_spin.setValue(self._sub_margin_px)
+            self.sub_fontsize_spin.setValue(self._sub_font_size)
+        finally:
+            self._style_guard = False
         self.sub_overlay.set_colors(self._sub_color, self._sub_outline_color)
         self._layout_sub_overlay()
 
