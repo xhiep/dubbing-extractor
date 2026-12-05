@@ -25,6 +25,7 @@ from .tts.audio_dubber import render_dubbed_outputs
 from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
+from ..utils.segment_filter import drop_junk_segments
 from ..config import config
 
 
@@ -64,6 +65,9 @@ def _find_checkpoint(source_input: str) -> tuple[Path, dict[str, Any]] | None:
             current_step = int(state.get("current_step", 0))
             if state.get("source_input") == key and 1 <= current_step < 5:
                 _ACTIVE_CHECKPOINTS[key] = path
+                # Checkpoint cũ có thể còn đoạn Whisper trống (start == end); bỏ để bảng review xuất được.
+                if isinstance(state.get("segs_vi"), list):
+                    state["segs_vi"] = drop_junk_segments(state["segs_vi"])[0]
                 return path, state
         except (OSError, ValueError, TypeError):
             continue
@@ -292,6 +296,9 @@ def step3_translate(
         ConnectionError: If translation API is unreachable
     """
     _log = _make_log(log_cb)
+    segs, dropped = drop_junk_segments(segs)
+    if dropped:
+        _log(f"->  Bo qua {dropped} doan khong co chu (Whisper tra ve doan trong hoac chi co ky hieu).")
     if not segs:
         _log("⚠  Không có segment để dịch.")
         return []
