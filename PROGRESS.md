@@ -8,6 +8,8 @@
 > - 2026-12-05: nhánh feature đã vào `main` (PR #4, trước khi chạy end-to-end). Sau đó nhánh feature được fast-forward lên `main` (c179e49) rồi làm phần I trên nhánh feature; phần I CHƯA vào `main`.
 > - 2026-12-05 (phiên lập plan J/K): chỉ sửa PROGRESS.md, CHƯA đụng dòng code nào. Phần J và K làm trên nhánh `feature/ai-translate-timeline-rework` theo yêu cầu của chủ repo. Nội dung chi tiết của J/K nằm trong file này (không có trong prompt_thuc_thi.md).
 
+> - 2026-12-05 (phiên thêm K-g/K8): chủ repo báo dòng sub Việt xuống dòng khi chữ còn ngắn. Chỉ sửa PROGRESS.md (K-g + K8), CHƯA đụng code, CHƯA tái hiện/đo bằng video thật.
+
 > Quy tắc dùng file này:
 > - Cuối MỖI phiên code (nhất là khi sắp hết token), BẮT BUỘC cập nhật file này trước khi dừng.
 > - Phiên mới (account khác): đọc file này + prompt_thuc_thi.md trước, rồi tiếp tục đúng "Bước tiếp theo" — KHÔNG code lại từ đầu, KHÔNG bỏ qua phần đã đánh dấu DONE.
@@ -24,6 +26,8 @@
 - [ ] I. Prompt dịch AI: xưng hô đúng ngữ cảnh + văn phong tiếng Việt (code + test Linux xong; còn chủ repo chạy với Gemini thật)
 - [ ] J. Nhận diện sub gốc chuẩn để làm mờ đúng — MỚI CÓ PLAN (2026-12-05), chưa code
 - [ ] K. Tab Chỉnh lồng tiếng: chỉnh lên/xuống sub Việt, khớp 100% video xuất — MỚI CÓ PLAN (2026-12-05), chưa code
+
+- [ ] K-g/K8. Sub Việt xuống dòng khi chữ còn ngắn chưa hợp lý (chủ repo báo 2026-12-05) — MỚI CÓ PLAN, chưa code, chưa tái hiện; xem mục K (K-g, K8)
 
 ## Chi tiết từng phần
 
@@ -140,6 +144,12 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - K-e. (CẦN KIỂM CHỨNG) `TimelineEditor.export` đọc `self.config.get("burn_sub")`; `StudioWindow.config` nạp lúc mở app, `_start` ghi file bằng `save_app_config` nhưng dict chỉ được cập nhật thêm `last_render_dir` và 3 giá trị style → có thể là giá trị CŨ (chưa đọc `config.py::save_app_config` để biết nó có cập nhật dict không). Nếu đúng: tick "Ghi phụ đề Việt vào video xuất" sau khi mở app thì xuất từ tab Chỉnh vẫn không ghi sub.
 - K-f. Chỉnh vị trí chỉ có nghĩa khi xuất có ghi sub vào video (`burn_sub=True`); tab Chỉnh hiện không cho thấy xuất có ghi sub hay không.
 
+- K-g. (CHỦ REPO BÁO 2026-12-05) Dòng sub Việt bị xuống dòng khi chữ còn ngắn, chưa hợp lý. CHƯA biết xảy ra ở đâu (video xuất / tab Xem trước / overlay tab Chỉnh lồng tiếng) và ở độ phân giải nào; CHƯA tái hiện; chưa đo cho đúng triệu chứng này. Giả thuyết đọc từ `subtitle_burner.py` (nhánh feature, HEAD fb610ef), xếp theo mức khả dĩ, KHÔNG được sửa theo cảm giác — phải loại trừ bằng số đo K8a/K8b (liên quan K-c):
+  - g1. Chữ to hơn ý định: libass nhân `FontSize` với `h/288` (đã đo ở bảng trên), còn công thức tự động `h*0.030*scale` viết như pixel → bề ngang khung chứa ít chữ → ngắt sớm. Video dọc nặng nhất (đo: 1080x1920 FontSize=57, "TEST SUB" bị ngắt nhiều dòng, khối chữ 32% chiều cao).
+  - g2. `force_style` trong `burn_subtitle` không đặt `MarginL`/`MarginR`/`WrapStyle` → libass dùng lề + kiểu ngắt dòng mặc định; app không kiểm soát được bề ngang tối đa của dòng. (Style hiện đặt: FontName, FontSize, PrimaryColour, OutlineColour, BackColour, Bold=1, Outline=2, Shadow=1, Alignment=2, MarginV.)
+  - g3. File `file_sub_viet.srt` có thể đã chứa xuống dòng cứng (từ bước dịch/ghi SRT) — CHƯA đọc nơi ghi SRT; nếu có thì libass giữ nguyên dù dòng còn ngắn.
+  - g4. Overlay Qt (tab Chỉnh) giới hạn 88% bề rộng khung nhưng cỡ chữ nhỏ hơn video xuất (đơn vị /288, K-b) nên số dòng ở hai nơi không thể giống nhau.
+
 **Kế hoạch (mỗi mục xong + test pass → 1 commit, message ghi `[K0]`, `[K1]`…):**
 - [ ] K0. QUYẾT ĐỊNH ĐƠN VỊ (chờ chủ repo, xem Bước tiếp theo). Mặc định nếu không có ý kiến = Phương án 1.
   - Phương án 1 (khuyến nghị): GIỮ đơn vị hiện tại → video xuất KHÔNG đổi, cài đặt cũ trong config vẫn đúng; chỉ sửa phần vẽ ở tab Chỉnh để theo đúng libass (nhân `h/288`). Tạo 1 hàm thuần (không Qt) dùng chung — gợi ý trong `subtitle_burner.py` — trả `font_size_ass`, `margin_v_ass`, `ass_scale = video_h/288`, từ đó suy ra pixel thật để vẽ. `burn_subtitle`, `render_local_preview_composite` và overlay Qt đều gọi hàm này.
@@ -151,6 +161,13 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - [ ] K5. Xuất dùng đúng tham số đang hiển thị (vị trí, cỡ, scale; thêm font/màu nếu làm K-d), hiện rõ "Ghi sub vào video xuất: Có/Không" và cho tick ngay trong tab (xử lý K-e/K-f); sau khi xuất, hiện khung lấy từ CHÍNH FILE xuất để đối chiếu.
 - [ ] K6. Test golden bằng ffmpeg thật: `burn_subtitle` ở 3 độ phân giải × 3 giá trị margin → đo hộp chữ trong khung → so với hàm K0 trong sai số ±2px (font không có Arial trên Linux thì chỉ so vị trí đáy chữ và tỉ lệ cỡ chữ); kèm mutation check (đổi hệ số `h/288` → test phải fail).
 - [ ] K7. (TÙY CHỌN, cần chủ repo duyệt) sửa công thức cỡ chữ tự động (chữ to quá mức khi "Cỡ chữ = 0") — đổi diện mạo mặc định của video xuất nên KHÔNG làm chung với K0–K6.
+
+- [ ] K8. Sửa sub Việt xuống dòng sớm (K-g) — CHỈ CÓ PLAN (2026-12-05), chưa code. Thứ tự bắt buộc (mỗi bước 1 commit, message `[K8a]`…`[K8d]`):
+  - [ ] K8a. (chỉ đọc, không sửa) Tìm nơi ghi `file_sub_viet.srt` (grep xuống dòng/`textwrap`/hàm ghi SRT trong `translator.py`, `workflow.py`, `utils/`) và nơi sub được đưa vào `burn_subtitle`/`render_local_preview_composite`; xem có chèn ngắt dòng cứng không → xác nhận hoặc loại g3. Ghi kết quả vào K-g.
+  - [ ] K8b. (đo bằng ffmpeg thật, đúng cách `burn_subtitle` gọi) câu Việt dài ~15/30/45/60 ký tự (có dấu) ở 1920x1080, 1280x720, 1080x1920, cỡ chữ tự động và 1 cỡ thủ công; ghi vào K-g bảng: số dòng, bề ngang chữ / bề ngang khung; xác định câu nào bị ngắt dù chữ chỉ chiếm ≲85% bề ngang khung → quyết định g1/g2 nào đúng. Linux không có Arial nên so theo số dòng/tỉ lệ, không so pixel tuyệt đối.
+  - [ ] K8c. (sửa, SAU K0 + K2) trong hàm hình học dùng chung của K0 thêm bề ngang tối đa của dòng (~90% bề ngang khung, con số chốt theo K8b) và đặt `MarginL`/`MarginR` tường minh trong `force_style`; chọn `WrapStyle` theo số đo K8b (không chọn theo cảm giác); overlay Qt (K2) dùng cùng giá trị để hai nơi ngắt dòng giống nhau; nếu g3 đúng thì bỏ ngắt dòng cứng khi ghi SRT (để libass tự ngắt). Nếu làm đổi diện mạo mặc định của video xuất (cỡ chữ/lề) → cần chủ repo duyệt, giống K7.
+  - [ ] K8d. (test) mở rộng K6: câu ngắn phải ra 1 dòng ở cả 3 độ phân giải, câu dài hợp lý ≤ 2 dòng; kèm mutation check (bỏ `MarginL/MarginR` hoặc đổi hệ số → test phải fail).
+  - [ ] K8e. Chủ repo chạy video/câu đã bị xuống dòng sớm trên Windows, so tab Xem trước / tab Chỉnh / file xuất.
 
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
@@ -170,6 +187,8 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 6. Kiểm chứng K-e (cờ `burn_sub` có cũ không) bằng cách đọc `src/config.py::save_app_config` — việc 5 phút, nên làm trước K5.
 7. Môi trường sandbox Linux có ffmpeg 6.1.1 + libass (`subtitles`, `drawtext`) + numpy + PIL nên dựng video giả và đo pixel được; KHÔNG có font Arial.
 8. `prompt_thuc_thi.md` CHƯA có mục J/K; nếu muốn đồng bộ thì thêm ở phiên sau (J/K hiện chỉ nằm trong file này).
+9. K-g/K8 (2026-12-05): hiện mới là giả thuyết đọc từ `subtitle_burner.py` (g1–g4), chưa tái hiện, chưa đo. Việc đầu tiên: K8a (chỉ đọc) rồi K8b (đo) — KHÔNG sửa `force_style` trước khi có số đo. K8a/K8b không phụ thuộc K0 (làm được ngay, nên làm trước K2); K8c đứng sau K0 + K2.
+10. Cần chủ repo trả lời cho K-g: sub xuống dòng sớm thấy ở ĐÂU (video xuất / tab Xem trước / tab Chỉnh lồng tiếng), video ngang hay dọc, 1–2 câu cụ thể bị ngắt (chép nguyên câu + chỗ ngắt), và có đang tự chỉnh "Cỡ chữ" khác 0 không (ảnh hưởng K8c). Chưa có thì K8a–K8b vẫn làm bằng câu giả.
 
 **(Phiên làm phần I — các mục 1–5 dưới đây còn hiệu lực nhưng xếp SAU việc J/K ở trên; phần "Ghi chép cũ" bên dưới là lịch sử.)** CẬP NHẬT 2026-12-05, nhánh `feature/ai-translate-timeline-rework`.
 1. Phần I: code xong, KHÔNG còn code dở. Chủ repo: `git checkout feature/ai-translate-timeline-rework` + `git pull`, chạy `venv\Scripts\python.exe -m unittest tests.test_translation_prompts tests.test_translation_io tests.test_manual_translation`, rồi mở app bấm "Xuất file để dịch" lại để sinh `huong_dan_cho_AI.txt` mới và thử Gemini thật (dòng cuối của mục I). Ổn thì tick I và tạo PR vào `main`.
@@ -236,6 +255,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Khi chủ repo báo triệu chứng mới (sub Việt xuống dòng sớm) mà chưa tái hiện được, chỉ ghi giả thuyết có nguồn (file/dòng đã đọc) và đặt BƯỚC ĐO trước bước sửa: số dòng của libass phụ thuộc cỡ chữ (nhân `h/288`), lề và kiểu ngắt dòng; đổi `force_style` theo cảm giác có thể làm lệch diện mạo video xuất mà không chữa đúng nguyên nhân.
 <!-- 📝 ... -->
 📝 Giả thuyết về hành vi ffmpeg/libass phải ĐO bằng render thật trước khi đưa vào plan: `subtitles` + `force_style` với SRT nhân `FontSize`/`MarginV` theo `chiều_cao/288` (đo 2026-12-05: 1920x1080, FontSize=32, MarginV=50 → chữ cao 76px, cách đáy 209px), không phải pixel video. Mọi chỗ tự vẽ lại phụ đề (overlay Qt) phải dùng chung một hàm tính hình học với đường burn, và được đối chiếu với khung FFmpeg thật. Hai bên trao đổi qua file (`render_meta.json`) phải dùng cùng tên khóa: bên ghi `video_height`, bên đọc `video_h` → mất dữ liệu mà không báo lỗi.
 📝 Khi một bước "retime" thay dữ liệu đo được bằng dữ liệu suy ra từ nguồn khác (che sub theo thời gian câu dịch thay vì thời gian sub gốc hiện), phải kiểm tra cả trục thời gian của filter chạy sau đó (`enable` chạy trước `setpts`), vì mỗi bước có thể dùng một gốc thời gian khác nhau.
