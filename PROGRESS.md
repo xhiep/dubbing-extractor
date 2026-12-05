@@ -78,7 +78,8 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
     - [x] U6a (`d200b18`): `audio_dubber.render_dubbed_outputs(partial_every=50, partial_cb)` ghi bản dở (đủ phụ đề cả video, clip chỉ cho câu đã xong, khóa `partial:{done,total}`), xóa khi bản thật ghi xong. `tests/test_dub_partial_timeline.py` (9), mutation 6/6.
     - [x] U6b (`28641a3`): `workflow.step7_dub/process_video(partial_cb)` chuyển xuống. `tests/test_dub_partial_forwarding.py` (3), mutation 2/2.
     - [x] U6c (`13389cc`, chủ repo chạy Windows 2026-12-06: `test_timeline_locator` + `test_dub_partial_timeline` 22/22 OK): `PARTIAL_FILENAME` định nghĩa ở `utils/timeline_locator.py` (`audio_dubber.PARTIAL_TIMELINE_NAME` import lại); `locate_dub_timeline` ưu tiên `dub_timeline.json`, thiếu thì rơi về bản dở; `TimelineLookup.is_partial`. `plan_timeline_reload` CỐ Ý không đổi (chỉ trỏ bản thật). Mutation 5/5.
-    - [ ] U6d (CHƯA LÀM): `qt_app.Worker` thêm `partial = Signal(str, int, int)` + truyền `partial_cb=self.partial.emit` vào `process_video`; `TimelineEditor`: khi `path.name` là bản dở thì chỉ đọc (chặn `save`, `_autosave`, `export`, `load_after_processing` không lưu bản dở), thanh trạng thái 'Đang tạo giọng x/y'; chỉ tự nạp lại khi KHÔNG đang phát; xong thì `load_after_processing` nạp bản thật. Test UI cần PySide6 (chờ Windows).
+    - [x] U6d-1 (`accc3ea`, DONE ở Linux 2026-12-06, chờ Windows): `qt_app.Worker.partial = Signal(str, int, int)` + truyền `partial_cb` vào `process_video`; `tests/test_worker_partial_signal.py` (2 test, đã thấy FAIL trước khi sửa). CHƯA có chỗ nào nhận tín hiệu này (làm ở U6d-4).
+    - [ ] U6d-2..4 (CHƯA LÀM — xem 'Bước tiếp theo'): `TimelineEditor`: khi `path.name` là bản dở thì chỉ đọc (chặn `save`, `_autosave`, `export`, `load_after_processing` không lưu bản dở), thanh trạng thái 'Đang tạo giọng x/y'; chỉ tự nạp lại khi KHÔNG đang phát; xong thì `load_after_processing` nạp bản thật. Test UI cần PySide6 (chờ Windows).
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 
 #### Việc còn mở, KHÔNG nằm trong U (xem PROGRESS.md)
@@ -314,6 +315,15 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên U6d-1, nền `accc3ea`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên U6c'.**
+1. Xong: U6d-1 `accc3ea` (`Worker.partial`). Sandbox KHÔNG push được (thiếu đăng nhập GitHub) → giao bằng patch `git am`.
+2. Việc kế tiếp, theo đúng thứ tự (mỗi mục 1 commit, test viết trước):
+   - **U6d-2** `src/views/timeline_editor.py`: thêm cờ chỉ đọc (vd `self._read_only`) đặt trong `load_path` khi `path.name == PARTIAL_FILENAME` (import từ `utils/timeline_locator.py`). Chặn MỌI chỗ ghi: `_autosave` (~1127), `load_after_processing` save_first (~1151), `_on_media_ready` (~1287), `_on_scenes_ready` (~1310), `save` (~1313); `_mark_dirty` (~1122) không đặt dirty khi chỉ đọc. Tắt `export_btn`, `regen_btn`, `undo_btn`/`redo_btn`, `cover_group` (`_sync_cover_form` ~1777 phải tính cờ này).
+   - **U6d-3** `src/views/timeline_canvas.py`: thêm cờ chỉ đọc chặn kéo/trim clip và sub (`mousePressEvent` ~408, `mouseMoveEvent` ~489).
+   - **U6d-4** `qt_app._run_worker` (~975): `self.worker.partial.connect(...)` tới editor; trạng thái 'Đang tạo giọng x/y'; chỉ nạp lại bản dở khi `not playback.playing`; xong thì `_complete` → `load_after_processing` nạp bản THẬT, không lưu bản dở.
+3. Môi trường test Linux: `pip install PySide6-Essentials PySide6-Addons`; stub `winsound/torch/whisper/yt_dlp/tkinter` đặt NGOÀI repo (`/home/claude/stubs`), chạy `PYTHONPATH=<stubs> QT_QPA_PLATFORM=offscreen python3 -m unittest ...`. Lỗi có sẵn: `test_qt_app...test_open_output_passes_runtime_paths_to_resolver` (`C:\temp` vs `C:/temp`, fail cả khi chưa sửa gì).
+4. Chủ repo chạy trên Windows sau `git am`: `venv\Scripts\python.exe -m unittest tests.test_worker_partial_signal tests.test_qt_app`. Các mục bấm tay (a)–(d) của khối 'phiên U5e-2' VẪN chờ.
 
 **CẬP NHẬT 2026-12-06 (phiên U6c, nền `13389cc`). Không có code dở. Khối này đứng trên khối 'phiên U6' bên dưới.**
 1. Xong: U6c `13389cc` (xem mục U6). Việc kế tiếp: **U6d** (chưa làm dòng code nào).
