@@ -212,22 +212,24 @@ def _run_ff(cmd, log_cb=None) -> int:
         encoding="utf-8",
         errors="replace",
     )
-    dur       = None
-    err_lines = []
-    for line in proc.stderr:
-        err_lines.append(line.rstrip())
-        m = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", line)
-        if m:
-            h2, mi, s = m.groups()
-            dur = int(h2)*3600 + int(mi)*60 + float(s)
-        m2 = re.search(r"time=\s*(\d+):(\d+):(\d+\.\d+)", line)
-        if m2 and dur:
-            h2, mi, s = m2.groups()
-            cur = int(h2)*3600 + int(mi)*60 + float(s)
-            pct = min(cur / dur * 100, 100)
-            if log_cb:
-                log_cb(f"  Render: {pct:.1f}%")
-    proc.wait()
+    # "with" đóng pipe stderr và đợi tiến trình, kể cả khi có lỗi giữa chừng.
+    with proc:
+        dur       = None
+        err_lines = []
+        for line in proc.stderr:
+            err_lines.append(line.rstrip())
+            m = re.search(r"Duration:\s*(\d+):(\d+):(\d+\.\d+)", line)
+            if m:
+                h2, mi, s = m.groups()
+                dur = int(h2)*3600 + int(mi)*60 + float(s)
+            m2 = re.search(r"time=\s*(\d+):(\d+):(\d+\.\d+)", line)
+            if m2 and dur:
+                h2, mi, s = m2.groups()
+                cur = int(h2)*3600 + int(mi)*60 + float(s)
+                pct = min(cur / dur * 100, 100)
+                if log_cb:
+                    log_cb(f"  Render: {pct:.1f}%")
+        proc.wait()
     if proc.returncode != 0:
         tail = "\n".join(err_lines[-20:])
         raise RuntimeError(f"ffmpeg that bai! (code {proc.returncode})\n{tail}")
