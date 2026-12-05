@@ -83,6 +83,8 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
     - [x] U6d-2 (`093069d`, Linux, chờ Windows): `TimelineEditor._read_only` (đặt trong `load_path` khi `path.name == PARTIAL_FILENAME`); chặn `_mark_dirty/_autosave/save/export/regenerate_selected_voice/undo/redo/_apply_cover_edit/_on_media_ready/_on_scenes_ready/load_after_processing(save_first)`; `_apply_read_only_state`. `tests/test_timeline_partial_readonly.py` (6), mutation 10/10.
     - [x] U6d-3 (`7ed3362`, Linux, chờ Windows): `CommandStack.locked` (execute/undo/redo bỏ qua khi khoá), `TimelineCanvas.read_only` (bấm clip/sub chỉ dời con trỏ), `insp_scroll` tắt. `tests/test_timeline_readonly_edits.py` (7), mutation 7/7.
     - [x] U6d-4 (`efb79c8`, Linux, chờ Windows): `TimelineEditor.on_partial_timeline(path, done, total)` + `StudioWindow._on_partial_timeline` nối `Worker.partial`; không đè timeline thật đang mở, không nạp lại khi đang phát, giữ vị trí con trỏ, xong thì `_complete` -> `load_after_processing` nạp bản thật. `tests/test_partial_timeline_wiring.py` (7), mutation 8/8.
+    - [x] U6d-4b (Linux, chờ Windows): LỖI do chủ repo báo 2026-12-06 (tab Biên tập đã nạp timeline cũ -> không thấy bản dở). `on_partial_timeline` trước đó BỎ QUA bản dở khi đang mở timeline thật (quy tắc tự đặt, sai). Nay thay timeline đang mở, lưu bản cũ vào đúng file cũ nếu có chỉnh chưa lưu (không lưu khi cùng thư mục: bản trong bộ nhớ đã cũ), vẫn không nạp khi đang phát. `tests/test_partial_timeline_wiring.py` (11), mutation 5/5.
+    - U6d-2..4 Windows: 40/40 test OK (chủ repo chạy 2026-12-06). CHƯA bấm tay trọn vẹn (xem 'Bước tiếp theo').
     - Còn mở của U6d (nhỏ): trong bản dở người dùng vẫn bấm được chọn clip và nút phát (cố ý); thanh Xuất trên `qt_app` chưa có ràng buộc riêng ngoài `export_btn` của editor.
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 
@@ -319,6 +321,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên U6d-4b). Đứng trên khối 'phiên U6d-2..4'.**
+1. Chủ repo bấm tay U6 lần 1: KHÔNG thấy bản dở vì tab Biên tập đã nạp timeline cũ -> sửa ở U6d-4b. Phải bấm lại (cần khởi động lại app để nhận code mới; lượt đang chạy sẽ dừng, chạy lại tiếp từ checkpoint).
+2. Mốc ghi bản dở: câu 1, rồi mỗi 50 câu (50, 100, …), trừ câu cuối. Tab Biên tập KHÔNG tự bật lên: người dùng tự bấm tab. Dòng `status` của cửa sổ chính nằm ở trang 'Xử lý' (không hiện ở trang Nhật ký).
+3. Các bước kiểm tra tay giữ nguyên như khối 'phiên U6d-2..4' mục 3.
 
 **CẬP NHẬT 2026-12-06 (phiên U6d-2..4, nền `efb79c8`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên U6d-1'.**
 1. Xong: U6d-2 `093069d`, U6d-3 `7ed3362`, U6d-4 `efb79c8` (Linux; U6d-1 đã pass Windows). U6 (a–d) HẾT code. Giao bằng patch `git am --keep-non-patch` (sandbox không push được).
@@ -640,6 +647,8 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+
+- 2026-12-06 (U6d-4): một quy tắc 'an toàn' tự đặt (không đè timeline đang mở) làm tính năng vô hình đúng ở kịch bản người dùng hay gặp nhất (tab đã nạp timeline cũ). Test của chính mình cũng khẳng định quy tắc sai đó nên vẫn pass. Bài học: khi viết test cho hành vi mới, thêm ca 'trạng thái ban đầu thực tế của người dùng' (tab đã có dữ liệu cũ), và hỏi chủ repo trước khi tự chọn quy tắc ưu tiên giữa hai nguồn dữ liệu.
 📝 U5c: khung xem trước và video xuất muốn khớp thì phải dùng chung MỘT hàm dựng filter; refactor hàm đó phải chụp lệnh ffmpeg trước/sau để chứng minh không đổi. Đầu phiên so `git log` với PROGRESS (U5b đã commit mà chưa ghi, lặp lại lỗi cũ): commit PROGRESS ngay sau commit code.
 📝 U1: `_temp` dùng chung là một đường dẫn cố định, nên file nào của lần chạy này mà lần chạy khác còn cần (video chờ ở điểm dừng duyệt bản dịch) đều có thể bị ghi đè hoặc xoá; chuyển sang thư mục riêng của lần chạy ngay khi có thể. Hard link ở bước 4 chỉ bảo vệ từ bước 4 trở đi: phải xét THỜI ĐIỂM bảo vệ bắt đầu, không chỉ việc có bảo vệ. Tái hiện bằng test hai nguồn liên tiếp TRƯỚC khi sửa (video 1 đọc ra 'V2'). Khi sandbox không clone được repo: dựng patch từ các dòng thật lấy từ nhánh và thử `git am` trên bản có lệch số dòng, đừng gửi lại cả file dài.
 📝 Lỗi 'dòng trống' ở bảng review là hậu quả của dữ liệu đầu vào (đoạn Whisper tức thời bị xoá chữ rồi bị ép dài 0.05s), không phải của bảng: sửa ở nguồn + lọc khi đọc checkpoint cũ để người dùng không phải chạy lại bước 2 dài 2 giờ, thay vì nới lỏng validator. Khi sandbox không có mạng để clone repo, trích NGUYÊN VĂN các hàm cần test (kèm test tích hợp) rồi chạy trước/sau khi sửa, và ghi rõ đó là bản trích. Mutation bằng cách ghi đè file nhiều lần trong cùng một giây cần `python -B`: bytecode cũ (cùng mtime-giây, cùng kích thước) từng làm dòng 'restored' báo fail sai.
