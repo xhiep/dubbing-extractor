@@ -62,6 +62,7 @@ APP_CONFIG_DEFAULTS = {
     "logo_box_w_pct": 20.0,
     "logo_box_h_pct": 8.0,
     "propainter_dir": "tools/ProPainter",
+    "propainter_workers": 2,
     "blur_power": 4,
     "subtitle_preset": "Custom",
     "preview_text": "Xem trước phụ đề dòng 1\nDòng 2 sau khi xuống dòng theo cài đặt hiện tại",

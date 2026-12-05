@@ -41,3 +41,12 @@ def resolve_propainter_dir(value: Optional[str]) -> Path:
     """Đường dẫn tuyệt đối tới thư mục ProPainter; đường tương đối tính từ gốc dự án."""
     path = Path(value or DEFAULT_PROPAINTER_DIR).expanduser()
     return path if path.is_absolute() else _PROJECT_ROOT / path
+
+
+def resolve_propainter_workers(value, default: int = 2, maximum: int = 4) -> int:
+    """Số tiến trình ProPainter chạy cùng lúc: mặc định 2, giới hạn 1..4 (mỗi tiến trình ~1.5–2GB VRAM)."""
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(maximum, number))

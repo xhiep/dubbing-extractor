@@ -20,13 +20,13 @@ from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import render_clean_video
 from ..utils.render_preview import keep_original_video
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent
-from ..utils.logo_removal import build_removal_boxes, resolve_propainter_dir
+from ..utils.logo_removal import build_removal_boxes, resolve_propainter_dir, resolve_propainter_workers
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
 from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
-from ..config import config
+from ..config import config, load_app_config
 
 
 _CHECKPOINT_NAME = "pipeline_checkpoint.json"
@@ -303,6 +303,16 @@ def step3_translate(
     return segs_vi or []
 
 
+def _propainter_workers_from_config() -> int:
+    return resolve_propainter_workers(load_app_config().get("propainter_workers"))
+
+
+def _make_propainter_runner(propainter_dir, log_cb):
+    from .video_processing.propainter_runner import ProPainterRunner
+    return ProPainterRunner(
+        resolve_propainter_dir(propainter_dir), log_cb=log_cb, workers=_propainter_workers_from_config())
+
+
 def step4_cover(
     raw_video: str,
     out_dir: str,
@@ -370,8 +380,7 @@ def step4_cover(
         try:
             runner = inpaint_runner
             if runner is None:
-                from .video_processing.propainter_runner import ProPainterRunner
-                runner = ProPainterRunner(resolve_propainter_dir(propainter_dir), log_cb=log_cb)
+                runner = _make_propainter_runner(propainter_dir, log_cb)
             from .video_processing.propainter_runner import InpaintRegion, inpaint_video_regions
             inpaint_video_regions(
                 raw_video_path, inpainted_tmp, [InpaintRegion(box) for box in boxes], runner, log_cb=log_cb)
