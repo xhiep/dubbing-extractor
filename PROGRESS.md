@@ -57,6 +57,15 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
 - [x] U3 (= R3). DONE ở Linux 2026-12-05, chờ Windows (xem 'Bước tiếp theo'). Bước 3 trả rỗng (video không có lời) → báo rõ thay vì 'HOÀN TẤT'.
 - [ ] U4. Lưu giọng theo từng câu (mỗi câu một WAV, khóa `(nội dung, giọng, tham số)`); sửa một câu chỉ tạo lại câu đó. CẦN ĐỌC TRƯỚC: `src/modules/tts/audio_dubber.py` (hiện `render_dubbed_outputs` gom/dựng clip thế nào), `views/timeline_editor.py` (nút tạo lại giọng hiện làm gì).
 - [ ] U5. Dời bước che sub (bước 4) về lúc Xuất; editor xem trên `video_goc` + khung thật. Đụng `workflow.step4_cover`, `process_video`, `timeline/export.py::export_timeline_project`.
+  **Plan chi tiết U5 (2026-12-06, lập từ đọc code; CHƯA CODE). Thứ tự bắt buộc U5a → U5b → U5c → U5d → U5e.** U5d KHÔNG được làm trước U5b: lượt lồng tiếng bỏ che trong khi nút Xuất chưa biết che thì video xuất còn nguyên sub gốc.
+  Hiện trạng: `step4_cover` vừa che, vừa đổi `video_speed`, vừa `keep_original_video`; `dub_timeline.json` trỏ `video` = `video_ready.mp4`; `export_timeline_project` chỉ trộn giọng + ghi sub; `render_meta.json` không lưu ô đen (`top_box`) và chữ trên ô.
+  - [ ] U5a. Lưu đủ thông số che vào `render_meta.json` (`cover_mode`, dải y trên/dưới, `blur_power`, `top_box`, `top_box_text`, `video_speed`); `workflow.step4_cover/step5_export`. Chưa đổi hành vi. Test: ghi rồi đọc lại đủ trường; meta cũ thiếu trường vẫn đọc được.
+  - [ ] U5b. `timeline/export.py::export_timeline_project` che trước khi trộn, CHỈ khi meta có `cover_at_export: true`. Dùng lại `video_encoder.render_clean_video` (speed=1 vì video nền đã đổi tốc độ); cache bản đã che theo (video nền, thông số che). Test: không cờ -> không che (thư mục cũ không bị che 2 lần); có cờ -> che đúng một lần; đổi thông số -> làm lại.
+  - [ ] U5c. 'Khung thật' (`RealFrameWorker`/`render_export_preview_frame`) dựng cả vùng che bằng filter FFmpeg; khung xem trực tiếp có lớp phủ ghi rõ 'xấp xỉ'.
+  - [ ] U5d. Lượt có lồng tiếng: không che ở bước 4. Vẫn phải `keep_original_video`. Tốc độ 1.0: video nền = `video_goc.*`; khác 1.0: tạo `video_nen.mp4` chỉ đổi tốc độ (mốc sub đã nhân tốc độ ở bước 3). Ghi `cover_at_export: true`; `dub_timeline.json` trỏ video nền. Sửa `checkpoint_files` (bước >= 4 kiểm `final_video` = video nền) và chạy tiếp từ checkpoint cũ (`video_ready.mp4` đã che -> không đặt cờ). Lượt KHÔNG lồng tiếng giữ nguyên.
+  - [ ] U5e. Chỉnh dải che + ô đen ngay trong tab Biên tập, lưu vào `render_meta.json`.
+  - CHỜ CHỦ REPO QUYẾT: (1) sau U5d 'Xử lý video' có còn tự tạo `video_long_tieng.mp4` không (đề xuất: KHÔNG, theo quyết định 'bước nặng chạy lúc Xuất'; nếu CÓ thì bước 7 phải che trước khi mux); (2) có làm U5e không (đề xuất: CÓ).
+  - Chưa kiểm chứng: dò cảnh khi lồng tiếng sẽ chạy trên video chưa che, có thể lệch nhẹ so với hiện nay. Khớp editor ↔ video xuất chỉ xác nhận ở U7. U4 còn chờ bấm tay.
 - [ ] U6. Mở tab Biên tập sớm sau khi tạo giọng (cho phép mở khi mới có một phần giọng đối với video dài).
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 
