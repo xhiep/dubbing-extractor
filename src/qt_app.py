@@ -218,7 +218,6 @@ class StudioWindow(QMainWindow):
         self.setMinimumSize(1080, 720)
         self._build()
         self._refresh_machine()
-        QTimer.singleShot(200, self._load_preview)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._refresh_machine)
         self.timer.start(1500)
@@ -711,7 +710,7 @@ class StudioWindow(QMainWindow):
         for widget in (self.preview_font_scale, self.preview_font_size, self.preview_chars, self.preview_padding,
                        self.preview_cover_offset, self.preview_power, self.preview_sub_offset,
                        self.preview_timing_scale, self.preview_margin):
-            widget.valueChanged.connect(self._render_preview)
+            widget.valueChanged.connect(self._refresh_open_preview)
         return section
 
     def _build_preview_dialog(self) -> None:
@@ -768,6 +767,11 @@ class StudioWindow(QMainWindow):
         self.preview_meta = {}
         self.preview_duration = 0.0
         self.preview_dimensions = None
+
+    def _refresh_open_preview(self, *_args) -> None:
+        """Chỉ dựng khung FFmpeg khi cửa sổ xem vùng che đang mở; lúc mở sẽ tự vẽ lại."""
+        if self.preview_dialog.isVisible():
+            self._render_preview()
 
     def _latest_render_dir(self) -> str:
         output_root = Path(__file__).resolve().parent.parent / "output"

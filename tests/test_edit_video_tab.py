@@ -61,6 +61,19 @@ class EditVideoTabTests(unittest.TestCase):
             win.editor_output_button.click()
         opened.assert_called_once()
 
+    def test_no_ffmpeg_preview_while_the_preview_window_is_closed(self):
+        from PySide6.QtTest import QTest
+
+        with patch.object(StudioWindow, "_load_preview") as load, \
+                patch("src.qt_app.render_local_preview_composite") as render:
+            win = self._window()
+            QTest.qWait(350)
+            win.preview_video = str(self.tmp / "video_ready.mp4")
+            win.preview_power.setValue(7)
+            win.preview_margin.setValue(-8)
+        load.assert_not_called()
+        render.assert_not_called()
+
     def test_video_without_dubbing_can_still_preview_cover_and_srt(self):
         out = self.tmp / "render"
         out.mkdir()
