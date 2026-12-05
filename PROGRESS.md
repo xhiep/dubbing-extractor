@@ -25,7 +25,7 @@
 - [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ: F1 DONE; F2 hoãn (không tái hiện được)
 - [x] H. Dịch thủ công bằng Gemini khi Google 429 (H1a, H1b, H2 DONE, đã test tay trên Windows)
 - [ ] I. Prompt dịch AI: xưng hô đúng ngữ cảnh + văn phong tiếng Việt (code + test Linux xong; còn chủ repo chạy với Gemini thật)
-- [ ] J. Che sub gốc — ĐỔI HƯỚNG 2026-12-05: dải chỉnh tay ngang full, suốt video; code xong (Linux), chờ Windows. Xem 'Bước tiếp theo'
+- [ ] J. Che sub gốc — ĐỔI HƯỚNG 2026-12-05: dải chỉnh tay ngang full, suốt video; code xong, test Windows 41/41 OK, chờ bấm tay video thật. Xem 'Bước tiếp theo'
 - [ ] K. Tab Chỉnh lồng tiếng: chỉnh lên/xuống sub Việt, khớp video xuất — K1, K2, K3, K6, K-e DONE (Linux, chờ Windows); K5 làm một phần; còn K4, phần còn lại của K5, K7 (tùy chọn)
 
 - [ ] K1+K3 (một phần của K; K1 test đã pass Windows 32/32, K3 DONE Linux chờ Windows). DONE ở Linux 2026-12-05 (K1a `169a76d`, K1b `ae4acdc` trong patch; chờ Windows): overlay tab Chỉnh lồng tiếng tính lề/cỡ chữ theo kích thước video GỐC. K2–K7 chưa làm
@@ -205,8 +205,8 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 **CẬP NHẬT 2026-12-05 (phiên dải che chỉnh tay). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Quyết định của chủ repo (thay mọi plan J1–J6 cũ): dải che NGANG FULL, đặt vừa khít sub gốc, che SUỐT CẢ VIDEO. Chỉ chỉnh vị trí lên/xuống và độ cao. Không dò tự động, không canh theo thời gian sub.
-2. DONE ở Linux (CHƯA chạy Windows): `[J1]` `utils/cover_band.py`, `workflow.step4_cover`, `video_encoder.render_clean_video`, 2 ô 'Dải mờ cách đáy' / 'Độ cao dải mờ' (%), config `cover_band_bottom_pct` / `cover_band_height_pct` (mặc định 5 / 14); `[J2]` giữ `video_goc.*` trong thư mục output, 'Xem vùng che' dựng trên video gốc. Test `tests/test_cover_band.py`, `tests/test_preview_original.py`.
-3. CHƯA kiểm chứng: mọi thứ thuộc giao diện Qt (môi trường này không có PySide6). Chủ repo chạy trên Windows: `venv\Scripts\python.exe -m unittest tests.test_cover_band tests.test_preview_original tests.test_edit_video_tab tests.test_settings_persist tests.test_qt_app tests.test_review_before_dub`, rồi mở app: xử lý 1 video -> 'Xem vùng che' -> chỉnh 2 ô cho khít -> Xử lý lại -> xem video xuất.
+2. DONE (test Windows 41/41 OK, 2026-12-05): `[J1]` `utils/cover_band.py`, `workflow.step4_cover`, `video_encoder.render_clean_video`, 2 ô 'Dải mờ cách đáy' / 'Độ cao dải mờ' (%), config `cover_band_bottom_pct` / `cover_band_height_pct` (mặc định 5 / 14); `[J2]` giữ `video_goc.*` trong thư mục output, 'Xem vùng che' dựng trên video gốc. Test `tests/test_cover_band.py`, `tests/test_preview_original.py`.
+3. Chủ repo đã chạy trên Windows (2026-12-05): `test_cover_band`, `test_preview_original`, `test_edit_video_tab`, `test_settings_persist`, `test_qt_app`, `test_review_before_dub` = 41 test OK. CÒN CHỜ bấm tay với video thật: xử lý -> 'Xem vùng che' -> chỉnh 2 ô cho khít -> Xử lý lại -> xem video xuất.
 4. Hạn chế: sau một lần chạy xong, đổi dải phải bấm Xử lý và chạy lại TỪ ĐẦU. Đề xuất (chưa được duyệt, chưa code): nút 'Che lại' chỉ chạy lại bước 4–6 từ `video_goc`.
 5. Chưa đổi: vị trí sub Việt vẫn tính theo công thức cũ từ mép dưới dải (đơn vị libass), có thể không nằm giữa dải; chỉnh bằng 'Lệch vị trí phụ đề'. `subtitle_detector.py` và test J0 còn nguyên nhưng pipeline không dùng nữa.
 6. Test Linux phiên này: 223 test, 23 lỗi trùng mốc trước khi sửa (thiếu PySide6, ffmpeg 6.1).
