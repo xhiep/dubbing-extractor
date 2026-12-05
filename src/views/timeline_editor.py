@@ -562,7 +562,7 @@ class TimelineEditor(QWidget):
         self._export_worker: Optional[ExportWorker] = None
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
         self._inspector_guard = False
-        self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ tab Xem trước
+        self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ bên ngoài
         self._dirty = False
         self._render_meta: dict[str, Any] = {}
         # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
@@ -590,7 +590,7 @@ class TimelineEditor(QWidget):
         # Header bar
         header = QHBoxLayout()
         header.setSpacing(8)
-        title = QLabel("Chỉnh lồng tiếng · Timeline")
+        title = QLabel("Biên tập video · Timeline")
         title.setObjectName("sectionTitle")
         header.addWidget(title)
         header.addStretch()
@@ -903,14 +903,14 @@ class TimelineEditor(QWidget):
         sub_form.addRow("", self.show_sub_chk)
 
         # Kiểu hiển thị sub Việt (chung cho cả video, không phải dữ liệu của từng dòng): chỉ lên/xuống + cỡ chữ.
-        # Dùng chung khóa config với tab Xem trước (subtitle_margin_px / subtitle_font_size).
+        # Dùng chung khóa config với cửa sổ xem vùng che (subtitle_margin_px / subtitle_font_size).
         self.sub_margin_spin = QSpinBox()
         self.sub_margin_spin.setRange(-240, 240)
         self.sub_margin_spin.setSingleStep(4)
         self.sub_margin_spin.setSuffix(" px")
         self.sub_margin_spin.setValue(self._sub_margin_px)
         self.sub_margin_spin.setAccessibleName("Nâng phụ đề Việt lên (px), số âm là hạ xuống")
-        self.sub_margin_spin.setToolTip("Số dương: nâng sub lên; số âm: hạ xuống; 0: vị trí mặc định. Cùng đơn vị với ô 'Lệch vị trí phụ đề' ở tab Xem trước.")
+        self.sub_margin_spin.setToolTip("Số dương: nâng sub lên; số âm: hạ xuống; 0: vị trí mặc định. Cùng giá trị với ô 'Lệch vị trí phụ đề' ở cửa sổ xem vùng che.")
         self.sub_margin_spin.valueChanged.connect(self._on_sub_style_changed)
 
         self.sub_fontsize_spin = QSpinBox()
@@ -918,7 +918,7 @@ class TimelineEditor(QWidget):
         self.sub_fontsize_spin.setSpecialValueText("Tự động")
         self.sub_fontsize_spin.setValue(self._sub_font_size)
         self.sub_fontsize_spin.setAccessibleName("Cỡ chữ phụ đề Việt (0 là tự động)")
-        self.sub_fontsize_spin.setToolTip("0 = tự động theo độ phân giải video. Cùng giá trị với ô 'Cỡ chữ' ở tab Xem trước.")
+        self.sub_fontsize_spin.setToolTip("0 = tự động theo độ phân giải video. Cùng giá trị với ô 'Cỡ chữ' ở cửa sổ xem vùng che.")
         self.sub_fontsize_spin.valueChanged.connect(self._on_sub_style_changed)
 
         self.sub_style_reset_btn = QPushButton("Đặt lại vị trí && cỡ chữ")
@@ -954,6 +954,7 @@ class TimelineEditor(QWidget):
         )
         self.sub_text_edit.textChanged.connect(self._on_sub_inspector_changed)
         insp_l.addWidget(self.sub_text_edit)
+        self._insp_layout = insp_l
         insp_l.addStretch()
         self.insp_scroll.setWidget(insp_body)
         insp_body.setAutoFillBackground(False)  # setWidget() tự bật nền đục
@@ -1016,6 +1017,10 @@ class TimelineEditor(QWidget):
         self.playback.stateChanged.connect(lambda playing: self.play_btn.setText("Tạm dừng" if playing else "Phát"))
 
         self._on_command_stack_changed()
+
+    def add_inspector_section(self, widget: QWidget) -> None:
+        """Thêm một nhóm thiết lập do cửa sổ chính quản lý vào cuối cột bên phải."""
+        self._insp_layout.insertWidget(self._insp_layout.count() - 1, widget)
 
     def _bind_shortcuts(self) -> None:
         bindings = (
@@ -1649,7 +1654,7 @@ class TimelineEditor(QWidget):
 
     # --- Subtitle overlay on the video preview ---
     def _on_sub_style_changed(self, _value: int = 0) -> None:
-        """Người dùng đổi ô lên/xuống hoặc cỡ chữ: cập nhật overlay + báo tab Xem trước/config."""
+        """Người dùng đổi ô lên/xuống hoặc cỡ chữ: cập nhật overlay + báo cửa sổ chính/config."""
         if self._style_guard:
             return
         self._sub_font_size = int(self.sub_fontsize_spin.value())
@@ -1698,7 +1703,7 @@ class TimelineEditor(QWidget):
             self._sub_color = color
         if outline_color is not None:
             self._sub_outline_color = outline_color
-        # Đồng bộ ô điều khiển với giá trị đến từ ngoài (tab Xem trước) mà KHÔNG phát lại tín hiệu.
+        # Đồng bộ ô điều khiển với giá trị đến từ bên ngoài mà KHÔNG phát lại tín hiệu.
         self._style_guard = True
         try:
             self.sub_margin_spin.setValue(self._sub_margin_px)

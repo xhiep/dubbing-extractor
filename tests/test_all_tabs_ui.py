@@ -57,13 +57,13 @@ class AllTabsEndToEndTests(unittest.TestCase):
             win._start()
             self.assertIn("Bật dịch AI cần", win.status.text())
 
-            # Valid start -> switches to Nhật ký tab (4) and updates status on complete/fail
+            # Valid start -> switches to Nhật ký tab (3) and updates status on complete/fail
             win.ai_enabled.setChecked(False)
             with patch("src.qt_app.save_app_config"), \
                     patch("src.qt_app.Worker.start") as mock_start:
                 win._start()
                 mock_start.assert_called_once()
-            self.assertEqual(win.pages.currentIndex(), 4)
+            self.assertEqual(win.pages.currentIndex(), 3)
             self.assertFalse(win.start_button.isEnabled())
             with patch("src.qt_app.save_app_config"):
                 win._complete("output/job_1")
@@ -145,7 +145,7 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
             win = self._make_window({"last_render_dir": str(job)})
             ed = win.timeline_editor
-            win.pages.setCurrentIndex(3)
+            win.pages.setCurrentIndex(1)
             ed.load_path(json_path)
             if ed._prep_worker:
                 ed._prep_worker.cancel()
@@ -186,7 +186,7 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
     def test_tab4_activity_log_copy_and_clear(self):
         win = self._make_window()
-        win.pages.setCurrentIndex(4)
+        win.pages.setCurrentIndex(3)
         win.log.append("[INFO] Dòng nhật ký thử nghiệm")
         win.copy_log_btn.click()
         self.assertIn("Dòng nhật ký thử nghiệm", QApplication.clipboard().text())

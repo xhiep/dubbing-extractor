@@ -11,6 +11,7 @@ from typing import Any
 from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainterPath, QPalette, QPixmap, QRegion
 from PySide6.QtWidgets import (
+    QDialog, QFormLayout,
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
     QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSlider, QSpinBox,
@@ -203,6 +204,9 @@ class TimelineExportWorker(QObject):
             self.failed.emit(str(exc))
 
 
+PAGE_STUDIO, PAGE_EDITOR, PAGE_VOICE, PAGE_LOG = range(4)
+
+
 class StudioWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -239,7 +243,7 @@ class StudioWindow(QMainWindow):
         side.addWidget(eyebrow)
         side.addSpacing(24)
         self.nav = QButtonGroup(self)
-        for index, label in enumerate(("Xử lý\nNguồn và xuất video", "Xem trước\nVị trí phụ đề", "Lồng tiếng\nThiết lập VoiceStudio", "Chỉnh lồng tiếng\nTimeline và nhịp đọc", "Nhật ký\nTiến trình trực tiếp")):
+        for index, label in enumerate(("Xử lý\nNguồn và xuất video", "Biên tập video\nPhụ đề, vùng che, giọng", "Lồng tiếng\nThiết lập VoiceStudio", "Nhật ký\nTiến trình trực tiếp")):
             button = QPushButton(label)
             button.setObjectName("navButton")
             button.setCheckable(True)
@@ -270,9 +274,8 @@ class StudioWindow(QMainWindow):
         content.addLayout(header)
         self.pages = QStackedWidget()
         self.pages.addWidget(self._studio_page())
-        self.pages.addWidget(self._preview_page())
-        self.pages.addWidget(self._voice_page())
         self.timeline_editor = TimelineEditor(self.config)
+        self.timeline_editor.add_inspector_section(self._preview_section())
         for _w in (self.preview_font_scale, self.preview_font_size, self.preview_margin):
             _w.valueChanged.connect(self._sync_timeline_subtitle_style)
         self._sync_timeline_subtitle_style()
@@ -280,6 +283,7 @@ class StudioWindow(QMainWindow):
         self.burn.toggled.connect(self.timeline_editor.set_burn_sub)
         self.timeline_editor.burnSubEdited.connect(self.burn.setChecked)
         self.pages.addWidget(self.timeline_editor)
+        self.pages.addWidget(self._voice_page())
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
@@ -356,7 +360,7 @@ class StudioWindow(QMainWindow):
         super().closeEvent(event)
 
     def _on_timeline_subtitle_style_edited(self, font_size: int, margin_px: int) -> None:
-        """Đổi lên/xuống hoặc cỡ chữ ở tab Chỉnh lồng tiếng -> cập nhật ô tab Xem trước (và config qua valueChanged)."""
+        """Đổi lên/xuống hoặc cỡ chữ ở cột timeline -> cập nhật ô ở cửa sổ xem vùng che (và config qua valueChanged)."""
         self.preview_font_size.setValue(font_size)
         self.preview_margin.setValue(margin_px)
 
@@ -375,11 +379,11 @@ class StudioWindow(QMainWindow):
     def _switch_page(self, index: int):
         prev_index = self.pages.currentIndex()
         self.pages.setCurrentIndex(index)
-        if index == 3:
+        if index == PAGE_EDITOR:
             self._sync_timeline_subtitle_style()
             if self.timeline_editor.project is None:
                 self.timeline_editor.load()
-        if prev_index == index or index == 3:
+        if prev_index == index or index == PAGE_EDITOR:
             return
         page = self.pages.widget(index)
         if page is None or not page.isVisible():
@@ -643,15 +647,79 @@ class StudioWindow(QMainWindow):
         self._load_voices()
         return page
 
-    def _preview_page(self):
-        page = QWidget()
-        layout = QHBoxLayout(page)
-        layout.setContentsMargins(0, 0, 0, 0)
-        layout.setSpacing(14)
-        visual = GlassPanel(prominent=True)
-        visual_layout = QVBoxLayout(visual)
-        visual_layout.setContentsMargins(20, 20, 20, 20)
-        visual_layout.addWidget(self._title("Xem trước phụ đề", "Khung FFmpeg thật: cùng phụ đề, vùng che và vị trí như video xuất."))
+    def _preview_section(self) -> QWidget:
+        """Nhóm 'Vùng che & phụ đề gốc' ở cột phải tab Biên tập video; ảnh và SRT nằm ở cửa sổ riêng."""
+        section = QWidget()
+        layout = QVBoxLayout(section)
+        layout.setContentsMargins(0, 8, 0, 0)
+        layout.setSpacing(6)
+        header = QLabel("Vùng che & phụ đề gốc")
+        header.setStyleSheet("font-weight:700;")
+        layout.addWidget(header)
+        hint = QLabel("Vùng che và timing áp dụng khi bấm Xử lý video.")
+        hint.setObjectName("muted")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        def double_spin(low, high, step, key, default):
+            spin = QDoubleSpinBox()
+            spin.setRange(low, high)
+            spin.setSingleStep(step)
+            spin.setValue(float(self.config.get(key, default)))
+            return spin
+
+        def int_spin(low, high, key, default):
+            spin = QSpinBox()
+            spin.setRange(low, high)
+            spin.setValue(int(self.config.get(key, default)))
+            return spin
+
+        self.preview_font_scale = double_spin(0.5, 2.5, 0.1, "subtitle_font_scale", 1.0)
+        self.preview_font_size = int_spin(0, 96, "subtitle_font_size", 0)
+        self.preview_chars = int_spin(20, 80, "srt_max_chars_per_line", 45)
+        self.preview_padding = int_spin(0, 200, "blur_padding_px", 12)
+        self.preview_cover_offset = int_spin(-240, 240, "cover_offset_px", 0)
+        self.preview_power = int_spin(1, 10, "blur_power", 4)
+        self.preview_sub_offset = double_spin(-30.0, 30.0, 0.1, "subtitle_offset_sec", 0.0)
+        self.preview_timing_scale = double_spin(0.5, 2.0, 0.05, "subtitle_timing_scale", 1.0)
+        self.preview_margin = int_spin(-240, 240, "subtitle_margin_px", 0)
+        self.preview_margin.setSingleStep(4)
+        self.preview_margin.setSuffix(" px")
+
+        form = QFormLayout()
+        form.setSpacing(6)
+        form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        for name, widget in (
+            ("Tỷ lệ chữ", self.preview_font_scale), ("Ký tự/dòng", self.preview_chars),
+            ("Nới vùng che", self.preview_padding), ("Đẩy vùng che", self.preview_cover_offset),
+            ("Độ mờ", self.preview_power), ("Lệch giờ (s)", self.preview_sub_offset),
+            ("Tỷ lệ timing", self.preview_timing_scale),
+        ):
+            form.addRow(name, widget)
+        layout.addLayout(form)
+        self.open_preview_button = QPushButton("Xem vùng che")
+        self.open_preview_button.setObjectName("secondaryButton")
+        self.open_preview_button.setToolTip("Khung FFmpeg kèm vùng che và SRT gốc; dùng được cả khi video không lồng tiếng.")
+        self.open_preview_button.clicked.connect(self._open_preview_dialog)
+        layout.addWidget(self.open_preview_button)
+        self.editor_output_button = QPushButton("Mở thư mục output")
+        self.editor_output_button.setObjectName("secondaryButton")
+        self.editor_output_button.clicked.connect(lambda _checked=False: self._open_output())
+        layout.addWidget(self.editor_output_button)
+
+        self._build_preview_dialog()
+        for widget in (self.preview_font_scale, self.preview_font_size, self.preview_chars, self.preview_padding,
+                       self.preview_cover_offset, self.preview_power, self.preview_sub_offset,
+                       self.preview_timing_scale, self.preview_margin):
+            widget.valueChanged.connect(self._render_preview)
+        return section
+
+    def _build_preview_dialog(self) -> None:
+        self.preview_dialog = QDialog(self)
+        self.preview_dialog.setWindowTitle("Xem vùng che & phụ đề gốc")
+        self.preview_dialog.resize(1100, 680)
+        layout = QHBoxLayout(self.preview_dialog)
+        visual_layout = QVBoxLayout()
         self.preview_image = QLabel("Tải video đã render để xem trước vị trí phụ đề.")
         self.preview_image.setObjectName("previewImage")
         self.preview_image.setAlignment(Qt.AlignCenter)
@@ -664,82 +732,57 @@ class StudioWindow(QMainWindow):
         self.preview_status = QLabel("Chưa tải video render")
         self.preview_status.setObjectName("muted")
         visual_layout.addWidget(self.preview_status)
-        layout.addWidget(visual, 2)
-        controls = GlassPanel()
-        controls_layout = QVBoxLayout(controls)
-        controls_layout.setContentsMargins(20, 20, 20, 20)
-        controls_layout.addWidget(self._title("Thông số xuất", "Mọi thay đổi render lại frame FFmpeg thật ở kích thước video gốc."))
+        layout.addLayout(visual_layout, 2)
+        side = QVBoxLayout()
+        side.addWidget(QLabel("SRT phụ đề Việt"))
         self.preview_text = QTextEdit(self.config.get("preview_text", "Xem trước phụ đề"))
         self.preview_text.setObjectName("previewText")
-        self.preview_text.setFixedHeight(96)
-        controls_layout.addWidget(QLabel("SRT phụ đề Việt"))
-        controls_layout.addWidget(self.preview_text)
+        side.addWidget(self.preview_text, 1)
         srt_actions = QHBoxLayout()
         load_srt = QPushButton("Tải SRT")
         load_srt.setObjectName("secondaryButton")
+        load_srt.setAutoDefault(False)
         self._set_icon(load_srt, QStyle.SP_DialogOpenButton)
         load_srt.clicked.connect(self._load_preview)
         save_srt = QPushButton("Lưu SRT")
         save_srt.setObjectName("secondaryButton")
+        save_srt.setAutoDefault(False)
         self._set_icon(save_srt, QStyle.SP_DialogSaveButton)
         save_srt.clicked.connect(self._save_preview_srt)
         srt_actions.addWidget(load_srt)
         srt_actions.addWidget(save_srt)
-        controls_layout.addLayout(srt_actions)
-        preview_form = QGridLayout()
-        self.preview_font_scale = QDoubleSpinBox()
-        self.preview_font_scale.setRange(0.5, 2.5)
-        self.preview_font_scale.setSingleStep(0.1)
-        self.preview_font_scale.setValue(float(self.config.get("subtitle_font_scale", 1.0)))
-        self.preview_font_size = QSpinBox()
-        self.preview_font_size.setRange(0, 96)
-        self.preview_font_size.setValue(int(self.config.get("subtitle_font_size", 0)))
-        self.preview_chars = QSpinBox()
-        self.preview_chars.setRange(20, 80)
-        self.preview_chars.setValue(int(self.config.get("srt_max_chars_per_line", 45)))
-        self.preview_padding = QSpinBox()
-        self.preview_padding.setRange(0, 200)
-        self.preview_padding.setValue(int(self.config.get("blur_padding_px", 12)))
-        self.preview_cover_offset = QSpinBox()
-        self.preview_cover_offset.setRange(-240, 240)
-        self.preview_cover_offset.setValue(int(self.config.get("cover_offset_px", 0)))
-        self.preview_power = QSpinBox()
-        self.preview_power.setRange(1, 10)
-        self.preview_power.setValue(int(self.config.get("blur_power", 4)))
-        self.preview_sub_offset = QDoubleSpinBox()
-        self.preview_sub_offset.setRange(-30.0, 30.0)
-        self.preview_sub_offset.setSingleStep(0.1)
-        self.preview_sub_offset.setValue(float(self.config.get("subtitle_offset_sec", 0.0)))
-        self.preview_timing_scale = QDoubleSpinBox()
-        self.preview_timing_scale.setRange(0.5, 2.0)
-        self.preview_timing_scale.setSingleStep(0.05)
-        self.preview_timing_scale.setValue(float(self.config.get("subtitle_timing_scale", 1.0)))
-        for index, (name, widget) in enumerate((("Tỷ lệ chữ", self.preview_font_scale), ("Cỡ chữ (0 tự động)", self.preview_font_size), ("Ký tự mỗi dòng", self.preview_chars), ("Nới vùng che", self.preview_padding), ("Đẩy vùng che", self.preview_cover_offset), ("Độ mờ", self.preview_power), ("Lệch thời gian", self.preview_sub_offset), ("Tỷ lệ timing", self.preview_timing_scale))):
-            preview_form.addWidget(QLabel(name), index // 2, (index % 2) * 2)
-            preview_form.addWidget(widget, index // 2, (index % 2) * 2 + 1)
-            widget.valueChanged.connect(self._render_preview)
-        controls_layout.addLayout(preview_form)
-        controls_layout.addWidget(QLabel("Lệch vị trí phụ đề"))
-        self.preview_margin = QSpinBox()
-        self.preview_margin.setRange(-240, 240)
-        self.preview_margin.setSingleStep(4)
-        self.preview_margin.setValue(int(self.config.get("subtitle_margin_px", 0)))
-        self.preview_margin.setSuffix(" px")
-        self.preview_margin.valueChanged.connect(self._render_preview)
-        controls_layout.addWidget(self.preview_margin)
+        side.addLayout(srt_actions)
+        form = QFormLayout()
+        form.addRow("Cỡ chữ (0 tự động)", self.preview_font_size)
+        form.addRow("Lệch vị trí phụ đề", self.preview_margin)
+        side.addLayout(form)
         refresh = QPushButton("Cập nhật xem trước")
         refresh.setObjectName("primaryButton")
+        refresh.setAutoDefault(False)
         self._set_icon(refresh, QStyle.SP_BrowserReload)
         refresh.clicked.connect(self._load_preview)
-        controls_layout.addWidget(refresh)
-        controls_layout.addStretch()
-        layout.addWidget(controls, 1)
+        side.addWidget(refresh)
+        layout.addLayout(side, 1)
         self.preview_video = None
         self.preview_srt = None
         self.preview_meta = {}
         self.preview_duration = 0.0
         self.preview_dimensions = None
-        return page
+
+    def _latest_render_dir(self) -> str:
+        output_root = Path(__file__).resolve().parent.parent / "output"
+        return resolve_latest_srt_output(self.config.get("last_render_dir", ""), output_root)
+
+    def _open_preview_dialog(self) -> None:
+        latest = self._latest_render_dir()
+        stale = not self.preview_video or (latest and Path(self.preview_video).parent != Path(latest))
+        self.preview_dialog.show()
+        self.preview_dialog.raise_()
+        # Cùng một bản render thì chỉ vẽ lại, tránh nạp đè phần SRT đang sửa dở.
+        if stale:
+            self._load_preview()
+        else:
+            self._render_preview()
 
     def _activity_page(self):
         page = QWidget()
@@ -827,7 +870,7 @@ class StudioWindow(QMainWindow):
             "ai_translation_model": self.ai_model.text().strip(),
         })
         config["whisper_model"] = values["whisper_model"]
-        self.pages.setCurrentIndex(4)
+        self.pages.setCurrentIndex(PAGE_LOG)
         self.status.setText("Đang xử lý · Nhật ký đang cập nhật trực tiếp")
         self.start_button.setEnabled(False)
         self.continue_button.hide()
@@ -952,7 +995,7 @@ class StudioWindow(QMainWindow):
         self.continue_button.hide()
         self.start_button.setEnabled(False)
         self.status.setText("Đang xử lý tiếp · Nhật ký đang cập nhật trực tiếp")
-        self.pages.setCurrentIndex(4)
+        self.pages.setCurrentIndex(PAGE_LOG)
         self._run_worker(options)
 
     def _complete(self, output):
@@ -963,7 +1006,7 @@ class StudioWindow(QMainWindow):
             self.log.append("[INFO] Đã dừng sau bước dịch để kiểm tra; sửa bản dịch ở tab Xử lý rồi bấm 'Tiếp tục xử lý'.")
             self.start_button.setEnabled(True)
             self.continue_button.show()
-            self.pages.setCurrentIndex(0)
+            self.pages.setCurrentIndex(PAGE_STUDIO)
             return
         self._pending_options = None
         self.review_panel.hide()
@@ -996,8 +1039,7 @@ class StudioWindow(QMainWindow):
         os.startfile(str(output_dir))
 
     def _load_preview(self):
-        output_root = Path(__file__).resolve().parent.parent / "output"
-        output_dir = resolve_latest_srt_output(self.config.get("last_render_dir", ""), output_root)
+        output_dir = self._latest_render_dir()
         video_path, srt_path = resolve_render_preview(output_dir)
         if not video_path:
             self.preview_status.setText("Chưa có video render. Hãy xử lý video trước.")
