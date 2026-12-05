@@ -8,6 +8,8 @@ dòng dài nhất, chỉ chạm trần khi một dòng thật sự không vừa 
 """
 from __future__ import annotations
 
+from typing import Mapping, Optional, Tuple
+
 # Chừa thêm quanh chữ ngoài độ dày viền để viền không bị cắt ở mép label.
 OUTLINE_SLACK_PX = 2
 # Biên an toàn khi ôm sát chữ: Qt đo advance là số thực nhưng label rộng số nguyên; rộng đúng
@@ -32,3 +34,33 @@ def fitted_overlay_width(widest_line_px: int, max_width_px: int, edge_padding_px
     pad = max(0, int(edge_padding_px))
     cap = max(1, int(max_width_px))
     return max(1, min(widest + WRAP_SAFETY_PX + 2 * pad, cap))
+
+
+def _positive_int(value) -> Optional[int]:
+    try:
+        number = int(float(value))
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def resolve_source_video_size(
+    meta: Optional[Mapping], probed: Optional[Tuple[int, int]]
+) -> Optional[Tuple[int, int]]:
+    """Kích thước (rộng, cao) của video GỐC mà ``subtitle_top_y/bottom_y`` được đo trên đó.
+
+    Thứ tự ưu tiên: ``video_width/video_height`` trong render_meta.json (khóa mà
+    ``workflow.step5_export`` ghi), rồi khóa cũ ``video_w/video_h``, rồi ``probed`` (kích thước
+    đo từ file video đang mở). Không bao giờ lấy từ khung đang phát: khung đó là proxy 480p nên
+    làm lề/cỡ chữ tính sai (K-b). Trả ``None`` nếu không có giá trị hợp lệ nào.
+    """
+    meta = meta or {}
+    for w_key, h_key in (("video_width", "video_height"), ("video_w", "video_h")):
+        width, height = _positive_int(meta.get(w_key)), _positive_int(meta.get(h_key))
+        if width and height:
+            return width, height
+    if probed:
+        width, height = _positive_int(probed[0]), _positive_int(probed[1])
+        if width and height:
+            return width, height
+    return None
