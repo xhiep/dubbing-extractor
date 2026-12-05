@@ -31,8 +31,22 @@
 - [ ] K1+K3 (một phần của K; K1 test đã pass Windows 32/32, K3 DONE Linux chờ Windows). DONE ở Linux 2026-12-05 (K1a `169a76d`, K1b `ae4acdc` trong patch; chờ Windows): overlay tab Chỉnh lồng tiếng tính lề/cỡ chữ theo kích thước video GỐC. K2–K7 chưa làm
 - [ ] K-g/K8. Sub Việt xuống dòng khi chữ còn ngắn chưa hợp lý (chủ repo báo 2026-12-05) — g5 ĐÃ TÁI HIỆN BẰNG SỐ ĐO + ĐÃ SỬA ở Linux (K8f-1..3, 2026-12-05); CHỜ chủ repo xác nhận trên Windows. K8a–K8e hạ ưu tiên (video xuất không lỗi); xem mục K (K-g, K8f)
 - [x] M. Xoá logo/watermark + sub gốc bằng ProPainter — ĐÃ GỠ TOÀN BỘ 2026-12-05 theo yêu cầu chủ repo (có vẻ lỗi), commit `a0db51e`. KHÔNG làm tiếp M5.
+- [ ] P. Bảng review báo 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05) — P1 xong ở Linux (test thuần + test tích hợp trên bản trích workflow), CHƯA chạy trên repo thật/Windows; xem mục P
 
 ## Chi tiết từng phần
+
+### P. Bảng review không xuất được: 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05)
+Triệu chứng (ảnh chụp, video ~2h10): bấm 'Xuất file để dịch' → status 'Chưa xuất được · Dòng 4291: nội dung dịch đang để trống.'; bảng có các dòng 4304–4311 quanh 130:37–130:38 với bản dịch trống, nhiều dòng cùng mốc đầu (4307–4309 cùng 130:38.220; 4304 và 4305 cùng 130:37.260→130:37.310) và mỗi dòng dài đúng 0.050s.
+Nguyên nhân (đọc code + số liệu từ ảnh; CHƯA mở checkpoint của chủ repo để đếm):
+- Whisper: đoạn tức thời (start == end) hoặc không có chữ vẫn nằm trong kết quả nhưng bị xoá `text`, `tokens`, `words` (nhớ theo mã nguồn openai-whisper `transcribe.py`, CHƯA kiểm bằng bản cài của chủ repo). `whisper_engine._tighten_segment_timing` không loại chúng (không có từ hợp lệ thì trả nguyên đoạn).
+- `workflow._apply_subtitle_timing` ép `end = max(start + 0.05, ...)` → mọi đoạn dài 0 thành đúng 50ms và nhiều đoạn chồng cùng một mốc (khớp ảnh: 130:37.260→130:37.310 = 0.050s). Đã khóa bằng test.
+- `translator.translate`: đoạn trống không có chữ để dịch nên `vi or orig` = '' → `segs_vi` có `text == ''`.
+- `review_table.rows_to_segments` báo lỗi ở dòng trống đầu tiên (4291) và từ chối cả danh sách → chặn cả 'Xuất file để dịch' lẫn 'Tiếp tục xử lý' (cùng hàm). Nếu lọt qua, đoạn trống còn thành khối SRT trống / lượt TTS trống.
+- [x] P1. `src/utils/segment_filter.py::drop_junk_segments/has_words` (bỏ đoạn không có chữ cái/chữ số: trống, khoảng trắng, chỉ dấu câu/ký hiệu như '…', '♪'; các đoạn còn lại giữ nguyên từng trường). `workflow.step3_translate` lọc đầu vào trước khi dịch (log `Bo qua N doan khong co chu ...`, không gọi dịch cho đoạn trống). `workflow._find_checkpoint` lọc `segs_vi` khi đọc checkpoint cũ → `load_pending_segments` và `process_video` đều sạch, KHÔNG phải chạy lại Whisper cho video 2 giờ (file checkpoint trên đĩa chỉ được ghi lại khi bấm Tiếp tục hoặc khi `process_video` lưu bước kế tiếp). KHÔNG đổi `rows_to_segments`: ô bản dịch do người dùng tự xoá trắng vẫn báo lỗi rõ.
+  - Test (Linux, 2026-12-05): `tests/test_segment_filter.py` (11) chạy với code thật; mutation 7/7 bị bắt. `tests/test_drop_junk_segments_flow.py` (12) chạy trên BẢN TRÍCH nguyên văn các hàm của `workflow.py`, `review_table.py`, `text_utils.py` (sandbox không có mạng để clone repo): trước khi sửa 5 test fail, sau khi sửa 23/23 pass; bỏ bản sửa thì tái hiện đúng thông báo 'Dòng 2: nội dung dịch đang để trống.'; mutation 6/6 bị bắt. Lưu ý khi chạy mutation: ghi đè file nhiều lần trong cùng một giây với cùng kích thước làm bytecode cũ cho kết quả sai → dùng `PYTHONDONTWRITEBYTECODE=1` / `python -B`.
+  - CHƯA chạy trên repo thật: import `src.modules.workflow` thật cần stub torch/whisper như các test khác. Pyflakes/PySide chưa chạy cho patch này.
+- [ ] P2. Chủ repo chạy trên Windows: (a) `venv\Scripts\python.exe -m unittest tests.test_segment_filter tests.test_drop_junk_segments_flow tests.test_workflow_checkpoint tests.test_review_table`; (b) đếm đoạn trống trong checkpoint hiện tại: `venv\Scripts\python.exe -c "import json,sys; s=json.load(open(sys.argv[1],encoding='utf-8'))['segs_vi']; print('trong:', sum(1 for x in s if not x['text'].strip()), '/', len(s))" output\<thư mục video>\pipeline_checkpoint.json` (số này xác nhận hoặc bác giả thuyết Whisper); (c) mở app, dán đúng nguồn, bấm 'Xử lý video' → bảng review không còn dòng trống → 'Xuất file để dịch' chạy được.
+- Giới hạn đã biết: (1) ô bản dịch người dùng tự xoá trắng vẫn báo lỗi (cố ý). (2) Chỉ bỏ đoạn, CHƯA ngăn Whisper sinh ra chúng (nguyên nhân gốc nằm trong Whisper, cần số liệu từ checkpoint). (3) `translation_progress` lưu dở từ lần chạy TRƯỚC bản vá có thể lệch chỉ số sau khi lọc (chỉ gặp nếu nâng cấp giữa lúc đang dịch dở). (4) Đoạn có chữ nhưng thời gian 0 (hiếm, Whisper vốn xoá chữ ở đoạn tức thời) không bị đụng tới.
 
 ### O. Tiến độ bước 2 (Whisper) trong Nhật ký (2026-12-05) — code xong, chờ Windows
 - [x] `utils/progress.py`, `whisper_engine._whisper_progress`, tiến độ theo đoạn trong `vocal_isolator`. Test `tests/test_step2_progress.py`. Commit `6f63e9f`.
@@ -238,6 +252,12 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên P, nhánh `feature/ai-translate-timeline-rework`, nền `7c42146`). Không có code dở. Khối này đứng TRƯỚC khối phiên O ngay bên dưới; việc chờ Windows ở các khối dưới vẫn còn.**
+1. Giao bằng patch (sandbox không push được và không có mạng để clone): `git checkout feature/ai-translate-timeline-rework`, `git pull`, `git am --keep-non-patch 0001-*.patch 0002-*.patch`. Nếu PROGRESS.md xung đột (bạn đã sửa sau `7c42146`): `git am --abort`, rồi chỉ áp patch code (0001) và bảo phiên sau ghi PROGRESS.
+2. Dùng ngay cho lần chạy video 2 giờ đang dở: sau khi áp patch, mở lại app, dán đúng nguồn video, bấm 'Xử lý video' (checkpoint đang ở bước 3 → vào thẳng bảng review, đã bỏ dòng trống) → 'Xuất file để dịch' / 'Tiếp tục xử lý'. KHÔNG xóa checkpoint hay thư mục output (sẽ phải chạy lại Whisper).
+3. Làm các mục P2 (a)(b)(c) ở mục P rồi báo kết quả.
+4. Việc kế tiếp nếu muốn, CHƯA làm: tìm nguyên nhân Whisper sinh nhiều đoạn tức thời ở cuối audio (xem `whisper_engine._run_transcription`; hướng thử: `hallucination_silence_threshold`, cắt đuôi im lặng) — cần số liệu từ checkpoint của chủ repo. Bản vá hiện tại chỉ bỏ chúng sau khi sinh ra.
+
 **CẬP NHẬT 2026-12-05 (phiên O, commit `6f63e9f`). Không có code dở. Khối này là việc hiện hành; việc chờ Windows của N2 vẫn còn.**
 1. O xong ở Linux: 361 test (2 skip vì cần torch thật), cùng 5 lỗi môi trường cũ. Với torch + whisper thật (CPU, model tí hon trọng số ngẫu nhiên) 9/9 test `tests.test_step2_progress` pass và `step2_transcribe` in tiến độ 0% -> 100%. Chưa chạy với model thật/GPU/Windows; HDemucs mới thử bằng model giả.
 2. Chủ repo: `git pull`, xử lý video, xem tab Nhật ký ở bước 2; `venv\Scripts\python.exe -m unittest tests.test_step2_progress`.
@@ -437,6 +457,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Lỗi 'dòng trống' ở bảng review là hậu quả của dữ liệu đầu vào (đoạn Whisper tức thời bị xoá chữ rồi bị ép dài 0.05s), không phải của bảng: sửa ở nguồn + lọc khi đọc checkpoint cũ để người dùng không phải chạy lại bước 2 dài 2 giờ, thay vì nới lỏng validator. Khi sandbox không có mạng để clone repo, trích NGUYÊN VĂN các hàm cần test (kèm test tích hợp) rồi chạy trước/sau khi sửa, và ghi rõ đó là bản trích. Mutation bằng cách ghi đè file nhiều lần trong cùng một giây cần `python -B`: bytecode cũ (cùng mtime-giây, cùng kích thước) từng làm dòng 'restored' báo fail sai.
 📝 Móc vào thanh tiến độ nội bộ của thư viện thì phải test bằng chính thư viện thật (không cần trọng số: dựng model tí hon), vì stub không phát hiện được khi thư viện đổi cách gọi.
 📝 Thêm bộ lọc hình mới vào bước render phải xét cả nhánh passthrough (không che, tốc độ 1.0) và ánh xạ audio; test ma trận mọi chế độ che x tốc độ.
 📝 Gỡ một tính năng nằm trong dải commit liền nhau: xác nhận dải chỉ chứa tính năng đó rồi khôi phục file về mốc trước nó, ít sót hơn xoá tay. Giá trị config cũ trỏ tới tính năng đã gỡ phải có test đường lùi.
