@@ -34,11 +34,11 @@
 - [ ] P. Bảng review báo 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05) — P1 xong ở Linux (test thuần + test tích hợp trên bản trích workflow), CHƯA chạy trên repo thật/Windows; xem mục P
 - [ ] S. Trạng thái máy + tự khởi động VoiceStudio + nút trạng thái (yêu cầu 2026-12-05) — S1–S4 xong ở Linux, CHƯA chạy Windows/VoiceStudio thật; xem mục S
 - [ ] T. Giọng lồng trễ dần ~3 phút ở video dài (thấy trong log 2026-12-05) — CHƯA sửa, chờ chủ repo chọn hướng; xem mục T
-- [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — U1 XONG ở Linux (2026-12-05, chờ Windows); U2–U7 CHƯA CODE; việc kế tiếp U2; xem mục U và PLAN_LUONG_MOI.md
+- [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — U1 xong ở Linux (chờ Windows), U2 xong (test Windows OK); U3–U7 CHƯA CODE; việc kế tiếp U3; xem mục U và PLAN_LUONG_MOI.md
 
 ## Chi tiết từng phần
 
-### U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần (2026-12-05) — U1 xong ở Linux, U2–U7 CHƯA CODE (nội dung = PLAN_LUONG_MOI.md)
+### U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần (2026-12-05) — U1 xong ở Linux, U2 xong; U3–U7 CHƯA CODE (nội dung = PLAN_LUONG_MOI.md)
 
 Nhánh: `feature/ai-translate-timeline-rework`. Quy tắc như PROGRESS.md: plan trước code sau, mỗi bước nhỏ xong + test thật pass → 1 commit `[Un]`, cập nhật PROGRESS.md trước khi dừng.
 
@@ -53,7 +53,7 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
 
 #### Thứ tự làm (mỗi mục độc lập dùng được, quay lại được)
 - [x] U1 (= R1). DONE ở Linux 2026-12-05, chờ Windows (patch `[U1]`, `tests/test_step1_keeps_video.py` 5 test, mutation 4/4; xem 'Bước tiếp theo'). Sửa lỗi hình bị thay: `step1_prepare` chuyển (`shutil.move`, cùng ổ đĩa nên chỉ đổi tên) `raw_video` tải về từ `output/_temp` vào thư mục output của chính video đó (`video_goc.<đuôi>`), cập nhật `raw_video` trong checkpoint; video chọn từ file cục bộ giữ nguyên đường dẫn gốc. Kiểm tra `utils/render_preview.keep_original_video` (chưa đọc) để bước 4 không sao chép trùng/ghi đè sai. Test thật: 2 nguồn liên tiếp, video 1 dừng ở review, xử lý nguồn 2, tiếp tục nguồn 1 → hình vẫn đúng video 1; kèm mutation check (bỏ bước chuyển → test phải fail).
-- [ ] U2 (= R2). Khi nạp checkpoint kiểm tra `raw_video`, `final_video`, `raw_audio` còn tồn tại; thiếu thì báo rõ và quay về bước phù hợp (hàm thuần + unit test).
+- [x] U2 (= R2). DONE 2026-12-05 (commit `18e225c`, test Windows OK, xem 'Bước tiếp theo'). Khi nạp checkpoint kiểm tra `raw_video`, `final_video`, `raw_audio` còn tồn tại; thiếu thì báo rõ và quay về bước phù hợp (hàm thuần + unit test).
 - [ ] U3 (= R3). Bước 3 trả rỗng (video không có lời) → báo rõ thay vì 'HOÀN TẤT'.
 - [ ] U4. Lưu giọng theo từng câu (mỗi câu một WAV, khóa `(nội dung, giọng, tham số)`); sửa một câu chỉ tạo lại câu đó. CẦN ĐỌC TRƯỚC: `src/modules/tts/audio_dubber.py` (hiện `render_dubbed_outputs` gom/dựng clip thế nào), `views/timeline_editor.py` (nút tạo lại giọng hiện làm gì).
 - [ ] U5. Dời bước che sub (bước 4) về lúc Xuất; editor xem trên `video_goc` + khung thật. Đụng `workflow.step4_cover`, `process_video`, `timeline/export.py::export_timeline_project`.
@@ -293,6 +293,14 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên U2, nhánh `feature/ai-translate-timeline-rework`, nền `629edc9`). Khối này thay khối "phiên lập plan U" ngay bên dưới ở các điểm trùng (U1 đã xong, việc kế tiếp là U3).**
+1. U1 DONE ở Linux: commit `629edc9` đã có trên nhánh (`workflow._adopt_downloaded_video`, `tests/test_step1_keeps_video.py` 5 test, mutation 4/4 theo message commit). Test U1 đã chạy lại trên Windows cùng U2 (32 test OK); còn chờ bấm tay kịch bản 2 link (xem khối U1 bên dưới).
+2. U2 DONE, test Windows OK (commit `18e225c [U2]`; `venv\Scripts\python.exe -m unittest tests.test_checkpoint_files tests.test_workflow_checkpoint tests.test_step1_keeps_video` = 32 test OK): `src/utils/checkpoint_files.py::resume_step_for/apply_resume_check`, nối vào `workflow.process_video` ngay sau `_load_checkpoint`. Thiếu `out_dir`/`raw_video` -> về bước 0; bước < 2 thiếu `raw_audio` -> về 0; bước >= 4 thiếu `final_video` -> về bước 3 (giữ bản dịch; không có bản dịch -> 0); mỗi trường hợp log một dòng `⚠ Không còn ...`. Test `tests/test_checkpoint_files.py` 17 (14 thuần + 3 qua `process_video`); mutation 5/5 bị bắt ở Linux.
+3. Chưa làm (U2b, tùy chọn): `load_pending_segments` chưa kiểm tra file, vì `tests/test_workflow_checkpoint.py` dùng checkpoint không có file thật — nối vào đó phải sửa fixture của các test cũ. Hiện bảng review vẫn mở được khi video gốc đã mất; bấm Tiếp tục thì `process_video` báo rõ và xử lý lại từ bước 1.
+4. Việc kế tiếp: **U3** — `process_video`: `step3_translate` trả `[]` (video không có lời) hiện vẫn đi tiếp tới "HOÀN TẤT"; cần báo rõ và dừng. Rồi U4 (giọng từng câu, cần đọc `audio_dubber.py`, `timeline_editor.py` trước).
+5. Commit `3fccfb9 [fix-dub]` (ghép track lồng tiếng ≤400 đoạn/lệnh ffmpeg, `tests/test_dub_track_many_segments.py`) và `9cdc4eb [fix-dub2]` (dùng lại file TTS đã tạo, dấu `.key` theo văn bản+giọng; CHƯA push, nội dung chưa đọc) chưa được ghi ở PROGRESS. `[fix-dub2]` có thể chạm U4 — đọc `git show 9cdc4eb` trước khi làm U4, đừng làm trùng.
+6. Đã chạy xong ở Windows (mục 2). Chủ repo còn cần bấm tay kịch bản của U1 (xem khối U1 bên dưới).
 
 **CẬP NHẬT 2026-12-05 (phiên U1, nền = nhánh feature sau `919a33b`). Không có code dở. Khối này là việc hiện hành; các khối bên dưới vẫn còn hiệu lực ở điểm không trùng.**
 1. U1 XONG ở Linux, giao bằng patch `0001-U1-step1-keep-downloaded-video.patch` (`git am --keep-non-patch`). Sửa `workflow.py::step1_prepare` + hàm mới `_adopt_downloaded_video`: video tải về được `shutil.move` từ `output/_temp` sang `out_dir/video_goc.<đuôi>` và checkpoint lưu đường dẫn mới; video chọn từ file cục bộ giữ nguyên đường dẫn. Test mới `tests/test_step1_keeps_video.py` (5).
