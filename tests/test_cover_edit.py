@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from src.timeline.cover_edit import save_render_meta, update_cover_meta
+from src.timeline.cover_edit import (
+    apply_cover_edit, cover_form_state, cover_values_from_form, save_render_meta, update_cover_meta,
+)
 from tests.test_dub_flow_cover_at_export import BAND, DubFlowTests, gray
 
 META = {
@@ -52,6 +54,72 @@ class UpdateCoverMetaTests(unittest.TestCase):
             path = save_render_meta(Path(tmp), {"top_box_text": "chữ"})
             save_render_meta(Path(tmp), {"top_box_text": "mới"})
             self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"top_box_text": "mới"})
+            self.assertEqual([p.name for p in Path(tmp).iterdir()], ["render_meta.json"])
+
+
+FORM = dict(
+    mode="blackbar", band_bottom_pct=10.0, band_height_pct=12.0,
+    top_box_enabled=True, top_box_left_pct=20.0, top_box_width_pct=60.0, top_box_height_pct=9.0, top_box_text="LIKE",
+)
+
+
+class CoverFormTests(unittest.TestCase):
+    """U5e-2a: đổi ô nhập <-> thông số che, ghi file; chưa đụng giao diện."""
+
+    def test_values_from_form_maps_every_field(self):
+        self.assertEqual(cover_values_from_form(**FORM), {
+            "cover_mode": "blackbar", "band_bottom_pct": 10.0, "band_height_pct": 12.0,
+            "top_box_pct": (20.0, 60.0, 9.0), "top_box_text": "LIKE",
+        })
+
+    def test_disabled_top_box_becomes_none_but_keeps_text(self):
+        values = cover_values_from_form(**{**FORM, "top_box_enabled": False})
+        self.assertIsNone(values["top_box_pct"])
+        self.assertEqual(values["top_box_text"], "LIKE")
+
+    def test_form_never_overwrites_blur_power(self):
+        self.assertNotIn("blur_power", cover_values_from_form(**FORM))
+
+    def test_form_state_reads_saved_values(self):
+        state = cover_form_state({**META, "top_box_pct": [10.0, 50.0, 7.0], "top_box_text": "HI", "cover_mode": "blackbar"})
+        self.assertEqual(state, dict(
+            mode="blackbar", band_bottom_pct=5.0, band_height_pct=20.0,
+            top_box_enabled=True, top_box_left_pct=10.0, top_box_width_pct=50.0, top_box_height_pct=7.0, top_box_text="HI",
+        ))
+
+    def test_form_state_without_top_box_uses_app_defaults_and_is_off(self):
+        state = cover_form_state(META)
+        self.assertFalse(state["top_box_enabled"])
+        self.assertEqual((state["top_box_left_pct"], state["top_box_width_pct"], state["top_box_height_pct"]), (0.0, 100.0, 8.0))
+
+    def test_form_state_survives_broken_meta(self):
+        for meta in (None, {}, {"band_height_pct": "abc", "top_box_pct": "x"}):
+            state = cover_form_state(meta)
+            self.assertIn(state["mode"], ("none", "blur", "blackbar"))
+            self.assertGreaterEqual(state["band_height_pct"], 0)
+
+    def test_form_roundtrip_is_stable(self):
+        """Mở form rồi bấm Áp dụng khi chưa sửa gì thì thông số không đổi."""
+        meta = {**META, "top_box_pct": [10.0, 50.0, 7.0], "top_box_text": "HI"}
+        new = update_cover_meta(meta, cover_values_from_form(**cover_form_state(meta)), (640, 360))
+        for key in ("cover_mode", "band_bottom_pct", "band_height_pct", "top_box_pct", "top_box_text",
+                    "subtitle_top_y", "subtitle_bottom_y"):
+            self.assertEqual(new[key], meta.get(key, new[key]), key)
+
+    def test_apply_writes_file_and_returns_new_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            new = apply_cover_edit(Path(tmp), META, cover_values_from_form(**FORM), (640, 360))
+            saved = json.loads((Path(tmp) / "render_meta.json").read_text(encoding="utf-8"))
+        self.assertEqual(saved, new)
+        self.assertEqual((new["cover_mode"], new["top_box_pct"]), ("blackbar", [20.0, 60.0, 9.0]))
+        self.assertEqual(META["cover_mode"], "blur")  # không sửa dict gốc
+
+    def test_apply_refused_leaves_old_file_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = save_render_meta(Path(tmp), {"keep": 1})
+            with self.assertRaises(ValueError):
+                apply_cover_edit(Path(tmp), {**META, "cover_at_export": False}, cover_values_from_form(**FORM), (640, 360))
+            self.assertEqual(json.loads(old.read_text(encoding="utf-8")), {"keep": 1})
             self.assertEqual([p.name for p in Path(tmp).iterdir()], ["render_meta.json"])
 
 
