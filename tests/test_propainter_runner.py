@@ -180,7 +180,8 @@ class ProPainterAdapterTests(unittest.TestCase):
     def test_command_has_expected_flags(self):
         cmd = build_propainter_command(Path("py"), Path("pp"), Path("in"), Path("m.png"), Path("o"), 664, 152, True, 40)
         joined = " ".join(cmd)
-        for want in ("--video in", "--mask m.png", "--output o", "--width 664", "--height 152",
+        for want in (f"--video {Path('in').absolute()}", f"--mask {Path('m.png').absolute()}",
+                     f"--output {Path('o').absolute()}", "--width 664", "--height 152",
                      "--subvideo_length 40", "--save_frames", "--fp16"):
             self.assertIn(want, joined)
         self.assertNotIn("--fp16", " ".join(build_propainter_command(

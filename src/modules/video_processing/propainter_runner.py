@@ -77,11 +77,13 @@ def build_propainter_command(
     fp16: bool = True,
     subvideo_length: int = 50,
 ) -> list[str]:
+    # ProPainter chạy với cwd = thư mục ProPainter, nên đường dẫn tương đối (tính từ gốc dự án)
+    # sẽ trỏ sai chỗ -> luôn đổi sang tuyệt đối.
     cmd = [
-        str(python_exe), str(Path(propainter_dir) / _INFERENCE_SCRIPT),
-        "--video", str(frames_dir),
-        "--mask", str(mask_path),
-        "--output", str(output_dir),
+        str(Path(python_exe).absolute()), str((Path(propainter_dir) / _INFERENCE_SCRIPT).absolute()),
+        "--video", str(Path(frames_dir).absolute()),
+        "--mask", str(Path(mask_path).absolute()),
+        "--output", str(Path(output_dir).absolute()),
         "--width", str(width), "--height", str(height),
         "--subvideo_length", str(subvideo_length),
         "--save_frames",
@@ -145,7 +147,7 @@ class ProPainterRunner:
             )
             if self.log_cb:
                 self.log_cb("   ProPainter: " + " ".join(cmd))
-            proc = subprocess.run(cmd, cwd=str(self.dir), capture_output=True, text=True,
+            proc = subprocess.run(cmd, cwd=str(self.dir.absolute()), capture_output=True, text=True,
                                   encoding="utf-8", errors="replace")
             if proc.returncode != 0:
                 tail = "\n".join((proc.stderr or proc.stdout or "").splitlines()[-25:])
