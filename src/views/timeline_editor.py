@@ -70,6 +70,7 @@ from ..timeline.commands import (
     make_trim_clip_command,
     make_trim_subtitle_command,
 )
+from ..timeline.cover_preview import cover_preview_regions, map_rect
 from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
 from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
 from ..modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
@@ -107,6 +108,8 @@ class VideoPreviewWidget(QWidget):
         self._sink = QVideoSink(self)
         self._frame_image = QImage()
         self._video_size = QSize()
+        self._cover_regions: list[tuple[str, tuple[int, int, int, int]]] = []
+        self._cover_source: tuple[int, int] = (0, 0)
         self._sink.videoFrameChanged.connect(self._on_video_frame)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
 
@@ -128,6 +131,29 @@ class VideoPreviewWidget(QWidget):
         if not self._frame_image.isNull():
             return self._frame_image.width(), self._frame_image.height()
         return max(1, self.width()), max(1, self.height())
+
+    def set_cover_regions(self, regions, source_size) -> None:
+        """Vùng sẽ bị che lúc Xuất (pixel video nền cỡ ``source_size``); ``[]`` để tắt lớp phủ."""
+        self._cover_regions = list(regions)
+        self._cover_source = tuple(source_size) if self._cover_regions else (0, 0)
+        self.update()
+
+    def _paint_cover_regions(self, painter: QPainter) -> None:
+        """Lớp phủ XẤP XỈ: Qt không dựng lại được blur của FFmpeg; khung đúng xem bằng 'Khung thật'."""
+        if not self._cover_regions:
+            return
+        area = self.video_rect()
+        view = (area.x(), area.y(), area.width(), area.height())
+        for kind, rect in self._cover_regions:
+            target = QRect(*map_rect(rect, self._cover_source, view))
+            painter.fillRect(target, QColor(128, 128, 128, 170) if kind == "blur" else QColor(0, 0, 0, 255))
+            painter.setPen(QColor("#fbbf24"))
+            painter.drawRect(target.adjusted(0, 0, -1, -1))
+        font = painter.font()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QColor("#fbbf24"))
+        painter.drawText(area.adjusted(8, 6, -8, -6), Qt.AlignLeft | Qt.AlignVCenter, "Vùng che: xấp xỉ (xem đúng bằng 'Khung thật')")
 
     def clear_frame(self) -> None:
         self._frame_image = QImage()
@@ -169,6 +195,7 @@ class VideoPreviewWidget(QWidget):
         painter.fillRect(self.rect(), QColor("#0b1320"))
         if not self._frame_image.isNull():
             painter.drawImage(self.video_rect(), self._frame_image)
+        self._paint_cover_regions(painter)
 
 
 class SubtitleOverlayLabel(QLabel):
@@ -1121,6 +1148,9 @@ class TimelineEditor(QWidget):
                 meta_size = resolve_source_video_size(self._render_meta, None)
                 if meta_size:
                     self.video_widget.set_video_dimensions(*meta_size)
+            self.video_widget.set_cover_regions(
+                cover_preview_regions(self._render_meta, self._probed_video_dims), self._probed_video_dims or (0, 0),
+            )
 
             vocals_wav = self.output_dir / "audio_giong_noi.wav"
             music_wav = self.output_dir / "audio_nhac_nen.wav"
