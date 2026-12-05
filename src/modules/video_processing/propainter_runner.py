@@ -138,11 +138,34 @@ class ProPainterRunner:
         self.subvideo_length = subvideo_length
         self.log_cb = log_cb
 
+    def _stage_base(self) -> Path:
+        """Thư mục gốc chỉ có ký tự ASCII để ProPainter đọc/ghi ảnh.
+
+        OpenCV trên Windows không mở được file nằm trong đường dẫn có ký tự không-ASCII
+        (vd tên thư mục output tiếng Trung), nên không chạy thẳng trên thư mục output.
+        """
+        tmp = Path(tempfile.gettempdir())
+        if str(tmp).isascii():
+            return tmp
+        fallback = self.dir.absolute() / "_stage"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
+
     def __call__(self, frames_dir: Path, mask_path: Path, out_dir: Path, width: int, height: int) -> None:
-        expected = len(list(Path(frames_dir).glob("*.png")))
-        with tempfile.TemporaryDirectory(prefix="pp_out_", dir=str(out_dir.parent)) as tmp:
+        frames = sorted(Path(frames_dir).glob("*.png"))
+        expected = len(frames)
+        with tempfile.TemporaryDirectory(prefix="pp_", dir=str(self._stage_base())) as stage:
+            stage = Path(stage)
+            stage_in = stage / "in"
+            stage_in.mkdir()
+            for f in frames:
+                shutil.copyfile(f, stage_in / f.name)
+            stage_mask = stage / "mask.png"
+            shutil.copyfile(mask_path, stage_mask)
+            stage_out = stage / "out"
+            stage_out.mkdir()
             cmd = build_propainter_command(
-                self.python, self.dir, frames_dir, mask_path, Path(tmp), width, height,
+                self.python, self.dir, stage_in, stage_mask, stage_out, width, height,
                 fp16=self.fp16, subvideo_length=self.subvideo_length,
             )
             if self.log_cb:
@@ -152,7 +175,7 @@ class ProPainterRunner:
             if proc.returncode != 0:
                 tail = "\n".join((proc.stderr or proc.stdout or "").splitlines()[-25:])
                 raise RuntimeError(f"ProPainter lỗi (code {proc.returncode}):\n{tail}")
-            collect_propainter_frames(Path(tmp), expected, out_dir, self.log_cb)
+            collect_propainter_frames(stage_out, expected, out_dir, self.log_cb)
 
 
 # ───────────────────────────── Dán các ô lại ─────────────────────────────
