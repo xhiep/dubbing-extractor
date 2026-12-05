@@ -203,6 +203,19 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên đo hướng "mờ theo timeline sub Việt", nền `924c005`). Chưa sửa code. Mục này thay các khối bên dưới ở điểm trùng.**
+1. Chủ repo đề xuất: bỏ hướng dò thời gian sub gốc, làm mờ theo timeline của text sub Việt. CHỜ chủ repo duyệt plan ở mục 3 trước khi code.
+2. Code hiện tại ĐÃ lấy thời gian từ `segs_vi` (`workflow.py::_retime_cover_events`). Đo bằng ffmpeg 6.1.1 thật (Linux, nền sọc tĩnh, gọi `_apply_subtitle_timing` + `_retime_cover_events` + `render_clean_video`, câu 8–12s, dải truyền tay, KHÔNG chạy detector):
+   - speed 1.0, offset 0: mờ đúng.
+   - speed 1.25: giây gốc 7 bị mờ, giây gốc 11 không mờ → LỖI (`enable` chạy trên thời gian gốc, trước `setpts`).
+   - offset +2s: mờ giây gốc 10–14, tức đi theo sub Việt, không theo sub gốc (đúng/sai tùy ý chủ repo).
+   - 68 câu (>60 khoảng): mờ cả video → LỖI (`video_encoder.py::_build_enable_expr` trả None).
+   - Detector không ra dải nào: `_retime_cover_events` trả [] → không che gì.
+3. Plan đề xuất (thay J1; J3, J4 hoãn):
+   - J1': `workflow.py::step4_cover` / `_retime_cover_events` đổi thời gian sub Việt về thời gian video gốc (`start*video_speed`, `end*video_speed`). Test ffmpeg thật speed 1.0 và 1.25 viết trước, mutation check. Commit `[J1]`.
+   - J2: `video_encoder.py::_build_enable_expr`, `_build_blur_filter`, `_build_blackbar_filter` bỏ nhánh mờ cả video; chia khoảng thành nhiều tầng filter. Test 150 khoảng. Commit `[J2]`.
+4. Câu hỏi đang chờ: (a) khi `subtitle_offset_sec != 0`, mờ theo sub Việt (mặc định đề xuất) hay theo giọng gốc; (b) vị trí dải mờ: giữ detector (mặc định) hay chỉnh tay.
+
 **CẬP NHẬT 2026-12-05 (phiên J0, nền `eed0083`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 0. (cập nhật sau) Windows ĐÃ chạy 18/18 test OK và số đo mốc đã ghi ở 'Số đo MỐC J0 trên Windows' (mục J) — việc 'chạy trên Windows và gửi bảng' ở mục 1 bên dưới ĐÃ XONG, không cần làm lại. Ghi chú: `git am` các patch J0 áp dụng lệch thứ tự (J0d trước J0b/J0c) — nội dung đúng, không cần sửa.
 1. J0 xong ở Linux, giao bằng 3 patch `git am --keep-non-patch` (connector GitHub chỉ có quyền đọc, ghi trả 403 nên không push được; J0a chủ repo đã áp dụng và 11/11 test pass trên Windows). Chủ repo chạy `venv\Scripts\python.exe -m unittest tests.test_sub_detection_fixtures tests.test_sub_detection tests.test_sub_detection_scoring -v` và gửi bảng '[J0c] So do MOC' in ra trên Windows để so với số Linux (font Arial thật có thể cho số khác).
