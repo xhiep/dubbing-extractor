@@ -294,6 +294,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (sau khi chạy U4c trên Windows). Khối này thay khối "phiên U4c" ngay bên dưới ở các điểm trùng.**
+1. U4c trên Windows: 42/44 pass. `test_tab3_...real_export` lỗi dọn thư mục (`WinError 32`) chập chờn (3/5 lần); đã sửa test, CHỜ chạy lại Windows.
+2. `test_tab1_preview_real_ffmpeg_frame_and_srt_save` FAIL (ảnh xem trước rỗng) cả trên `b8c3e2a` (trước U4): lỗi có sẵn, chưa tìm nguyên nhân.
+3. Chủ repo quyết định: KHÔNG sao lưu `dub_timeline.json` trước khi lồng tiếng ghi đè. (Mỗi lượt mới tạo thư mục riêng; chỉ ghi đè khi chạy tiếp lượt dở — theo đọc code.)
+4. Giọng cũng chỉ được dùng lại khi chạy tiếp cùng thư mục (lượt trước chưa hoàn tất).
+5. Còn chờ bấm tay U4 (nhãn giọng cũ, tạo lại giọng khi đổi clip). Sau đó U5.
+
 **CẬP NHẬT 2026-12-06 (phiên U4c). Khối này thay khối "phiên U4b" ngay bên dưới ở các điểm trùng.**
 1. U4b: 33 test OK trên Windows (chủ repo chạy).
 2. U4c: `Clip.voice_text` (lưu trong `dub_timeline.json`), `Clip.voice_stale`; tab Biên tập hiện `[GIỌNG CŨ]` (màu tím), cảnh báo ở khung clip, đếm 'N giọng cũ', lọt bộ lọc 'Chỉ cụm lệch'. Không chặn nút xuất. Timeline tạo trước U4c không có `voice_text` nên không được đánh dấu. Test `tests/test_voice_stale.py` (5) + domain/lồng tiếng OK ở Linux; test giao diện chờ Windows.
