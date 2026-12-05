@@ -18,7 +18,7 @@ from .transcription.translator import translate
 from .transcription.srt_generator import write_srt, parse_srt
 from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import render_clean_video
-from ..utils.render_preview import keep_original_video
+from ..utils.render_preview import keep_original_video, ORIGINAL_STEM
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
@@ -164,6 +164,22 @@ def _apply_subtitle_timing(segments: list, subtitle_timing_scale: float, subtitl
 #  CÁC HÀM STEP RIÊNG LẺ
 # ─────────────────────────────────────────────
 
+def _adopt_downloaded_video(raw_video: Path, out_dir: Path) -> Path:
+    """Chuyển video vừa tải từ `_temp` dùng chung sang output riêng của nó.
+
+    `_temp/raw_video.mp4` là một đường dẫn cố định: xử lý link khác sẽ ghi đè hoặc xoá nó
+    trong lúc video này còn dừng ở điểm duyệt bản dịch. Cùng ổ đĩa nên `shutil.move` chỉ
+    đổi tên. Tên `video_goc.<đuôi>` trùng tên mà bước 4 (`keep_original_video`) tạo, nên
+    bước đó nhận ra đã có và không làm gì thêm.
+    """
+    raw_video, out_dir = Path(raw_video), Path(out_dir)
+    target = out_dir / f"{ORIGINAL_STEM}{raw_video.suffix or '.mp4'}"
+    for old in out_dir.glob(f"{ORIGINAL_STEM}.*"):
+        old.unlink()
+    shutil.move(str(raw_video), str(target))
+    return target
+
+
 def step1_prepare(
     source_input: str,
     log_cb: Optional[Callable[[str], None]] = None,
@@ -195,7 +211,8 @@ def step1_prepare(
     temp_dir = Path(config.get("output_base_dir", "output")) / "_temp"
     temp_dir.mkdir(parents=True, exist_ok=True)
 
-    if is_local_file(source_input):
+    downloaded = not is_local_file(source_input)
+    if not downloaded:
         raw_video = Path(source_input)
         title = raw_video.stem
         _log(f"->  File: {raw_video.name}  ({raw_video.stat().st_size/1024/1024:.1f} MB)")
@@ -210,6 +227,10 @@ def step1_prepare(
     _log(f"✓  Output: {out_dir}")
 
     shutil.copy2(raw_audio, out_dir / "audio_goc.mp3")
+
+    if downloaded:
+        raw_video = _adopt_downloaded_video(raw_video, out_dir)
+        _log(f"✓  Video gốc giữ tại: {raw_video.name}")
 
     return {
         "raw_video": str(raw_video),
