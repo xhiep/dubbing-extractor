@@ -30,6 +30,7 @@
 
 - [ ] K1+K3 (một phần của K; K1 test đã pass Windows 32/32, K3 DONE Linux chờ Windows). DONE ở Linux 2026-12-05 (K1a `169a76d`, K1b `ae4acdc` trong patch; chờ Windows): overlay tab Chỉnh lồng tiếng tính lề/cỡ chữ theo kích thước video GỐC. K2–K7 chưa làm
 - [ ] K-g/K8. Sub Việt xuống dòng khi chữ còn ngắn chưa hợp lý (chủ repo báo 2026-12-05) — g5 ĐÃ TÁI HIỆN BẰNG SỐ ĐO + ĐÃ SỬA ở Linux (K8f-1..3, 2026-12-05); CHỜ chủ repo xác nhận trên Windows. K8a–K8e hạ ưu tiên (video xuất không lỗi); xem mục K (K-g, K8f)
+- [ ] M. Xoá logo/watermark bằng ProPainter (chạy local) — MỚI CÓ PLAN (2026-12-05), chưa code
 
 ## Chi tiết từng phần
 
@@ -194,6 +195,25 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - Quyết định của chủ repo (2026-12-05) về phạm vi tab Chỉnh lồng tiếng: (1) sub Việt CHỈ cần chỉnh LÊN/XUỐNG (mặc định đã căn giữa theo chiều ngang; KHÔNG làm chỉnh ngang, KHÔNG làm kéo-thả ngang); (2) thêm chỉnh CỠ CHỮ. → K3 rút gọn: 2 ô (Vị trí lên/xuống, Cỡ chữ) + nút Đặt lại, đồng bộ HAI CHIỀU với tab Xem trước qua `subtitle_margin_px` và `subtitle_font_size`; bỏ 'kéo-thả overlay'. Hai giá trị này đã được `ExportWorker`/`export_timeline_project` nhận sẵn (`subtitle_font_size`, `subtitle_margin_px`) nên xuất video dùng đúng giá trị đang chỉnh.
 - [x] K8f. DONE ở Linux 2026-12-05 (3 commit `[K8f-1]`, `[K8f-2]`, `[K8f-3]` — xem `git log --oneline`; chờ Windows). Làm: `src/utils/subtitle_overlay.py` (hàm thuần `fitted_overlay_width`, `overlay_edge_padding`, `WRAP_SAFETY_PX=2`); `timeline_editor.py::SubtitleOverlayLabel.fit_to_width` (đo bằng `QFontMetricsF` + `math.ceil`, tự tính chiều cao bằng `boundingRect`, `setFixedSize`), `_text_rect()` thay `contentsRect()` trong `paintEvent`, `_layout_sub_overlay` bỏ `setMaximumWidth`+`adjustSize`. Test: `tests/test_subtitle_overlay_width.py` (8 pure) + `tests/test_subtitle_overlay_fit.py` (9 Qt offscreen, gồm test quét 10–60px). Test viết TRƯỚC và đã thấy FAIL trên code cũ (`2 != 1`). LỖI PHÁT HIỆN GIỮA CHỪNG: bản sửa đầu dùng `QFontMetrics.horizontalAdvance` (int, cắt phần lẻ) → label hẹp hơn chữ <1px → vẫn ngắt oan; đo 4 font × 51 cỡ × 4 câu = 816 ca: ngắt oan 401 ca (49%) với advance int, 0 ca với `ceil(QFontMetricsF)`. MUTATION: đưa lại `adjustSize()` → 3 test fail; đo int thay vì ceil → 49 ca con fail; RIÊNG bỏ `WRAP_SAFETY_PX` (giữ ceil) → test VẪN PASS, nghĩa là biên 2px chưa được test chứng minh cần (chỉ là lớp phòng thủ cho Arial/Windows mà sandbox không đo được). Toàn bộ test: 219, đúng 5 lỗi môi trường cũ (trùng tên với mốc trước khi sửa). Phần này CHỈ sửa overlay trong tab Chỉnh lồng tiếng; video xuất (libass) không đổi. Còn lệch đơn vị /288 và K-b (xem K1/K2) — K8f chưa chữa. (thay K8c khi g5 được xác nhận; K8c cũ chỉ còn dùng nếu K8b cho thấy video xuất cũng ngắt sớm) sửa overlay Qt: bỏ `adjustSize()` của label tự ngắt dòng; tự tính bề rộng = min(`QFontMetrics.horizontalAdvance(text)` + lề + viền, 88% khung), `setFixedWidth`, rồi tính chiều cao bằng `heightForWidth`; chỉ ngắt dòng khi 1 dòng thật sự không vừa 88% khung. Phần tính bề rộng tách thành hàm thuần (không Qt) để unit test; test Qt offscreen: câu ngắn → 1 dòng, câu dài → 2 dòng; kèm mutation check (đưa lại `adjustSize()` → test phải fail). Commit `[K8f]`.
 
+### M. Xoá logo/watermark bằng ProPainter (yêu cầu 2026-12-05) — CHỈ CÓ PLAN, CHƯA CODE
+Yêu cầu của chủ repo: thêm ProPainter vào plan để bỏ logo trong video (ảnh mẫu: tên kênh + logo bilibili ở góc trên phải).
+Điều kiện dùng: logo mẫu là dấu ghi nguồn của người đăng, chỉ dùng cho video của chính mình hoặc đã được chủ kênh đồng ý. Tính năng TẮT mặc định.
+
+Thông tin từ README ProPainter (đọc 2026-12-05, https://raw.githubusercontent.com/sczhou/ProPainter/main/README.md; CHƯA chạy thử):
+- Giấy phép NTU S-Lab License 1.0: chỉ phi thương mại.
+- VRAM fp16: 320x240 = 2G (50 khung) / 3G (80 khung); 640x480 = 6G / 7G; 720x480 = 7G / 8G; 1280x720 = 19G / 25G.
+- Chạy: `python inference_propainter.py --video <video> --mask <mask>`, có `--width --height --fp16 --subvideo_length`.
+=> Giả định máy có 8 GB VRAM (RTX 5060, cần xác nhận): KHÔNG đưa cả khung vào model; chỉ cắt ô quanh logo (<= 640x480), xử lý rồi dán lại.
+
+Thứ tự làm (mỗi mục xong + test pass -> 1 commit `[M0]`, `[M1]`…):
+- [ ] M0. Thử tay NGOÀI app trên đoạn 5–10s của video thật: cắt ô quanh logo, chạy ProPainter, so với FFmpeg `delogo`. Ghi VRAM đỉnh, thời gian mỗi phút video, chất lượng. Không tốt hơn `delogo` rõ rệt hoặc quá chậm thì DỪNG, hỏi chủ repo.
+- [ ] M1. Cài ProPainter vào thư mục + venv RIÊNG, ngoài `venv/` của app (không đổi PyTorch của app; RTX 50 cần PyTorch bản CUDA 12.8). App gọi bằng subprocess; chưa cài thì báo rõ, không crash.
+- [ ] M2. Hàm thuần: ô logo (theo %) -> ô cắt có lề, kích thước chia hết cho 8, nằm trong khung; sinh ảnh mask. Unit test khung ngang và dọc.
+- [ ] M3. Module xử lý: cắt ô -> chạy theo từng đoạn ngắn (tránh hết VRAM/RAM) -> dán lại đúng vị trí, giữ nguyên tiếng, số khung và thời lượng. Test với bộ chạy model giả + ffmpeg thật: ngoài ô logo không đổi.
+- [ ] M4. Nối vào pipeline TRƯỚC bước che sub (`workflow.step4_cover`); giao diện: checkbox (tắt mặc định) + 4 ô vị trí/kích thước, xem trước trên `video_goc`.
+- [ ] M5. Chủ repo chạy video thật trên Windows.
+Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ suốt video không (Bilibili đôi khi đổi vị trí).
+
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
 - [ ] Chạy lại với review_before_dub=False → xác nhận chạy 1 lèo không dừng
@@ -202,6 +222,8 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (thêm phần M vào plan, chưa code). Khối ngay bên dưới (dải che chỉnh tay) vẫn còn hiệu lực.** Việc kế tiếp theo thứ tự: (1) chủ repo bấm tay dải che với video thật; (2) M0 thử ProPainter ngoài app trên máy chủ repo (cần GPU, sandbox không làm được).
 
 **CẬP NHẬT 2026-12-05 (phiên dải che chỉnh tay). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Quyết định của chủ repo (thay mọi plan J1–J6 cũ): dải che NGANG FULL, đặt vừa khít sub gốc, che SUỐT CẢ VIDEO. Chỉ chỉnh vị trí lên/xuống và độ cao. Không dò tự động, không canh theo thời gian sub.
