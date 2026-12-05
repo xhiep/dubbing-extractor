@@ -883,7 +883,7 @@ class TimelineEditor(QWidget):
         self.sub_fontsize_spin.setToolTip("0 = tự động theo độ phân giải video. Cùng giá trị với ô 'Cỡ chữ' ở tab Xem trước.")
         self.sub_fontsize_spin.valueChanged.connect(self._on_sub_style_changed)
 
-        self.sub_style_reset_btn = QPushButton("Đặt lại vị trí & cỡ chữ")
+        self.sub_style_reset_btn = QPushButton("Đặt lại vị trí && cỡ chữ")
         self.sub_style_reset_btn.setAccessibleName("Đặt lại vị trí và cỡ chữ phụ đề")
         self.sub_style_reset_btn.clicked.connect(self._reset_sub_style)
 
