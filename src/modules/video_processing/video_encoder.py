@@ -55,6 +55,46 @@ def _blur_band_filter(top_y: int, band_h: int, blur_power: int) -> tuple[str, st
 def _blackbar_band_filter(top_y: int, band_h: int) -> tuple[str, str]:
     return f"[0:v]drawbox=x=0:y={top_y}:w=iw:h={band_h}:color=black:t=fill[vcov]", "[vcov]"
 
+def clamp_band(frame_height: int, band: Tuple[int, int]) -> Tuple[int, int]:
+    """Ép dải che ``(top_y, bottom_y)`` nằm trong khung."""
+    top_y = max(0, min(int(band[0]), frame_height - 2))
+    bottom_y = max(top_y + 1, min(int(band[1]), frame_height - 1))
+    return top_y, bottom_y
+
+
+def build_cover_chains(
+    mode: str,
+    band: Optional[Tuple[int, int]],
+    blur_power: int,
+    top_box: Optional[Tuple[int, int, int, int]],
+    has_text_image: bool,
+) -> Tuple[List[str], str]:
+    """Các đoạn filter_complex che sub gốc / ô đen, dùng chung cho video xuất và 'Khung thật'.
+
+    ``band`` đã qua :func:`clamp_band`; ảnh chữ trên ô đen (nếu có) là input số 1.
+    Trả ``(các đoạn, nhãn đầu ra)``; không có gì để che thì ``([], "[0:v]")``.
+    """
+    chains: List[str] = []
+    current = "[0:v]"
+    if mode != "none" and band is not None:
+        top_y, bottom_y = band
+        band_h = bottom_y - top_y + 1
+        if mode == "blackbar":
+            cover_chain, current = _blackbar_band_filter(top_y, band_h)
+        else:
+            power = max(1, min(10, int(blur_power or 4)))
+            cover_chain, current = _blur_band_filter(top_y, band_h, power)
+        chains.append(cover_chain)
+    if top_box is not None:
+        x, y, box_w, box_h = top_box
+        chains.append(f"{current}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[vtop]")
+        current = "[vtop]"
+        if has_text_image:
+            chains.append(f"{current}[1:v]overlay={x}:{y}[vtxt]")
+            current = "[vtxt]"
+    return chains, current
+
+
 def _atempo_chain(speed: float) -> str:
     speed = max(0.5, min(100.0, float(speed)))
     parts = []
@@ -182,8 +222,7 @@ def render_clean_video(
             _copy_video_passthrough(src, dst, log_cb, speed)
             return meta
     else:
-        top_y = max(0, min(int(band[0]), h - 2))
-        bottom_y = max(top_y + 1, min(int(band[1]), h - 1))
+        top_y, bottom_y = clamp_band(h, band)
         meta.update({
             "applied": True,
             "subtitle_top_y": top_y,
@@ -214,21 +253,9 @@ def render_clean_video(
     def _make_cmd(use_nvenc: bool) -> tuple[list, str]:
         enc_args, label = _build_enc_args(use_nvenc)
         sped_up = abs(speed - 1.0) > 0.001
-        chains, current = [], "[0:v]"
-        if effective_mode != "none":
-            band_h = bottom_y - top_y + 1
-            if effective_mode == "blackbar":
-                cover_chain, current = _blackbar_band_filter(top_y, band_h)
-            else:
-                cover_chain, current = _blur_band_filter(top_y, band_h, power)
-            chains.append(cover_chain)
-        if top_box is not None:
-            x, y, box_w, box_h = top_box
-            chains.append(f"{current}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[vtop]")
-            current = "[vtop]"
-        if text_image is not None:
-            chains.append(f"{current}[1:v]overlay={top_box[0]}:{top_box[1]}[vtxt]")
-            current = "[vtxt]"
+        chains, current = build_cover_chains(
+            effective_mode, (top_y, bottom_y), power, top_box, text_image is not None,
+        )
         if sped_up:
             chains.append(f"{current}setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]")
             current = "[vout]"

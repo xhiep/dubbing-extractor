@@ -24,6 +24,14 @@ def cover_at_export_enabled(meta) -> bool:
     return isinstance(meta, dict) and meta.get("cover_at_export") is True
 
 
+def cover_geometry(settings: dict, width: int, height: int):
+    """``(mode, band, top_box)`` tính bằng pixel cho video nền cỡ ``width`` x ``height``."""
+    mode = settings["cover_mode"]
+    band = None if mode == "none" else band_from_percent(height, settings["band_bottom_pct"], settings["band_height_pct"])
+    top_box = None if settings["top_box_pct"] is None else top_box_from_percent(width, height, *settings["top_box_pct"])
+    return mode, band, top_box
+
+
 def _cache_key(video: Path, dims: tuple[int, int], settings: dict, band, top_box) -> dict:
     stat = video.stat()
     return {
@@ -70,9 +78,7 @@ def ensure_covered_video(
         from ..modules.video_processing.ffmpeg_wrapper import get_dims as dims
 
     width, height = dims(video_path)
-    mode = settings["cover_mode"]
-    band = None if mode == "none" else band_from_percent(height, settings["band_bottom_pct"], settings["band_height_pct"])
-    top_box = None if settings["top_box_pct"] is None else top_box_from_percent(width, height, *settings["top_box_pct"])
+    mode, band, top_box = cover_geometry(settings, width, height)
     if band is None and top_box is None:
         return video_path
 
