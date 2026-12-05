@@ -16,6 +16,7 @@ from ..modules.video_processing.subtitle_burner import (
     burn_subtitle,
     compute_subtitle_layout,
 )
+from .cover_at_export import cover_at_export_enabled, ensure_covered_video
 from .model import Clip, Project
 
 
@@ -225,6 +226,10 @@ def export_timeline_project(
     plans = build_export_plans(project, dub_dir)
     if not plans:
         raise ValueError("Timeline lồng tiếng không có clip nào đang bật.")
+
+    if cover_at_export_enabled(cover_meta):
+        # Video nền chưa che sub gốc: che ở đây (một lần, có cache) rồi trộn giọng/ghi sub lên bản đã che.
+        video_path = ensure_covered_video(video_path, out_dir, cover_meta, log_cb=log_cb)
 
     clip_by_id = {c.id: c for t in project.tracks for c in t.clips}
     placements: list[tuple[Path, float]] = []
