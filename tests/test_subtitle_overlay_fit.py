@@ -108,7 +108,7 @@ class EditorLayoutOverlayTests(unittest.TestCase):
         editor._layout_sub_overlay()
         self.assertEqual(_line_count(editor.sub_overlay), 1)
 
-    def test_sentence_that_fits_88_percent_not_wrapped_in_real_layout(self):
+    def test_sentence_that_fits_libass_width_not_wrapped_in_real_layout(self):
         for frame_w, frame_h in ((640, 360), (800, 450), (360, 640)):
             with self.subTest(frame=(frame_w, frame_h)):
                 editor = self._editor(frame_w, frame_h)
@@ -116,10 +116,12 @@ class EditorLayoutOverlayTests(unittest.TestCase):
                 editor._layout_sub_overlay()
                 fm = QFontMetrics(editor.sub_overlay._custom_font)
                 pad = overlay_edge_padding(editor.sub_overlay._outline_px)
-                fits = fm.horizontalAdvance(MEDIUM) + 2 * pad <= int(frame_w * 0.88)
+                # Trần dòng = bề rộng chữ của libass (lề trái/phải 10/384), cộng lề chừa cho viền.
+                text_width = int(frame_w * 364 / 384)
+                fits = fm.horizontalAdvance(MEDIUM) + WRAP_SAFETY_PX <= text_width
                 if fits:
                     self.assertEqual(_line_count(editor.sub_overlay), 1)
-                self.assertLessEqual(editor.sub_overlay.width(), max(80, int(frame_w * 0.88)))
+                self.assertLessEqual(editor.sub_overlay.width(), text_width + 2 * pad)
 
     def test_overlay_is_centered_and_stays_inside_frame(self):
         editor = self._editor(640, 360)

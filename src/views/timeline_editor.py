@@ -52,7 +52,7 @@ from ..modules.tts.voicestudio_engine import (
     synthesize_speech as synthesize_voicestudio_speech,
 )
 from ..modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
-from ..modules.video_processing.subtitle_burner import compute_subtitle_layout
+from ..modules.video_processing.subtitle_burner import compute_subtitle_layout, project_layout_to_frame
 from ..timeline.commands import (
     CommandStack,
     make_add_marker_command,
@@ -177,6 +177,7 @@ class SubtitleOverlayLabel(QLabel):
         self._outline_color = QColor("#000000")
         self._outline_px = 2
         self._custom_font: QFont | None = None
+        self._clip_rect: QRect | None = None
 
     def set_colors(self, text_color: str = "#ffffff", outline_color: str = "#000000") -> None:
         self._text_color = QColor(text_color or "#ffffff")
@@ -191,6 +192,12 @@ class SubtitleOverlayLabel(QLabel):
             f"QLabel#videoSubtitle {{ background:transparent; font-family:'{family}'; "
             f"font-size:{font.pixelSize()}px; font-weight:700; }}"
         )
+
+    def set_clip_rect(self, rect: QRect | None) -> None:
+        """Chỉ vẽ trong ``rect`` (tọa độ label). Chữ bị đẩy ra ngoài video thì video xuất cũng không có."""
+        if rect != self._clip_rect:
+            self._clip_rect = rect
+            self.update()
 
     def _edge_padding(self) -> int:
         return overlay_edge_padding(self._outline_px)
@@ -225,6 +232,8 @@ class SubtitleOverlayLabel(QLabel):
         p = QPainter(self)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.setFont(self._custom_font or self.font())
+        if self._clip_rect is not None:
+            p.setClipRect(self._clip_rect)
         rect = self._text_rect()
         flags = Qt.AlignCenter | Qt.TextWordWrap
         r = max(1, self._outline_px)
@@ -237,6 +246,19 @@ class SubtitleOverlayLabel(QLabel):
                     p.drawText(rect.translated(ox, oy), flags, txt)
         p.setPen(self._text_color)
         p.drawText(rect, flags, txt)
+
+
+def _pixel_size_for_cell(font: QFont, cell_px: float) -> int:
+    """``QFont.pixelSize`` sao cho ascent + descent = ``cell_px``.
+
+    libass hiểu FontSize là chiều cao ô chữ (ascent + descent), còn Qt hiểu pixelSize là cỡ em
+    (Arial: ô chữ ≈ 1.117 em), nên đặt thẳng pixelSize = FontSize sẽ ra chữ to hơn video xuất.
+    """
+    probe = QFont(font)
+    probe.setPixelSize(200)
+    metrics = QFontMetricsF(probe)
+    ratio = (metrics.ascent() + metrics.descent()) / 200
+    return max(1, int(round(cell_px / ratio)))
 
 
 class ClipListModel(QAbstractListModel):
@@ -1570,44 +1592,34 @@ class TimelineEditor(QWidget):
         w = max(1, vr.width())
         h = max(1, vr.height())
         meta = self._render_meta or {}
-        top_y = meta.get("subtitle_top_y")
-        bottom_y = meta.get("subtitle_bottom_y")
-
-        if top_y is not None or bottom_y is not None:
-            source = resolve_source_video_size(meta, self._probed_video_dims)
-            # Chiều cao video GỐC (subtitle_*_y đo trên đó), không phải khung proxy đang phát (K-b).
-            src_h = source[1] if source else int(self.video_widget.video_dimensions()[1] or 720)
-            layout = compute_subtitle_layout(
-                src_h,
-                top_y,
-                bottom_y,
-                font_scale=self._sub_font_scale,
-                font_size_override=self._sub_font_size,
-                margin_offset=self._sub_margin_px,
-            )
-            scale_y = h / max(1, src_h)
-            px = max(11, int(round(layout["font_size"] * scale_y)))
-            margin_v = max(4, min(int(h * 0.45), int(round(layout["margin_v"] * scale_y))))
-        else:
-            if self._sub_font_size > 0:
-                px = max(11, int(round(self._sub_font_size * h / 720.0)))
-            else:
-                px = max(12, int(round(h * 0.055 * max(0.5, self._sub_font_scale))))
-            base_margin = max(12, int(round(h * 0.06)))
-            scaled_offset = int(round(self._sub_margin_px * h / 720.0))
-            margin_v = max(4, min(int(h * 0.45), base_margin + scaled_offset))
+        source = resolve_source_video_size(meta, self._probed_video_dims)
+        # Chiều cao video GỐC (subtitle_*_y đo trên đó), không phải khung proxy đang phát (K-b).
+        src_h = source[1] if source else int(self.video_widget.video_dimensions()[1] or 720)
+        # Cùng công thức với video xuất (burn_subtitle), rồi đổi đơn vị libass ra pixel khung đang xem.
+        layout = compute_subtitle_layout(
+            src_h,
+            meta.get("subtitle_top_y"),
+            meta.get("subtitle_bottom_y"),
+            font_scale=self._sub_font_scale,
+            font_size_override=self._sub_font_size,
+            margin_offset=self._sub_margin_px,
+        )
+        view = project_layout_to_frame(layout, w, h)
 
         font = QFont(self._sub_font_name)
-        font.setPixelSize(px)
         font.setBold(True)
+        font.setPixelSize(_pixel_size_for_cell(font, view["font_cell_px"]))
         self.sub_overlay.set_overlay_font(font)
-        self.sub_overlay._outline_px = max(1, min(4, px // 9))
+        self.sub_overlay._outline_px = max(1, min(6, int(round(view["outline_px"]))))
 
-        max_w = max(80, int(w * 0.88))
-        self.sub_overlay.fit_to_width(max_w)
+        pad = overlay_edge_padding(self.sub_overlay._outline_px)
+        self.sub_overlay.fit_to_width(int(view["wrap_width_px"]) + 2 * pad)
 
-        x = vr.x() + max(0, (w - self.sub_overlay.width()) // 2)
-        y = vr.y() + max(0, h - self.sub_overlay.height() - margin_v)
+        x = vr.x() + (w - self.sub_overlay.width()) // 2
+        # MarginV tính tới đáy ô chữ, nên label thấp hơn thêm đúng phần lề chừa cho viền.
+        y = vr.y() + h - int(round(view["margin_bottom_px"])) - self.sub_overlay.height() + pad
+        frame = QRect(vr.x() - x, vr.y() - y, w, h)
+        self.sub_overlay.set_clip_rect(frame)
         self.sub_overlay.move(x, y)
         self.sub_overlay.raise_()
 

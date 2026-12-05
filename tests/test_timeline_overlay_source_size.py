@@ -5,9 +5,9 @@ Lỗi cũ: ``_layout_sub_overlay`` đọc khóa ``video_h`` (không tồn tại;
 (``VideoPreviewWidget._on_video_frame`` ghi đè ``_video_size``) trong khi ``subtitle_top_y/bottom_y``
 là pixel video gốc, nên lề và cỡ chữ bị tính theo sai chiều cao.
 
-Số kỳ vọng tính tay (công thức hiện có, K1 KHÔNG đổi đơn vị): video 1080p, bottom_y=1000
--> margin_v = min(max(28, 1080-1000+18), 0.22*1080) = 98; khung hiển thị cao 360 (tỉ lệ 1/3)
--> khoảng cách tới đáy = round(98/3) = 33px. Nếu bị tính theo 480: margin 28, tỉ lệ 3/4 -> 21px.
+Số kỳ vọng tính tay (đơn vị libass h/288, K2): video 1080p, bottom_y=1000 -> margin_v =
+min(max(28, 1080-1000+18), 0.22*1080) = 98; khung hiển thị cao 360 -> 98*360/288 = 122.5px.
+Nếu bị tính theo proxy 480: margin_v 28 -> 35px.
 """
 import json
 import shutil
@@ -18,12 +18,20 @@ import unittest
 from pathlib import Path
 
 from PySide6.QtCore import QRect, QSize
+from PySide6.QtGui import QFontMetricsF
 from PySide6.QtWidgets import QApplication
 
+from src.utils.subtitle_overlay import overlay_edge_padding
 from src.views.timeline_editor import TimelineEditor
 
 FRAME_W, FRAME_H = 640, 360
 PROXY = QSize(854, 480)
+
+
+def _text_gap_to_bottom(editor: TimelineEditor) -> int:
+    """Từ đáy khung tới đáy ô chữ (bỏ lề chừa cho viền)."""
+    o = editor.sub_overlay
+    return FRAME_H - (o.y() + o.height() - overlay_edge_padding(o._outline_px))
 
 
 def _dispose_editor(editor: TimelineEditor, app: QApplication) -> None:
@@ -59,31 +67,26 @@ class OverlaySourceSizeTests(unittest.TestCase):
         editor.sub_overlay.setText("Chào mọi người nhé.")
         return editor
 
-    @staticmethod
-    def _gap_to_bottom(editor: TimelineEditor) -> int:
-        o = editor.sub_overlay
-        return FRAME_H - (o.y() + o.height())
-
     def test_margin_uses_source_height_from_step5_export_keys(self):
         editor = self._editor(
             {"video_width": 1920, "video_height": 1080, "subtitle_top_y": 930, "subtitle_bottom_y": 1000}
         )
         editor._layout_sub_overlay()
-        self.assertEqual(self._gap_to_bottom(editor), 33)
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
 
-    def test_font_override_scales_from_source_height_not_proxy(self):
+    def test_auto_font_size_comes_from_source_height_not_proxy(self):
         editor = self._editor(
             {"video_width": 1920, "video_height": 1080, "subtitle_top_y": 930, "subtitle_bottom_y": 1000}
         )
-        editor._sub_font_size = 40
         editor._layout_sub_overlay()
-        # 40 * (360/1080) = 13.3 -> 13; tính theo proxy 480 sẽ ra 30.
-        self.assertEqual(editor.sub_overlay._custom_font.pixelSize(), 13)
+        # font = int(1080*0.030) = 32 -> ô chữ 32*360/288 = 40px; theo proxy 480 (font 14) sẽ ra 17.5px.
+        fm = QFontMetricsF(editor.sub_overlay._custom_font)
+        self.assertAlmostEqual(fm.ascent() + fm.descent(), 40, delta=1.5)
 
     def test_probed_size_is_used_when_meta_has_no_dimensions(self):
         editor = self._editor({"subtitle_top_y": 930, "subtitle_bottom_y": 1000}, probed=(1920, 1080))
         editor._layout_sub_overlay()
-        self.assertEqual(self._gap_to_bottom(editor), 33)
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
 
     def test_meta_dimensions_win_over_probed(self):
         editor = self._editor(
@@ -91,14 +94,14 @@ class OverlaySourceSizeTests(unittest.TestCase):
             probed=(854, 480),
         )
         editor._layout_sub_overlay()
-        self.assertEqual(self._gap_to_bottom(editor), 33)
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
 
     def test_no_dimension_info_keeps_old_fallback_to_widget_size(self):
         """Không có thông tin nào về video gốc: giữ hành vi cũ (dùng kích thước widget), không crash."""
         editor = self._editor({"subtitle_top_y": 430, "subtitle_bottom_y": 470})
         editor._layout_sub_overlay()
-        # src_h = 480 (widget): margin = min(max(28, 480-470+18), 105) = 28 -> 28 * 360/480 = 21
-        self.assertEqual(self._gap_to_bottom(editor), 21)
+        # src_h = 480 (widget): margin_v = min(max(28, 480-470+18), 105) = 28 -> 28 * 360/288 = 35
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 35, delta=1)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "cần ffmpeg để tạo video thật")
@@ -147,8 +150,7 @@ class LoadPathSourceSizeTests(unittest.TestCase):
             editor.video_widget._video_size = QSize(PROXY)  # khung proxy ghi đè khi phát
             editor.sub_overlay.setText("Chào mọi người nhé.")
             editor._layout_sub_overlay()
-            o = editor.sub_overlay
-            self.assertEqual(FRAME_H - (o.y() + o.height()), 33)
+            self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
             _dispose_editor(editor, self.app)
 
     def test_missing_video_file_takes_size_from_meta(self):
