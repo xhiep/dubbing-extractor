@@ -34,6 +34,10 @@
 
 ## Chi tiết từng phần
 
+### N. Bôi đen mép trên video để che logo (yêu cầu 2026-12-05) — code xong, chờ Windows
+- [x] `cover_band.top_box_from_percent`, `render_clean_video(top_box)`, `step4_cover/process_video(top_box_pct)`, xem trước, giao diện + config `top_box_*` (mặc định tắt, dải full ngang cao 8%). Test `tests/test_top_box.py` (10). Commit `a066173`.
+- [ ] Chủ repo chạy thật trên Windows.
+
 ### L. Gộp tab 'Xem trước' vào 'Biên tập video' + lưu thiết lập (2026-12-05) — DONE
 - [x] L1. Tự lưu thiết lập khi đổi và khi đóng app; nhớ Snap/Ripple/Hiện phụ đề.
 - [x] L2. Một tab 'Biên tập video'; thiết lập vùng che ở cột phải, cửa sổ 'Xem vùng che', nút 'Mở thư mục output'.
@@ -228,6 +232,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên phần N, commit `a066173`). Không có code dở. Khối này là việc hiện hành; khối gỡ ProPainter bên dưới vẫn còn hiệu lực.**
+1. N xong ở Linux, CHƯA chạy Windows. 344 test, cùng 5 lỗi môi trường cũ; `python main.py` offscreen không traceback.
+2. Chủ repo: `git pull`, tab 'Biên tập video' -> tick 'Bôi đen mép trên (che logo)' -> 'Xem vùng che' -> chỉnh 3 ô cho khít logo -> Xử lý video ngắn -> xem video xuất. Chạy test: `venv\Scripts\python.exe -m unittest tests.test_top_box tests.test_cover_band`.
+3. Hạn chế: (a) đổi ô đen trong lúc đang dừng để duyệt bản dịch KHÔNG có tác dụng (`_continue_after_review` dùng `_pending_options` chụp lúc bấm Xử lý; dải mờ cũng vậy) — nếu cần thì sửa ở hàm đó; (b) video đã xuất xong muốn đổi phải xử lý lại; (c) ô đen đứng yên một chỗ; (d) cột phải tab Biên tập tràn ngang 7px ở 1440x900, đo trước và sau N như nhau.
+
 **CẬP NHẬT 2026-12-05 (phiên gỡ ProPainter, commit `a0db51e`). Không có code dở. Khối này là việc hiện hành; MỌI mục về ProPainter/M0–M5 ở các khối dưới đã HUỶ.**
 1. Đã gỡ: `modules/video_processing/propainter_runner.py`, `utils/inpaint_regions.py`, `utils/logo_removal.py`, `scripts/install_propainter.ps1`, 10 file test; `workflow.py`, `qt_app.py`, `preview_helpers.py`, `config.py` trở về đúng trạng thái trước M (`a7cab21`). Làm mờ / thanh đen / giữ sub giữ nguyên. `.gitignore` vẫn bỏ qua `tools/`.
 2. Test mới `tests/test_legacy_cover_mode.py` (2): config cũ `cover_mode=propainter` -> làm mờ.
@@ -407,6 +416,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Thêm bộ lọc hình mới vào bước render phải xét cả nhánh passthrough (không che, tốc độ 1.0) và ánh xạ audio; test ma trận mọi chế độ che x tốc độ.
 📝 Gỡ một tính năng nằm trong dải commit liền nhau: xác nhận dải chỉ chứa tính năng đó rồi khôi phục file về mốc trước nó, ít sót hơn xoá tay. Giá trị config cũ trỏ tới tính năng đã gỡ phải có test đường lùi.
 📝 Công cụ dùng OpenCV trên Windows không đọc được đường dẫn không-ASCII; tên video/thư mục output của app thường là tiếng Trung/Việt nên mọi tiến trình ngoài đọc ảnh bằng cv2 phải chạy trên thư mục tạm ASCII. Test phải dùng tên thư mục tiếng Trung thật. Mỗi lần sửa một lỗi môi trường thật chỉ lộ lỗi kế tiếp: đừng báo xong trước khi chạy thật trên máy chủ repo.
 📝 Tiến trình con chạy với `cwd` khác gốc dự án thì mọi đường dẫn truyền vào phải tuyệt đối; bộ chạy giả không đổi cwd nên không bắt được — test phải chdir và kiểm `os.path.isabs` trên lệnh thật gửi đi. Chuỗi lệnh `git commit && ...` dừng im lặng khi thiếu git identity: luôn `git log` kiểm tra sau khi commit.
