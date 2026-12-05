@@ -322,6 +322,12 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên F2-Tải, commit `5907c90`). Không có code dở. Khối này đứng trên khối 'phiên U6d-4b'.**
+1. Chủ repo báo: bấm 'Tải' ra video/sub của link 1 thay vì link 2. Tái hiện bằng test (lượt 2 đang tạo giọng): `_load` ưu tiên `last_render_dir`, mà giá trị này chỉ ghi khi lượt chạy XONG (`qt_app._complete`). Đã sửa: `qt_app._on_partial_timeline` ghi `last_render_dir` ngay. `tests/test_partial_timeline_wiring.py` 13/13 (Linux, 2 test mới đã thấy FAIL trước khi sửa). CHƯA chạy Windows.
+2. CÒN HỞ (chưa sửa): lượt mới dừng ở bảng duyệt bản dịch, hoặc lỗi/bị tắt TRƯỚC khi có bản dở đầu tiên -> 'Tải' vẫn ra video trước. Muốn đóng: `workflow.process_video` phải báo thư mục output ngay khi tạo (callback mới). Chưa xác nhận chủ repo gặp đúng kịch bản nào.
+3. U7 CHƯA CODE (mới đọc code). Ghi chú: golden cũ `tests/test_subtitle_burn_golden.py` chỉ so sub; U7 cần đi qua `TimelineEditor.load_path` (vùng che + sub) so với `export_timeline_project(burn_sub=True)`. Linux: gói `imageio-ffmpeg` có sẵn FFmpeg 7.0.2, đưa vào PATH thì không cần shim `-/filter_complex`.
+📝 Lesson learned: trạng thái 'thư mục đang làm việc' phải ghi lúc lượt BẮT ĐẦU sinh dữ liệu, không phải lúc xong; test nối tín hiệu cần cả ca người dùng bấm nút tay sau khi tự nạp.
+
 **CẬP NHẬT 2026-12-06 (phiên U6d-4b). Đứng trên khối 'phiên U6d-2..4'.**
 1. Chủ repo bấm tay U6 lần 1: KHÔNG thấy bản dở vì tab Biên tập đã nạp timeline cũ -> sửa ở U6d-4b. Phải bấm lại (cần khởi động lại app để nhận code mới; lượt đang chạy sẽ dừng, chạy lại tiếp từ checkpoint).
 2. Mốc ghi bản dở: câu 1, rồi mỗi 50 câu (50, 100, …), trừ câu cuối. Tab Biên tập KHÔNG tự bật lên: người dùng tự bấm tab. Dòng `status` của cửa sổ chính nằm ở trang 'Xử lý' (không hiện ở trang Nhật ký).
