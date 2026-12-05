@@ -419,6 +419,10 @@ def step5_export(
     video_speed: float = 1.0,
     cover_mode: str = "blur",
     log_cb: Optional[Callable[[str], None]] = None,
+    band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
+    band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
+    top_box_pct: Optional[tuple] = None,
+    top_box_text: str = "",
 ) -> Optional[str]:
     """Export SRT subtitle file, script, bilingual reference, and render metadata.
 
@@ -442,6 +446,10 @@ def step5_export(
         video_speed: Video speed multiplier
         cover_mode: Cover mode used
         log_cb: Optional callback function for logging progress
+        band_bottom_pct: Gap between the cover band and the bottom edge, % of height
+        band_height_pct: Cover band height, % of video height
+        top_box_pct: (left%, width%, height%) black box at the top edge, or None
+        top_box_text: Text drawn on that box; blank for a plain box
 
     Returns:
         Path to SRT file if successful, None if no segments to export
@@ -480,6 +488,10 @@ def step5_export(
                 "subtitle_margin_px": subtitle_margin_px,
                 "srt_max_chars_per_line": srt_max_chars_per_line,
                 "blur_power": blur_power,
+                "band_bottom_pct": band_bottom_pct,
+                "band_height_pct": band_height_pct,
+                "top_box_pct": None if top_box_pct is None else list(top_box_pct),
+                "top_box_text": top_box_text,
             },
             ensure_ascii=False,
             indent=2,
@@ -766,6 +778,8 @@ def process_video(
                 blur_power=blur_power,
                 subtitle_offset_sec=subtitle_offset_sec, subtitle_timing_scale=subtitle_timing_scale,
                 video_speed=video_speed, cover_mode=cover_mode, log_cb=log_cb,
+                band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
+                top_box_pct=top_box_pct, top_box_text=top_box_text,
             )
             state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)
