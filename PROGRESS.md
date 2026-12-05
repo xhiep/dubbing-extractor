@@ -34,9 +34,9 @@
 
 ## Chi tiết từng phần
 
-### N. Bôi đen mép trên video để che logo (yêu cầu 2026-12-05) — code xong, chờ Windows
+### N. Bôi đen mép trên video để che logo (yêu cầu 2026-12-05) — DONE
 - [x] `cover_band.top_box_from_percent`, `render_clean_video(top_box)`, `step4_cover/process_video(top_box_pct)`, xem trước, giao diện + config `top_box_*` (mặc định tắt, dải full ngang cao 8%). Test `tests/test_top_box.py` (10). Commit `a066173`.
-- [ ] Chủ repo chạy thật trên Windows.
+- [x] Chủ repo báo 'test ok' (2026-12-05, không kèm log).
 
 ### L. Gộp tab 'Xem trước' vào 'Biên tập video' + lưu thiết lập (2026-12-05) — DONE
 - [x] L1. Tự lưu thiết lập khi đổi và khi đóng app; nhớ Snap/Ripple/Hiện phụ đề.
@@ -231,6 +231,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (chủ repo báo test ok sau phần N). Không có code dở. Khối này là việc hiện hành.**
+1. N DONE (chủ repo báo ok, không kèm log; không rõ các mục J/I/E1/K và 5 mục end-to-end đã được thử chưa -> giữ nguyên chưa tick).
+2. Việc code kế tiếp nếu được yêu cầu: D7 (nhánh mới tách từ `main`, trình plan trước).
+3. Nhánh feature chưa gộp phần gỡ ProPainter và N vào `main`; chỉ gộp khi chủ repo yêu cầu.
 
 **CẬP NHẬT 2026-12-05 (phiên phần N, commit `a066173`). Không có code dở. Khối này là việc hiện hành; khối gỡ ProPainter bên dưới vẫn còn hiệu lực.**
 1. N xong ở Linux, CHƯA chạy Windows. 344 test, cùng 5 lỗi môi trường cũ; `python main.py` offscreen không traceback.
