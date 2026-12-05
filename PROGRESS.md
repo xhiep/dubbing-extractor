@@ -15,9 +15,10 @@
 - [ ] A. translator.py — tách câu + timing thật + dấu câu cuối
 - [x] B. audio_dubber.py — tắt auto tăng tốc TTS
 - [x] C. qt_app.py — điểm dừng review (bật/tắt) + sửa lỗi "Tải" timeline
-- [ ] D. Dọn code UI Tkinter chết
-- [ ] E. Xuất/nhập bản dịch + sửa UI + không gộp câu
-- [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (video 1) khi đã xử lý video 2
+- [x] D. Dọn code UI Tkinter chết — D1–D4 đã vào `main` (merge df0b733, 2026-12-05); còn D7 (Tkinter sót trong `machine_status.py`, `preview_helpers.py`, tài liệu) chưa làm
+- [ ] E. Xuất/nhập bản dịch + sửa UI + không gộp câu (chỉ còn E1 chờ Windows)
+- [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ: F1 DONE; F2 hoãn (không tái hiện được)
+- [x] H. Dịch thủ công bằng Gemini khi Google 429 (H1a, H1b, H2 DONE, đã test tay trên Windows)
 
 ## Chi tiết từng phần
 
@@ -50,12 +51,14 @@
 - [x] Xóa code chết trùng trong StudioWindow — xóa khối 241 dòng (11 hàm trong prompt + `_timeline_output_dir`) và 8 import thừa (`json, QUrl, QAudioOutput, QMediaPlayer, QVideoWidget, QTableWidget, QTableWidgetItem, extract_local_preview_frame`); grep xác nhận không nơi nào ngoài khối dùng; `py_compile` + `pyflakes` sạch; 22 test UI (test_qt_app, test_all_tabs_ui, test_timeline_editor_ui, chạy offscreen với stub winsound/torch/whisper) cho kết quả TRÙNG baseline: 20 pass + 2 lỗi môi trường Linux (`os.startfile`, ffmpeg `-/filter_complex`)
 - Commit(s) liên quan: C1 "[C] timeline editor: thông báo rõ khi thiếu dub_timeline.json..."; C2 "[C] qt_app: xóa code chết trùng lặp trong StudioWindow..." (xem SHA bằng `git log --oneline`); C3 c255ba3 + e2db1bb; C4 ff71032 (review_table.py), 97e3139 (bảng review), 23e90c9 (Tiếp tục lưu bản đã sửa)
 
-### D. Dọn UI Tkinter chết
-- [ ] Kiểm tra components/theme.py và src/types/ có dùng thật không
-- [ ] Search toàn repo xác nhận không còn nơi nào import các file sắp xóa
-- [ ] Xóa theo nhóm nhỏ + test `python main.py` sau mỗi nhóm (xem danh sách nhóm trong prompt_thuc_thi.md mục D)
-- [ ] Rút gọn main.py sau khi xóa launch_gui()
-- Commit(s) liên quan:
+### D. Dọn UI Tkinter chết — làm ở nhánh `chore/cleanup-dead-ui`, ĐÃ GỘP vào nhánh feature
+- Trạng thái (ghi 2026-12-05 từ git, CHƯA chạy test nhánh này): nhánh `origin/chore/cleanup-dead-ui` đã có 4 commit: D1 4f75edd (xóa `src/controllers/`, `helpers/{event_handlers,pipeline_helpers,state_helpers}.py`, `src/types/`), D2 7e002e6 (xóa 4 view Tkinter, `views/__init__.py` chỉ còn docstring), D3 b9a5b85 (xóa components Tkinter + `demo_ui_components.py`), D4 8d045b3 (`main.py` bỏ `launch_gui()` + `_apply_ttk_theme()`).
+- [x] `components/theme.py` ĐƯỢC dùng thật (`machine_status.py` import `.theme`) → giữ. `src/types/` không còn nơi nào tham chiếu → đã xóa ở D1.
+- [x] Xóa theo nhóm D1–D4, mỗi nhóm 1 commit; `main.py` đã rút gọn chỉ còn `launch_qt()`.
+- [x] D5. Kiểm chứng trên cây đã gộp (2026-12-05, Linux): 196 test, đúng 5 lỗi môi trường cũ; grep không còn code nào import module đã xóa (chỉ còn nhắc trong tài liệu `CLAUDE.md`, `AGENTS.md`, `.planning/`). CHƯA mở app thật (`python main.py`) trên Windows.
+- [x] D6. Đã gộp vào `main`: PR #4 (feature, merge 39eccb2) rồi `chore/cleanup-dead-ui` (merge df0b733). Kiểm tra trên GitHub (2026-12-05, Linux): 0 file chết còn trên `main`, `main.py` hết `launch_gui`, 196 test = đúng 5 lỗi môi trường cũ.
+- [ ] D7. Còn sót Tkinter (phát hiện khi gộp, chưa xử lý): `src/components/machine_status.py` còn `class MachineStatusPanel(tk.Frame)` và `import tkinter`, `src/helpers/preview_helpers.py` còn `import tkinter as tk`; `qt_app.py` chỉ dùng `collect_machine_status`. Tài liệu `CLAUDE.md` (dòng 26) và `AGENTS.md` (dòng 65) còn nhắc `log_view.py`/`controllers/` đã xóa. Cần plan riêng trước khi sửa.
+- Commit(s) liên quan: 4f75edd, 7e002e6, b9a5b85, 8d045b3 (trên nhánh chore)
 
 ### E. Xuất/nhập bản dịch + sửa UI + không gộp câu
 - [ ] E1. Sửa UI các card đè nhau ở tab Xử lý (`qt_app.py::_studio_page` bọc `QScrollArea`) — code xong; `tests/test_studio_scroll_ui.py` PASS trên Linux offscreen (2026-12-04); CHƯA chạy trên Windows, tick sau khi pass trên Windows
@@ -66,11 +69,11 @@
 - [x] E6. Không gộp câu khi lồng tiếng — `render_dubbed_outputs(merge_clusters=False)` mặc định, `_segments_as_clusters`; `True` giữ cách gộp cũ (AI/timing); test trong `tests/test_audio_dubber.py` (TTS/ffmpeg giả, CHƯA chạy VoiceStudio thật)
 - Commit(s) liên quan: E0 95336e3; E1 a4dc685; E2 dbbd17a; E3 dd77c4e; E4 76aba46; E6 2084b67
 
-### F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (2026-12-05) — NGUYÊN NHÂN ĐÃ XÁC ĐỊNH, F1 ĐÃ SOẠN CODE NHƯNG CHƯA CHẠY THẬT
+### F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (2026-12-05) — F1 DONE (đã test Windows); F2 hoãn (không tái hiện được)
 Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab Chỉnh lồng tiếng bình thường. Dán link 2, xử lý bình thường, nhưng HÌNH là video 1 còn phụ đề + tiếng đúng video 2. Chủ repo xác nhận thêm: ngay trong thư mục output của link 2, video lồng tiếng và sub đúng link 2 nhưng hình là link 1 → lỗi sinh ra lúc xử lý, KHÔNG phải ở tab Chỉnh lồng tiếng.
 - [x] F0. Chủ repo xác nhận thư mục output của link 2 mang hình video 1 → giả thuyết `ytdlp_wrapper.py::download` dùng lại `output/_temp/raw_video.mp4` cũ (yt-dlp bỏ qua tải khi file đích đã có) ĐÚNG HƯỚNG. Ghi chú: bản PROGRESS trước ghi nhầm là đã loại giả thuyết này.
-- [ ] F1. Code ĐÃ COMMIT e7ececa (`ytdlp_wrapper.py::clean_stale_downloads` gọi ở dòng ~440 trong `download()`, `workflow.py` finally log cảnh báo, `tests/test_stale_download_cleanup.py`). Đã kiểm chứng (2026-12-05, Linux, nhánh feature): 4 test PASS; mutation check (bỏ dòng gọi `clean_stale_downloads`) → test `test_second_download_returns_new_video_not_the_stale_one` FAIL ("VIDEO CU" vs "VIDEO MOI") nên test có giá trị. Còn lại, CHỈ làm được trên Windows (yt-dlp thật): xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xem hình đúng → mới tick F1.
-- [ ] F2. Lỗi phụ đã thấy trong code (độc lập): `qt_app.py::_switch_page` chỉ gọi `timeline_editor.load()` khi `timeline_editor.project is None` → xử lý video mới xong, tab KHÔNG tự tải timeline mới. Hướng sửa: `TimelineEditor` nhớ thư mục đã tải, tải lại khi `last_render_dir` đổi (lưu bản chưa lưu trước khi nạp mới); logic quyết định tách khỏi Qt để unit test.
+- [x] F1. Code ĐÃ COMMIT e7ececa (`ytdlp_wrapper.py::clean_stale_downloads` gọi ở dòng ~440 trong `download()`, `workflow.py` finally log cảnh báo, `tests/test_stale_download_cleanup.py`). Đã kiểm chứng (2026-12-05, Linux, nhánh feature): 4 test PASS; mutation check (bỏ dòng gọi `clean_stale_downloads`) → test `test_second_download_returns_new_video_not_the_stale_one` FAIL ("VIDEO CU" vs "VIDEO MOI") nên test có giá trị. Chủ repo đã chạy thật trên Windows (2026-12-05): test OK → F1 DONE.
+- [ ] F2. HOÃN (2026-12-05): chủ repo xử lý 2 link liên tiếp, mở tab Chỉnh lồng tiếng thấy ĐÚNG video link 2 → chưa tái hiện được lỗi ngoài đời. Phân tích code vẫn cho thấy rủi ro: `qt_app.py::_switch_page` (~298-301) chỉ gọi `timeline_editor.load()` khi `project is None`, nên nếu từng mở tab này trong cùng phiên chạy app rồi mới xử lý video mới thì có thể giữ timeline cũ (chưa xác nhận bằng test; có thể chủ repo đã khởi động lại app giữa 2 link). Plan đã trình bày (F2a hàm thuần `decide_timeline_reload` trong `timeline_locator.py`, F2b `timeline_editor.py`, F2c `_switch_page`), CHƯA code. Làm lại nếu gặp triệu chứng.
 - [ ] F3. Test (unit + chạy thật 2 video liên tiếp trên Windows), commit riêng từng phần, message ghi "[F1]" / "[F2]".
 - Commit(s) liên quan: F1 e7ececa; F2 chưa có
 
@@ -78,7 +81,7 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 - [x] H1a. `src/utils/translation_io.py::export_for_manual_translation` / `import_manual_translation` (đủ id, text không rỗng, không còn chữ Hán, khóa thời gian theo bản nhận dạng, thêm dấu kết câu); `tests/test_manual_translation.py` — fc2c558
 - [x] H1b. `src/modules/manual_translation.py::export_source_for_translation` / `import_translation_to_checkpoint` (nhập bản Gemini vào checkpoint bước 2 → ghi `segs_vi`, `current_step=3`, lần Xử lý sau chạy từ bước 4, lỗi thì giữ checkpoint) ; `tests/test_manual_translation_workflow.py` — 234fd18
 - 21 test của F1+H1 PASS trên Linux (2026-12-05).
-- [x] H2. Nối vào UI (commit "[H2]"): card "Dịch thủ công bằng AI ngoài (Gemini)" ở tab Xử lý, `qt_app.py::_manual_export` / `_manual_import`, hiện trong `_failed` khi `has_pending_source`, ẩn khi `_start`; test `tests/test_manual_translation_ui.py` 7 pass (Linux offscreen, mutation check bỏ `manual_panel.show()` → 2 test fail). Toàn bộ test: 196, vẫn đúng 5 lỗi môi trường cũ. CHƯA bấm tay trên Windows với lỗi 429 thật.
+- [x] H2. Nối vào UI (commit "[H2]"): card "Dịch thủ công bằng AI ngoài (Gemini)" ở tab Xử lý, `qt_app.py::_manual_export` / `_manual_import`, hiện trong `_failed` khi `has_pending_source`, ẩn khi `_start`; test `tests/test_manual_translation_ui.py` 7 pass (Linux offscreen, mutation check bỏ `manual_panel.show()` → 2 test fail). Toàn bộ test: 196, vẫn đúng 5 lỗi môi trường cũ. Chủ repo đã bấm tay trên Windows (2026-12-05): chạy ổn.
 
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
@@ -90,12 +93,12 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
 **CẬP NHẬT 2026-12-05 (phiên Linux, nhánh `feature/ai-translate-timeline-rework`):**
-1. F1: code đã commit và test Linux pass (xem dòng F1). Việc còn lại là kiểm chứng 2 link thật trên Windows — Claude KHÔNG làm được ở sandbox. Chủ repo: `venv\Scripts\python.exe -m unittest tests.test_stale_download_cleanup`, rồi xử lý link 1 → link 2, mở `video_ready.mp4` của link 2.
-2. F2 (việc code tiếp theo): `src/qt_app.py::_switch_page` (dòng ~298-301) chỉ gọi `timeline_editor.load()` khi `project is None`. Hướng: `TimelineEditor` nhớ thư mục output đã tải (`_loaded_dir`), `_switch_page` tải lại khi `config['last_render_dir']` đổi; nếu `_dirty` thì lưu bản cũ trước khi nạp mới (`views/timeline_editor.py` ~918-919, `_load` ~937). Logic quyết định (tải lại hay không) tách thành hàm thuần ở `src/utils/timeline_locator.py` để unit test không cần Qt. Commit "[F2]" riêng.
-3. H2 XONG phần code. Chủ repo kiểm tra tay trên Windows: gây/chờ lỗi Google 429 → card hiện → "Xuất file cho Gemini" (file nằm trong thư mục output của video) → dán vào Gemini → "Nhập bản Gemini đã dịch" → bấm Xử lý, phải chạy từ bước 4 mà không gọi Google.
+1. F1: DONE (chủ repo test OK trên Windows 2026-12-05).
+2. F2 (HOÃN, chỉ làm nếu tái hiện được lỗi): `src/qt_app.py::_switch_page` (dòng ~298-301) chỉ gọi `timeline_editor.load()` khi `project is None`. Hướng: `TimelineEditor` nhớ thư mục output đã tải (`_loaded_dir`), `_switch_page` tải lại khi `config['last_render_dir']` đổi; nếu `_dirty` thì lưu bản cũ trước khi nạp mới (`views/timeline_editor.py` ~918-919, `_load` ~937). Logic quyết định (tải lại hay không) tách thành hàm thuần ở `src/utils/timeline_locator.py` để unit test không cần Qt. Commit "[F2]" riêng.
+3. H2 XONG và đã được chủ repo kiểm tra tay trên Windows (ổn). Quy trình đã dùng: gây/chờ lỗi Google 429 → card hiện → "Xuất file cho Gemini" (file nằm trong thư mục output của video) → dán vào Gemini → "Nhập bản Gemini đã dịch" → bấm Xử lý, phải chạy từ bước 4 mà không gọi Google.
 4. Baseline test Linux hiện tại: 196 test, 5 lỗi môi trường có sẵn (`test_all_tabs_ui::tab3...`, `test_timeline_media` x3 do ffmpeg 6.1 không hiểu `-/filter_complex`, `test_qt_app::test_open_output...` do `os.startfile`/đường dẫn Windows). Chạy test: `PYTHONPATH=<thư mục chứa sitecustomize.py stub torch/whisper/cv2/yt_dlp/winsound/tkinter>:. QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -t .` (cần `pip install PySide6==6.8.3 numpy pillow requests psutil`).
 
-**ƯU TIÊN (2026-12-05): Phần F1. Code sửa (`ytdlp_wrapper.py::clean_stale_downloads`, `workflow.py` finally, `tests/test_stale_download_cleanup.py`) đã soạn nhưng CHƯA chạy test/CHƯA chạy thật trên repo. Việc tiếp: `venv\Scripts\python.exe -m unittest tests.test_stale_download_cleanup` → xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xác nhận hình đúng → tick F1, commit "[F1]". Sau đó F2 (`qt_app.py::_switch_page` không tự tải lại timeline). Chỉ làm trên nhánh `feature/ai-translate-timeline-rework`. Phần D chờ sau F.**
+**ƯU TIÊN (2026-12-05): feature và chore đều đã vào `main`, NHƯNG mục "Test end-to-end cuối cùng" CHƯA tick — gộp trước khi test, vi phạm quy tắc ở đầu file, cần chạy bù. Việc tiếp: (1) chủ repo chạy `python main.py` + 5 mục end-to-end trên Windows; (2) D7 dọn Tkinter sót (cần plan trước). F2 chỉ làm nếu tái hiện được lỗi.**
 
 **Phiên code tiếp: không còn việc code nào của E. Việc đầu tiên là chủ repo kiểm tra trên Windows (dưới đây); sau đó mới làm Phần D trên nhánh riêng `chore/cleanup-dead-ui`.**
 
