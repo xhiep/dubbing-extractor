@@ -127,6 +127,7 @@ def render_clean_video(
     log_cb: Optional[Callable[[str], None]] = None,
     blur_power: int = 4,
     video_speed: float = 1.0,
+    top_box: Optional[Tuple[int, int, int, int]] = None,
 ) -> Dict[str, Any]:
     """Render video with subtitle covering.
     
@@ -135,6 +136,7 @@ def render_clean_video(
         dst: Destination video path
         mode: Cover mode (none, blur, blackbar)
         band: (top_y, bottom_y) of the full-width area covered for the whole video
+        top_box: (x, y, w, h) painted black for the whole video (logo cover), or None
         log_cb: Logging callback
     
     Returns:
@@ -161,7 +163,7 @@ def render_clean_video(
 
     speed = max(0.25, min(4.0, float(video_speed or 1.0)))
 
-    if mode == "none" and abs(speed - 1.0) <= 0.001:
+    if mode == "none" and top_box is None and abs(speed - 1.0) <= 0.001:
         _log(f"->  {w}x{h} ({orient}) | Giu nguyen sub goc, khong che.")
         _copy_video_passthrough(src, dst, log_cb, speed)
         meta["subtitle_top_y"] = None
@@ -173,7 +175,7 @@ def render_clean_video(
 
     if mode == "none" or band is None:
         effective_mode = "none"
-        if abs(speed - 1.0) <= 0.001:
+        if top_box is None and abs(speed - 1.0) <= 0.001:
             _copy_video_passthrough(src, dst, log_cb, speed)
             return meta
     else:
@@ -189,6 +191,10 @@ def render_clean_video(
             "blur_power": power,
         })
 
+    if top_box is not None:
+        meta["top_box"] = list(top_box)
+        _log(f"->  O den mep tren (che logo): x={top_box[0]} rong={top_box[2]} cao={top_box[3]}")
+
     nvenc = _has_nvenc()
     _log(f"->  {w}x{h} ({orient}) | che theo mode {effective_mode.upper()}")
     if abs(speed - 1.0) > 0.001:
@@ -199,25 +205,28 @@ def render_clean_video(
     def _make_cmd(use_nvenc: bool) -> tuple[list, str]:
         enc_args, label = _build_enc_args(use_nvenc)
         sped_up = abs(speed - 1.0) > 0.001
-        if effective_mode == "none":
-            filter_complex, output_label = f"[0:v]setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]", "[vout]"
-        else:
+        chains, current = [], "[0:v]"
+        if effective_mode != "none":
             band_h = bottom_y - top_y + 1
             if effective_mode == "blackbar":
-                filter_complex, output_label = _blackbar_band_filter(top_y, band_h)
+                cover_chain, current = _blackbar_band_filter(top_y, band_h)
             else:
-                filter_complex, output_label = _blur_band_filter(top_y, band_h, power)
-            if sped_up:
-                filter_complex += (
-                    f";{output_label}setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]"
-                )
-                output_label = "[vout]"
+                cover_chain, current = _blur_band_filter(top_y, band_h, power)
+            chains.append(cover_chain)
+        if top_box is not None:
+            x, y, box_w, box_h = top_box
+            chains.append(f"{current}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[vtop]")
+            current = "[vtop]"
+        if sped_up:
+            chains.append(f"{current}setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]")
+            current = "[vout]"
+        filter_complex, output_label = ";".join(chains), current
         cmd = [
             ffmpeg_cmd(), "-y",
             "-i", str(src),
             "-filter_complex", filter_complex,
             "-map", output_label,
-            "-map", "[aout]" if sped_up or effective_mode == "none" else "0:a?",
+            "-map", "[aout]" if sped_up else "0:a?",
             *enc_args,
             "-c:a", "aac", "-b:a", "192k",
             "-movflags", "+faststart",

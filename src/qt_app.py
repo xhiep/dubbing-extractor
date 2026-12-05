@@ -25,7 +25,7 @@ from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synth
 from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
 from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
-from .utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT
+from .utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, DEFAULT_TOP_BOX_HEIGHT_PCT
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview, subtitle_time
 from .utils.review_table import rows_to_segments, segments_to_rows
@@ -51,6 +51,7 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "band_bottom_pct": values["cover_band_bottom_pct"],
         "band_height_pct": values["cover_band_height_pct"],
         "blur_power": values["blur_power"],
+        "top_box_pct": top_box_from_values(values),
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
@@ -58,6 +59,16 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
         "dub_mix_mode": "tat_goc",
     }
+
+
+def top_box_from_values(values: dict[str, Any]) -> tuple[float, float, float] | None:
+    """(cách trái %, rộng %, cao %) của ô đen mép trên; None khi đang tắt."""
+    if not values.get("top_box_enabled"):
+        return None
+    return (
+        float(values.get("top_box_left_pct", 0.0)), float(values.get("top_box_width_pct", 100.0)),
+        float(values.get("top_box_height_pct", DEFAULT_TOP_BOX_HEIGHT_PCT)),
+    )
 
 
 def should_stop_for_review(enable_dub: bool, review_before_dub: bool) -> bool:
@@ -303,10 +314,11 @@ class StudioWindow(QMainWindow):
             self.speed, self.preview_font_scale, self.preview_font_size, self.preview_margin,
             self.preview_chars, self.preview_band_bottom, self.preview_band_height, self.preview_power,
             self.preview_sub_offset, self.preview_timing_scale,
+            self.top_box_height, self.top_box_left, self.top_box_width,
         )]
         signals += [w.toggled for w in (
             self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled,
-            editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
+            self.top_box_check, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
         signals += [w.currentIndexChanged for w in (self.model, self.cover)]
         signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text)]
@@ -351,8 +363,17 @@ class StudioWindow(QMainWindow):
             "timeline_ripple": self.timeline_editor.ripple_chk.isChecked(),
             "timeline_show_sub": self.timeline_editor.show_sub_chk.isChecked(),
         }
+        values.update(self._top_box_values())
         self.config.update(values)
         save_app_config(values)
+
+    def _top_box_values(self) -> dict[str, Any]:
+        return {
+            "top_box_enabled": self.top_box_check.isChecked(),
+            "top_box_left_pct": self.top_box_left.value(),
+            "top_box_width_pct": self.top_box_width.value(),
+            "top_box_height_pct": self.top_box_height.value(),
+        }
 
     def closeEvent(self, event) -> None:
         if self._settings_timer.isActive():
@@ -700,6 +721,27 @@ class StudioWindow(QMainWindow):
         ):
             form.addRow(name, widget)
         layout.addLayout(form)
+
+        self.top_box_check = QCheckBox("Bôi đen mép trên (che logo)")
+        self.top_box_check.setToolTip(
+            "Tô đen một ô sát mép trên suốt cả video. Thu hẹp 'Rộng' và tăng 'Cách trái' để chỉ che góc có logo.\n"
+            "Chỉ dùng cho video của bạn hoặc đã được chủ kênh đồng ý.")
+        self.top_box_check.setChecked(bool(self.config.get("top_box_enabled", False)))
+        self.top_box_height = double_spin(1.0, 50.0, 0.5, "top_box_height_pct", DEFAULT_TOP_BOX_HEIGHT_PCT)
+        self.top_box_left = double_spin(0.0, 99.0, 1.0, "top_box_left_pct", 0.0)
+        self.top_box_width = double_spin(1.0, 100.0, 1.0, "top_box_width_pct", 100.0)
+        top_form = QFormLayout()
+        top_form.setSpacing(6)
+        top_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
+        top_spins = (self.top_box_height, self.top_box_left, self.top_box_width)
+        for name, spin in zip(("Ô đen cao", "Ô đen cách trái", "Ô đen rộng"), top_spins):
+            spin.setDecimals(1)
+            spin.setSuffix(" %")
+            spin.setEnabled(self.top_box_check.isChecked())
+            top_form.addRow(name, spin)
+        self.top_box_check.toggled.connect(lambda on: [spin.setEnabled(on) for spin in top_spins])
+        layout.addWidget(self.top_box_check)
+        layout.addLayout(top_form)
         self.open_preview_button = QPushButton("Xem vùng che")
         self.open_preview_button.setObjectName("secondaryButton")
         self.open_preview_button.setToolTip("Khung FFmpeg kèm vùng che và SRT gốc; dùng được cả khi video không lồng tiếng.")
@@ -713,8 +755,10 @@ class StudioWindow(QMainWindow):
         self._build_preview_dialog()
         for widget in (self.preview_font_scale, self.preview_font_size, self.preview_chars, self.preview_band_bottom,
                        self.preview_band_height, self.preview_power, self.preview_sub_offset,
-                       self.preview_timing_scale, self.preview_margin):
+                       self.preview_timing_scale, self.preview_margin,
+                       self.top_box_height, self.top_box_left, self.top_box_width):
             widget.valueChanged.connect(self._refresh_open_preview)
+        self.top_box_check.toggled.connect(self._refresh_open_preview)
         return section
 
     def _build_preview_dialog(self) -> None:
@@ -866,6 +910,7 @@ class StudioWindow(QMainWindow):
             "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
         }
+        values.update(self._top_box_values())
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
             self.status.setText("Nhập nguồn video và chọn giọng khi bật lồng tiếng.")
             return
@@ -1094,6 +1139,7 @@ class StudioWindow(QMainWindow):
                 self._preview_caption(subtitle_time(self.preview_video, self.preview_time.value() / 10, self.preview_meta)),
                 self.cover.currentData(),
                 self.preview_band_bottom.value(), self.preview_band_height.value(), self.preview_power.value(),
+                top_box_pct=top_box_from_values(self._top_box_values()),
             )
             pixmap = QPixmap(str(frame))
             self.preview_image.setPixmap(pixmap.scaled(

@@ -19,7 +19,7 @@ from .transcription.srt_generator import write_srt, parse_srt
 from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import render_clean_video
 from ..utils.render_preview import keep_original_video
-from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent
+from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
 from .tts import release_tts_resources
@@ -311,6 +311,7 @@ def step4_cover(
     log_cb: Optional[Callable[[str], None]] = None,
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
+    top_box_pct: Optional[tuple] = None,
 ) -> Dict[str, Any]:
     """Cover original subtitles and render clean video.
 
@@ -326,6 +327,7 @@ def step4_cover(
         log_cb: Optional callback function for logging progress
         band_bottom_pct: Gap between the band and the bottom edge, % of height
         band_height_pct: Band height, % of video height
+        top_box_pct: (left%, width%, height%) black box at the top edge, or None
 
     Returns:
         Dictionary containing:
@@ -346,7 +348,8 @@ def step4_cover(
     out_dir_path = Path(out_dir)
     final_video = out_dir_path / "video_ready.mp4"
 
-    _, h = get_dims(raw_video_path)
+    w, h = get_dims(raw_video_path)
+    top_box = None if top_box_pct is None else top_box_from_percent(w, h, *top_box_pct)
     band = None if cover_mode == "none" else band_from_percent(h, band_bottom_pct, band_height_pct)
 
     cover_meta = render_clean_video(
@@ -357,6 +360,7 @@ def step4_cover(
         log_cb,
         blur_power=blur_power,
         video_speed=video_speed,
+        top_box=top_box,
     )
     keep_original_video(raw_video_path, out_dir_path)
 
@@ -623,6 +627,7 @@ def process_video(
     stop_after_translate: bool = False,
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
+    top_box_pct: Optional[tuple] = None,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -698,6 +703,7 @@ def process_video(
                 raw_video, out_dir, cover_mode,
                 blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
                 band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
+                top_box_pct=top_box_pct,
             )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             srt_path = step5_export(

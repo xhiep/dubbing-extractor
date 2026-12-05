@@ -7,7 +7,7 @@ from typing import Optional
 
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
-from src.utils.cover_band import band_from_percent
+from src.utils.cover_band import band_from_percent, top_box_from_percent
 
 
 def format_duration(seconds: float) -> str:
@@ -111,6 +111,7 @@ def render_local_preview_composite(
     band_bottom_pct: float,
     band_height_pct: float,
     blur_power: int,
+    top_box_pct: Optional[tuple] = None,
 ) -> Path:
     """Render local preview with subtitle overlay and cover effects."""
     preview_dir = output_dir / "_preview_cache"
@@ -158,6 +159,11 @@ def render_local_preview_composite(
                 f"{current_label}drawbox=x=0:y={top_y}:w=iw:h={band_h}:color=black:t=fill[covered]"
             )
             current_label = "[covered]"
+
+    if top_box_pct is not None:
+        x, y, box_w, box_h = top_box_from_percent(src_w, src_h, *top_box_pct)
+        filter_parts.append(f"{current_label}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[topbox]")
+        current_label = "[topbox]"
 
     filter_parts.append(
         f"{current_label}subtitles='{escape_sub_path(srt_path)}':force_style='{style}',scale=480:-1[out]"
