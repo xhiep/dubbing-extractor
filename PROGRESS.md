@@ -34,11 +34,11 @@
 - [ ] P. Bảng review báo 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05) — P1 xong ở Linux (test thuần + test tích hợp trên bản trích workflow), CHƯA chạy trên repo thật/Windows; xem mục P
 - [ ] S. Trạng thái máy + tự khởi động VoiceStudio + nút trạng thái (yêu cầu 2026-12-05) — S1–S4 xong ở Linux, CHƯA chạy Windows/VoiceStudio thật; xem mục S
 - [ ] T. Giọng lồng trễ dần ~3 phút ở video dài (thấy trong log 2026-12-05) — CHƯA sửa, chờ chủ repo chọn hướng; xem mục T
-- [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — U1 xong ở Linux (chờ Windows), U2 xong (test Windows OK); U3–U7 CHƯA CODE; việc kế tiếp U3; xem mục U và PLAN_LUONG_MOI.md
+- [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — U1 xong ở Linux (chờ Windows), U2 xong (test Windows OK); U3 xong ở Linux, U4 làm một phần (`9cdc4eb`), U5–U7 CHƯA CODE; việc kế tiếp U4; xem mục U và PLAN_LUONG_MOI.md
 
 ## Chi tiết từng phần
 
-### U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần (2026-12-05) — U1 xong ở Linux, U2 xong; U3–U7 CHƯA CODE (nội dung = PLAN_LUONG_MOI.md)
+### U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần (2026-12-05) — U1 xong ở Linux, U2, U3 xong; U4 làm một phần; U5–U7 CHƯA CODE (nội dung = PLAN_LUONG_MOI.md)
 
 Nhánh: `feature/ai-translate-timeline-rework`. Quy tắc như PROGRESS.md: plan trước code sau, mỗi bước nhỏ xong + test thật pass → 1 commit `[Un]`, cập nhật PROGRESS.md trước khi dừng.
 
@@ -54,7 +54,7 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
 #### Thứ tự làm (mỗi mục độc lập dùng được, quay lại được)
 - [x] U1 (= R1). DONE ở Linux 2026-12-05, chờ Windows (patch `[U1]`, `tests/test_step1_keeps_video.py` 5 test, mutation 4/4; xem 'Bước tiếp theo'). Sửa lỗi hình bị thay: `step1_prepare` chuyển (`shutil.move`, cùng ổ đĩa nên chỉ đổi tên) `raw_video` tải về từ `output/_temp` vào thư mục output của chính video đó (`video_goc.<đuôi>`), cập nhật `raw_video` trong checkpoint; video chọn từ file cục bộ giữ nguyên đường dẫn gốc. Kiểm tra `utils/render_preview.keep_original_video` (chưa đọc) để bước 4 không sao chép trùng/ghi đè sai. Test thật: 2 nguồn liên tiếp, video 1 dừng ở review, xử lý nguồn 2, tiếp tục nguồn 1 → hình vẫn đúng video 1; kèm mutation check (bỏ bước chuyển → test phải fail).
 - [x] U2 (= R2). DONE 2026-12-05 (commit `18e225c`, test Windows OK, xem 'Bước tiếp theo'). Khi nạp checkpoint kiểm tra `raw_video`, `final_video`, `raw_audio` còn tồn tại; thiếu thì báo rõ và quay về bước phù hợp (hàm thuần + unit test).
-- [ ] U3 (= R3). Bước 3 trả rỗng (video không có lời) → báo rõ thay vì 'HOÀN TẤT'.
+- [x] U3 (= R3). DONE ở Linux 2026-12-05, chờ Windows (xem 'Bước tiếp theo'). Bước 3 trả rỗng (video không có lời) → báo rõ thay vì 'HOÀN TẤT'.
 - [ ] U4. Lưu giọng theo từng câu (mỗi câu một WAV, khóa `(nội dung, giọng, tham số)`); sửa một câu chỉ tạo lại câu đó. CẦN ĐỌC TRƯỚC: `src/modules/tts/audio_dubber.py` (hiện `render_dubbed_outputs` gom/dựng clip thế nào), `views/timeline_editor.py` (nút tạo lại giọng hiện làm gì).
 - [ ] U5. Dời bước che sub (bước 4) về lúc Xuất; editor xem trên `video_goc` + khung thật. Đụng `workflow.step4_cover`, `process_video`, `timeline/export.py::export_timeline_project`.
 - [ ] U6. Mở tab Biên tập sớm sau khi tạo giọng (cho phép mở khi mới có một phần giọng đối với video dài).
@@ -293,6 +293,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên U3, nhánh `feature/ai-translate-timeline-rework`, nền `4ab9f69`). Khối này thay khối "phiên U2" ngay bên dưới ở các điểm trùng (việc kế tiếp là U4).**
+1. U3 DONE ở Linux (patch `[U3]`, chờ Windows): `workflow.process_video`: `step3_translate` trả rỗng -> lùi checkpoint về bước 1 (bỏ `segs`/`segs_vi`/`translation_progress`), raise `RuntimeError("Không có lời thoại để dịch ...")` -> `except` hiện có ghi `❌ LỖI` và trả `None`, giữ `_temp`. Không còn "HOÀN TẤT" với thư mục rỗng. Test `tests/test_empty_translation.py` (3), mutation 4/4. 3 test chạy qua `process_video` trên BẢN TRÍCH `workflow.py` (stub), chưa chạy repo thật. CHƯA kiểm chứng: `qt_app` hiện thông báo thế nào khi `process_video` trả `None` (đường này đã dùng cho mọi lỗi khác nên dự kiến hiện status lỗi + log); chủ repo thử bằng video không tiếng.
+2. U4 ĐÃ LÀM MỘT PHẦN bởi commit `9cdc4eb [fix-dub2]` (đã push, `src/modules/tts/audio_dubber.py`, `tests/test_dub_tts_reuse.py`): `render_dubbed_outputs` dùng lại `dub_segments/seg_NNNN_raw.wav` nếu dấu `seg_NNNN_raw.key` (sha1 của văn bản+mode+giọng+api_base) khớp và file > 44 byte; xoá dấu trước khi đọc, ghi dấu sau khi đọc xong. NHƯNG file đặt tên theo SỐ THỨ TỰ cụm, nên chèn/xoá một dòng làm lệch số và các cụm phía sau bị đọc lại; và nút tạo lại giọng của `timeline_editor.py` chưa được đọc/nối. Việc U4 còn lại (chưa plan): (a) khóa file theo nội dung thay vì số thứ tự, (b) sửa một câu ở tab Biên tập chỉ tạo lại câu đó, (c) tham số khác ngoài mode/giọng (`dub_ref_audio`, `dub_ref_text`, tốc độ) có vào khóa không — đọc `audio_dubber.py` + `timeline_editor.py` rồi trình plan trước khi code.
+3. Chủ repo trên Windows: `git am --keep-non-patch 0001-U3-empty-translation.patch`, `python apply_progress_u3.py`, `venv\Scripts\python.exe -m unittest tests.test_empty_translation tests.test_checkpoint_files tests.test_workflow_checkpoint tests.test_dub_tts_reuse`; bấm tay: xử lý một video không có tiếng nói -> status lỗi + log "Không có lời thoại để dịch", không có "HOÀN TẤT".
 
 **CẬP NHẬT 2026-12-05 (phiên U2, nhánh `feature/ai-translate-timeline-rework`, nền `629edc9`). Khối này thay khối "phiên lập plan U" ngay bên dưới ở các điểm trùng (U1 đã xong, việc kế tiếp là U3).**
 1. U1 DONE ở Linux: commit `629edc9` đã có trên nhánh (`workflow._adopt_downloaded_video`, `tests/test_step1_keeps_video.py` 5 test, mutation 4/4 theo message commit). Test U1 đã chạy lại trên Windows cùng U2 (32 test OK); còn chờ bấm tay kịch bản 2 link (xem khối U1 bên dưới).
