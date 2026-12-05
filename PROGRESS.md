@@ -186,6 +186,10 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên L3, commit `798923b`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. Windows sau `9c9fbcd`: 25/26, fail `test_playback_emits_video_frame_on_load_and_seek_without_play`. Tái hiện trên Linux (đặt video 1080p vào `output/`): 10 lần `_load_preview` (2.64s) từ `singleShot(200)` của các cửa sổ test trước dồn vào test này, quá hạn chờ 2s. Sửa: bỏ singleShot, chỉ dựng khi cửa sổ xem vùng che mở (`_refresh_open_preview`). Sau sửa: 0 lần, 27/27 OK; cả bộ 300 test, 1 lỗi môi trường. CHỜ chạy lại Windows.
+2. Còn chờ bấm tay trên Windows 4 bước của L1/L2. Sau đó J0.
+
 **CẬP NHẬT 2026-12-05 (phiên L2, commit `a1db1fc`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Chủ repo chọn: một màn hình, tên 'Biên tập video', thêm nút 'Mở thư mục output'. L2 xong ở Linux: bỏ `_preview_page`, thêm `StudioWindow._preview_section/_build_preview_dialog/_open_preview_dialog`, `TimelineEditor.add_inspector_section`; thứ tự trang = `PAGE_STUDIO, PAGE_EDITOR, PAGE_VOICE, PAGE_LOG`. Test `tests/test_edit_video_tab.py`. Cả bộ: 299 test, 1 lỗi môi trường (`test_open_output...`, FFmpeg 7). Đã chụp màn hình offscreen 1920x1040; CHƯA chạy Windows (L1 và L2).
 2. 'Khung thật' KHÔNG ghép vùng che (timeline xuất từ `project.video`, thiết lập che chỉ áp dụng khi Xử lý video); vùng che xem bằng nút 'Xem vùng che'.
@@ -320,6 +324,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 `QTimer.singleShot` trong `__init__` của cửa sổ vẫn chạy ở test sau (deleteLater không được processEvents xử lý) và đọc `output/` thật; lỗi chỉ lộ trên máy có video thật trong `output/`.
 📝 Test Linux nên chạy bằng FFmpeg 7 (`pip install imageio-ffmpeg`, symlink thành `ffmpeg` đầu PATH): 4 lỗi 'môi trường cũ' biến mất, đường xuất thật được kiểm chứng. Thêm thuộc tính mới vào `export()` phải chạy cả bộ test vì fixture dùng project giả `object()`.
 📝 So `git log` với PROGRESS.md đầu phiên: K2/K6 đã commit mà chưa tick, làm theo "Bước tiếp theo" sẽ code lại. Thêm widget vào cột hẹp phải đo/chụp màn hình: test logic xanh nhưng ô mới làm cột rộng thêm 65px.
 📝 Đồng bộ hai chiều giữa hai widget (tab Chỉnh ↔ tab Xem trước) chỉ cần MỘT guard ở phía phát tín hiệu (`_style_guard` quanh `setValue` khi nhận giá trị từ ngoài) cộng việc Qt không phát `valueChanged` khi giá trị không đổi; test 'round trip' + mutation bỏ guard chứng minh không lặp vô hạn. Khi script sửa file gồm nhiều `rep`, phải kiểm tra `git status`/`diff` sau khi chạy: lần đầu tôi quên `write_text` nên không file nào đổi mà không có lỗi nào báo.
