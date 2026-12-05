@@ -37,6 +37,8 @@
 ### N. Bôi đen mép trên video để che logo (yêu cầu 2026-12-05) — DONE
 - [x] `cover_band.top_box_from_percent`, `render_clean_video(top_box)`, `step4_cover/process_video(top_box_pct)`, xem trước, giao diện + config `top_box_*` (mặc định tắt, dải full ngang cao 8%). Test `tests/test_top_box.py` (10). Commit `a066173`.
 - [x] Chủ repo báo 'test ok' (2026-12-05, không kèm log).
+- [x] N2. Chữ trên ô đen (mặc định 'LIKE AND SUBSCRIBE', từ cuối trên nút đỏ): `utils/top_box_text.py` (Pillow) + overlay ffmpeg; xem trước + ô nhập, config `top_box_text`. Test `tests/test_top_box_text.py` (8). Commit `463a2b9`.
+- [ ] N2 chủ repo chạy thật trên Windows.
 
 ### L. Gộp tab 'Xem trước' vào 'Biên tập video' + lưu thiết lập (2026-12-05) — DONE
 - [x] L1. Tự lưu thiết lập khi đổi và khi đóng app; nhớ Snap/Ripple/Hiện phụ đề.
@@ -231,6 +233,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên N2, commit `463a2b9`). Không có code dở. Khối này là việc hiện hành.**
+1. N2 xong ở Linux (352 test, cùng 5 lỗi môi trường cũ; đã xem khung xuất 1280x720 với font DejaVu). CHƯA chạy Windows (font Segoe UI/Arial).
+2. Chủ repo: `git pull` -> tick 'Bôi đen mép trên' -> 'Xem vùng che' -> Xử lý video ngắn. Test: `venv\Scripts\python.exe -m unittest tests.test_top_box_text tests.test_top_box`.
+3. Hạn chế: ô càng nhỏ chữ càng nhỏ, quá nhỏ thì chỉ còn ô đen (có log cảnh báo); đổi chữ lúc đang dừng duyệt bản dịch không có tác dụng.
 
 **CẬP NHẬT 2026-12-05 (chủ repo báo test ok sau phần N). Không có code dở. Khối này là việc hiện hành.**
 1. N DONE (chủ repo báo ok, không kèm log; không rõ các mục J/I/E1/K và 5 mục end-to-end đã được thử chưa -> giữ nguyên chưa tick).
