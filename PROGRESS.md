@@ -322,6 +322,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U6f). Không có code dở. Khối này đứng trên khối 'phiên U6e'.**
+1. U6f-1: sidebar tô sáng theo `pages.currentChanged` (lỗi: `_start`, `_continue_after_review`, `_complete` đổi trang nhưng không đổi nút).
+2. U6f-2: `qt_app._on_partial_timeline` tự `_switch_page(PAGE_EDITOR)` một lần mỗi lượt, chỉ khi editor đã nạp đúng bản dở (đang phát timeline khác thì chờ bản dở sau). Lượt chỉ có 1 câu không có bản dở nên không tự chuyển.
+3. Test Linux (Python 3.13, PySide6 6.8.3, stub torch/torchaudio/whisper/winsound/tkinter): 7 test mới thuộc U6f pass. Toàn suite trừ `test_no_ffmpeg_preview_while_the_preview_window_is_closed`: 624 test, 19 error + 1 fail, danh sách trùng khớp với e750265 (617 test). Test bị loại treo ở cả e750265 khi chạy toàn suite (faulthandler thấy một luồng kẹt `getaddrinfo`), chạy riêng file thì pass. CHƯA chạy Windows, CHƯA bấm tay.
+4. Chủ repo chạy: `venv\Scripts\python.exe -m unittest tests.test_auto_open_editor tests.test_nav_follows_page tests.test_partial_editing tests.test_live_edits tests.test_dub_partial_timeline tests.test_timeline_partial_readonly tests.test_partial_timeline_wiring`.
+📝 Lesson learned: trạng thái nút điều hướng phải bám tín hiệu đổi trang, không gán ở từng chỗ đổi trang; test gọi `_start()` phải bọc `patch.dict(os.environ)` vì nó ghi biến môi trường.
+
 **CẬP NHẬT 2026-12-06 (phiên U6e). Không có code dở. Khối này đứng trên khối 'phiên F2-Tải' và thay quy tắc 'bản dở chỉ xem' của U6d.**
 1. Chủ repo đổi quyết định: câu ĐÃ có giọng chỉnh bình thường, câu CHƯA có giọng mới khoá. Xong U6e-1 (`timeline/live_edits.py` + gộp trong `audio_dubber`) và U6e-2 (commands/canvas/editor). Vẫn khoá tới khi xong lượt: Xuất, âm lượng/track, vùng che, marker, thiết lập phụ đề của cửa sổ chính.
 2. Test Linux (PySide6 thật, FFmpeg 7.0.2, stub torch...): `test_partial_editing` (11) + `test_live_edits` (5) pass; mutation 8/8. Toàn suite 618: các error giống bản gốc; `test_tab1_preview_real_ffmpeg_frame_and_srt_save` fail 1 lần do ffmpeg SIGSEGV, chạy lại 3/3 pass. Xoá `tests/test_timeline_readonly_edits.py` (kiểm hành vi cũ). CHƯA chạy Windows, CHƯA bấm tay.
