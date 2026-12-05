@@ -6,6 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from src.modules.tts.audio_dubber import PARTIAL_TIMELINE_NAME, render_dubbed_outputs
+from src.timeline.live_edits import diff_edits, save_edits
 from src.timeline.model import load_project
 
 SEGMENTS = [
@@ -107,6 +108,21 @@ class PartialTimelineTests(unittest.TestCase):
 
         result = self.run_dub(partial_every=1, partial_cb=bad)
         self.assertEqual(len(self.read(result["timeline"])["tracks"][0]["clips"]), 4)
+
+    def test_user_edits_made_while_running_are_in_the_final_timeline(self):
+        """U6e: kéo clip #1 trong lúc đang tạo giọng, xong lượt không được mất."""
+        def edit(path, done, total):
+            if done != 1:
+                return
+            base = load_project(path, backup_v1=False)[0].to_dict()
+            now = json.loads(json.dumps(base))
+            now["tracks"][0]["clips"][0]["start_ms"] = 700
+            save_edits(self.out, diff_edits(base, now))
+
+        result = self.run_dub(partial_every=1, partial_cb=edit)
+        starts = [c["start_ms"] for c in self.read(result["timeline"])["tracks"][0]["clips"]]
+        self.assertEqual(starts[0], 700)
+        self.assertEqual(len(starts), 4)
 
     def test_zero_disables_snapshots(self):
         calls = []

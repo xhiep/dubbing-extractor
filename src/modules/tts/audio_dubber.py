@@ -18,6 +18,7 @@ from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from ..transcription.srt_generator import write_srt
 from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
 from ...utils.timeline_locator import PARTIAL_FILENAME
+from ...timeline.live_edits import apply_edits, load_edits
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -769,10 +770,14 @@ def render_dubbed_outputs(
     dub_srt = out_dir / "file_sub_viet_long_tieng.srt"
     write_srt(srt_entries, dub_srt)
     timeline_path = out_dir / "dub_timeline.json"
-    timeline_path.write_text(json.dumps(_timeline_payload(
+    final_payload = _timeline_payload(
         video_path.name, dub_track.name, final_source_volume, dub_volume,
         timeline_clips, timeline_subtitles, scene_cuts, has_music_stem,
-    ), ensure_ascii=False, indent=2), encoding="utf-8")
+    )
+    # U6e: giữ chỉnh sửa người dùng làm trên bản dở. File chỉnh sửa do tab Biên tập xoá khi nạp bản thật,
+    # để chỉnh sửa lưu ngay sau dòng này không bị mất.
+    final_payload = apply_edits(final_payload, load_edits(out_dir))
+    timeline_path.write_text(json.dumps(final_payload, ensure_ascii=False, indent=2), encoding="utf-8")
     (out_dir / PARTIAL_TIMELINE_NAME).unlink(missing_ok=True)  # bản thật đã có, bản dở hết tác dụng
     _log(log_cb, f"✓  Exported: {timeline_path.name} (chinh sua long tieng)")
     _log(log_cb, f"✓  Exported: {dub_srt.name} (khop timeline long tieng)")
