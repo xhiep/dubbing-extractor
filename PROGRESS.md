@@ -73,13 +73,17 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
     - [ ] U5e-3 (chưa làm, tùy chọn): 'Khung thật' sau khi đổi vùng che hiện chưa tự làm mới (phải bấm lại); chưa có ô kéo thả trên khung video (chỉ nhập số %).
   - CHỦ REPO ĐÃ QUYẾT 2026-12-06: (1) 'Xử lý video' có lồng tiếng KHÔNG tự tạo `video_long_tieng.mp4` (video chỉ tạo lúc Xuất); (2) CÓ làm U5e.
   - Chưa kiểm chứng: dò cảnh khi lồng tiếng sẽ chạy trên video chưa che, có thể lệch nhẹ so với hiện nay. Khớp editor ↔ video xuất chỉ xác nhận ở U7. U4 còn chờ bấm tay.
-- [ ] U6. Mở tab Biên tập sớm sau khi tạo giọng (cho phép mở khi mới có một phần giọng đối với video dài).
+- [ ] U6. (U6a–U6d code xong ở Linux, CHỜ Windows bấm tay) Mở tab Biên tập sớm sau khi tạo giọng (cho phép mở khi mới có một phần giọng đối với video dài).
     - Chủ repo chọn 2026-12-06: bản dở CHỈ XEM + NGHE THỬ (chặn sửa/lưu/Xuất), ghi ra FILE RIÊNG `dub_timeline.partial.json`, không đụng `dub_timeline.json`.
     - [x] U6a (`d200b18`): `audio_dubber.render_dubbed_outputs(partial_every=50, partial_cb)` ghi bản dở (đủ phụ đề cả video, clip chỉ cho câu đã xong, khóa `partial:{done,total}`), xóa khi bản thật ghi xong. `tests/test_dub_partial_timeline.py` (9), mutation 6/6.
     - [x] U6b (`28641a3`): `workflow.step7_dub/process_video(partial_cb)` chuyển xuống. `tests/test_dub_partial_forwarding.py` (3), mutation 2/2.
     - [x] U6c (`13389cc`, chủ repo chạy Windows 2026-12-06: `test_timeline_locator` + `test_dub_partial_timeline` 22/22 OK): `PARTIAL_FILENAME` định nghĩa ở `utils/timeline_locator.py` (`audio_dubber.PARTIAL_TIMELINE_NAME` import lại); `locate_dub_timeline` ưu tiên `dub_timeline.json`, thiếu thì rơi về bản dở; `TimelineLookup.is_partial`. `plan_timeline_reload` CỐ Ý không đổi (chỉ trỏ bản thật). Mutation 5/5.
     - [x] U6d-1 (`accc3ea`, DONE ở Linux 2026-12-06, chờ Windows): `qt_app.Worker.partial = Signal(str, int, int)` + truyền `partial_cb` vào `process_video`; `tests/test_worker_partial_signal.py` (2 test, đã thấy FAIL trước khi sửa). CHƯA có chỗ nào nhận tín hiệu này (làm ở U6d-4).
-    - [ ] U6d-2..4 (CHƯA LÀM — xem 'Bước tiếp theo'): `TimelineEditor`: khi `path.name` là bản dở thì chỉ đọc (chặn `save`, `_autosave`, `export`, `load_after_processing` không lưu bản dở), thanh trạng thái 'Đang tạo giọng x/y'; chỉ tự nạp lại khi KHÔNG đang phát; xong thì `load_after_processing` nạp bản thật. Test UI cần PySide6 (chờ Windows).
+    - [x] U6d-1 Windows: `test_worker_partial_signal` + `test_qt_app` 11/11 OK (chủ repo chạy 2026-12-06).
+    - [x] U6d-2 (`093069d`, Linux, chờ Windows): `TimelineEditor._read_only` (đặt trong `load_path` khi `path.name == PARTIAL_FILENAME`); chặn `_mark_dirty/_autosave/save/export/regenerate_selected_voice/undo/redo/_apply_cover_edit/_on_media_ready/_on_scenes_ready/load_after_processing(save_first)`; `_apply_read_only_state`. `tests/test_timeline_partial_readonly.py` (6), mutation 10/10.
+    - [x] U6d-3 (`7ed3362`, Linux, chờ Windows): `CommandStack.locked` (execute/undo/redo bỏ qua khi khoá), `TimelineCanvas.read_only` (bấm clip/sub chỉ dời con trỏ), `insp_scroll` tắt. `tests/test_timeline_readonly_edits.py` (7), mutation 7/7.
+    - [x] U6d-4 (`efb79c8`, Linux, chờ Windows): `TimelineEditor.on_partial_timeline(path, done, total)` + `StudioWindow._on_partial_timeline` nối `Worker.partial`; không đè timeline thật đang mở, không nạp lại khi đang phát, giữ vị trí con trỏ, xong thì `_complete` -> `load_after_processing` nạp bản thật. `tests/test_partial_timeline_wiring.py` (7), mutation 8/8.
+    - Còn mở của U6d (nhỏ): trong bản dở người dùng vẫn bấm được chọn clip và nút phát (cố ý); thanh Xuất trên `qt_app` chưa có ràng buộc riêng ngoài `export_btn` của editor.
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 
 #### Việc còn mở, KHÔNG nằm trong U (xem PROGRESS.md)
@@ -315,6 +319,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên U6d-2..4, nền `efb79c8`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên U6d-1'.**
+1. Xong: U6d-2 `093069d`, U6d-3 `7ed3362`, U6d-4 `efb79c8` (Linux; U6d-1 đã pass Windows). U6 (a–d) HẾT code. Giao bằng patch `git am --keep-non-patch` (sandbox không push được).
+2. Chủ repo chạy trên Windows sau `git am`: `venv\Scripts\python.exe -m unittest tests.test_timeline_partial_readonly tests.test_timeline_readonly_edits tests.test_partial_timeline_wiring tests.test_worker_partial_signal tests.test_timeline_editor_ui tests.test_timeline_cover_edit_ui tests.test_timeline_reload_after_processing tests.test_voice_stale`.
+3. BẤM TAY U6 trên Windows (chưa ai làm): xử lý một video DÀI có bật lồng tiếng -> khi tạo giọng được ~50 câu tab 'Biên tập video' tự mở bản dở, thanh trạng thái 'Đang tạo giọng x/y · chỉ xem + nghe thử'; kéo clip/sub không dời được, nút Xuất/Tạo lại giọng/Hoàn tác mờ, vùng che mờ; bấm Phát thì không bị nạp lại giữa chừng; xong lượt -> tab nạp bản THẬT và Xuất bật lại; không có file `dub_timeline.partial.json` còn sót.
+4. Việc kế tiếp theo plan phần U: **U7** (test golden editor <-> video xuất: dựng khung từ editor và khung từ file xuất tại cùng mốc, so vị trí sub + vùng che; ngưỡng ghi rõ) rồi chạy thật trên Windows. Còn mở từ trước: U4 chờ bấm tay; mục 4 (a)–(d) của khối 'phiên U5e-2' chờ bấm tay; U5e-3 (tùy chọn). Nếu bấm tay U5d (a)/(c) sai thì sửa U5d trước U7.
+5. Môi trường test Linux và baseline: toàn suite 595 test -> 1 fail + 17 error GIỐNG HỆT commit gốc `84ae20a` (FFmpeg 6.1 thiếu `-/filter_complex`; stub torch là MagicMock; `C:\temp` vs `C:/temp`) — không phải lỗi do U6d.
 
 **CẬP NHẬT 2026-12-06 (phiên U6d-1, nền `accc3ea`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên U6c'.**
 1. Xong: U6d-1 `accc3ea` (`Worker.partial`). Sandbox KHÔNG push được (thiếu đăng nhập GitHub) → giao bằng patch `git am`.
