@@ -209,7 +209,7 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 3. CHƯA kiểm chứng: mọi thứ thuộc giao diện Qt (môi trường này không có PySide6). Chủ repo chạy trên Windows: `venv\Scripts\python.exe -m unittest tests.test_cover_band tests.test_preview_original tests.test_edit_video_tab tests.test_settings_persist tests.test_qt_app tests.test_review_before_dub`, rồi mở app: xử lý 1 video -> 'Xem vùng che' -> chỉnh 2 ô cho khít -> Xử lý lại -> xem video xuất.
 4. Hạn chế: sau một lần chạy xong, đổi dải phải bấm Xử lý và chạy lại TỪ ĐẦU. Đề xuất (chưa được duyệt, chưa code): nút 'Che lại' chỉ chạy lại bước 4–6 từ `video_goc`.
 5. Chưa đổi: vị trí sub Việt vẫn tính theo công thức cũ từ mép dưới dải (đơn vị libass), có thể không nằm giữa dải; chỉnh bằng 'Lệch vị trí phụ đề'. `subtitle_detector.py` và test J0 còn nguyên nhưng pipeline không dùng nữa.
-6. Test Linux phiên này: 222 test, 23 lỗi trùng mốc trước khi sửa (thiếu PySide6, ffmpeg 6.1).
+6. Test Linux phiên này: 223 test, 23 lỗi trùng mốc trước khi sửa (thiếu PySide6, ffmpeg 6.1).
 
 **CẬP NHẬT 2026-12-05 (phiên J0, nền `eed0083`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 0. (cập nhật sau) Windows ĐÃ chạy 18/18 test OK và số đo mốc đã ghi ở 'Số đo MỐC J0 trên Windows' (mục J) — việc 'chạy trên Windows và gửi bảng' ở mục 1 bên dưới ĐÃ XONG, không cần làm lại. Ghi chú: `git am` các patch J0 áp dụng lệch thứ tự (J0d trước J0b/J0c) — nội dung đúng, không cần sửa.
