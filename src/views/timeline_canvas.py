@@ -73,6 +73,8 @@ class TimelineCanvas(QWidget):
         self._sub_drag_initial: dict[int, tuple[int, int]] = {}    # sub_id -> (start_ms, end_ms)
         self._snap_points: list[int] = []
         self._snap_guide_ms: int | None = None
+        # U6d: chỉ xem (bản dở) — bấm vào clip/sub chỉ dời con trỏ, không kéo/cắt được.
+        self.read_only: bool = False
 
         self.setMinimumHeight(258)
         self.setMouseTracking(True)
@@ -410,6 +412,8 @@ class TimelineCanvas(QWidget):
         if event.button() != Qt.LeftButton:
             return
         mode, item_id = self._hit_test(event.position())
+        if self.read_only and mode:
+            mode, item_id = "scrub", -1
         self._mode = mode
         self._drag_start_x = event.position().x()
         self._drag_clip_id = item_id

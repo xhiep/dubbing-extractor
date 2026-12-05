@@ -1800,6 +1800,9 @@ class TimelineEditor(QWidget):
         self.regen_btn.setEnabled(not locked)
         self.undo_btn.setEnabled(self.commands.can_undo and not locked)
         self.redo_btn.setEnabled(self.commands.can_redo and not locked)
+        self.commands.locked = locked
+        self.canvas.read_only = locked
+        self.insp_scroll.setEnabled(not locked)
 
     def _sync_cover_form(self) -> None:
         """Nạp các ô vùng che từ ``render_meta``; chỉ cho sửa khi video nền chưa che (che lúc Xuất)."""
