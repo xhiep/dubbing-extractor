@@ -63,13 +63,15 @@ foreach ($name in @("raft-things.pth", "recurrent_flow_completion.pth", "ProPain
 }
 
 Write-Host "== Kiem tra GPU trong venv ProPainter"
-$check = @'
+# Ghi ra file .py roi chay file: PowerShell 5.1 lam mat dau " khi truyen doan Python qua `python -c`.
+$CheckFile = Join-Path $Dir "check_gpu.py"
+@'
 import torch
 print("torch", torch.__version__, "| cuda", torch.version.cuda, "| dung duoc GPU:", torch.cuda.is_available())
 if torch.cuda.is_available():
     print("GPU:", torch.cuda.get_device_name(0), "| arch:", " ".join(torch.cuda.get_arch_list()))
-'@
-Run $VenvPy @("-c", $check)
+'@ | Set-Content -Encoding ASCII $CheckFile
+Run $VenvPy @($CheckFile)
 
 Write-Host ""
 Write-Host "Xong. Trong app: bat 'Xoa logo bang ProPainter' (hoac che do 'Xoa sub goc bang ProPainter')."
