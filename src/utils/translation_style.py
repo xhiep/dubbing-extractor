@@ -35,3 +35,12 @@ VĂN PHONG TIẾNG VIỆT
 - Tiếng đệm, tiếng cười, từ cảm thán: dịch ngắn gọn bằng tiếng Việt, không bỏ trống.
 - Câu gốc do máy nhận dạng giọng nói nên có thể sai chữ đồng âm (ví dụ 他/她/它) hoặc cắt một câu thành
   nhiều đoạn: dựa vào các câu trước và sau để hiểu đúng ý."""
+
+# Chỉ dùng cho prompt dạng file (mỗi dòng có start/end); đường API không gửi thời lượng.
+DUBBING_FIT_RULES = """ĐỌC KỊP KHI LỒNG TIẾNG
+- Mỗi câu nên đọc kịp khung thời gian (end - start), ước lượng khoảng 4 tiếng cho mỗi giây. Đây là mức
+  tham khảo, được dài hơn một chút nếu cần cho câu đúng tiếng Việt.
+- Dài quá thì diễn đạt lại cho gọn và bỏ chữ thừa. Không bỏ ý, không đổi xưng hô, không cắt từ cần thiết
+  làm câu cụt hoặc sai (phải viết "ngủ trên gối", không viết "ngủ gối").
+- Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
+- Một câu trải qua nhiều dòng: viết sao cho đọc liền các dòng vẫn xuôi và cùng một cách xưng hô."""

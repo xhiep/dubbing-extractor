@@ -14,7 +14,7 @@ from typing import Callable, Optional, Sequence
 
 from .review_table import rows_to_segments
 from .text_utils import ensure_sentence_end
-from .translation_style import VIETNAMESE_STYLE_RULES
+from .translation_style import DUBBING_FIT_RULES, VIETNAMESE_STYLE_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -47,11 +47,7 @@ CÁCH LÀM
 
 {style_rules}
 
-ĐỌC KỊP KHI LỒNG TIẾNG
-- Mỗi câu phải đọc kịp khung thời gian (end - start), ước lượng khoảng 4 tiếng cho mỗi giây.
-  Dài quá thì bỏ chữ thừa, không bỏ ý và không đổi xưng hô.
-- Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
-- Một câu trải qua nhiều dòng: viết sao cho đọc liền các dòng vẫn xuôi và cùng một cách xưng hô.
+{fit_rules}
 
 QUY TẮC BẮT BUỘC
 1. Giữ nguyên "id" của mọi dòng.
@@ -63,8 +59,8 @@ QUY TẮC BẮT BUỘC
 6. Thời gian "start"/"end" có dạng phút:giây.mili (ví dụ "01:02.345"). Nên giữ nguyên.
    Nếu buộc phải sửa: end lớn hơn start, và các dòng không được chồng thời gian lên nhau.
 7. CHỈ trả về JSON (cùng cấu trúc với file đầu vào), không giải thích, không thêm chữ nào khác.
-8. Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả nốt phần còn lại,
-   giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
+8. Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả một danh sách JSON hợp lệ
+   bắt đầu từ trọn dòng id N đến hết, giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
 """
 
 _MANUAL_PROMPT = """PROMPT DỊCH PHỤ ĐỀ LỒNG TIẾNG SANG TIẾNG VIỆT
@@ -88,11 +84,7 @@ CÁCH LÀM
 
 {style_rules}
 
-ĐỌC KỊP KHI LỒNG TIẾNG
-- Mỗi câu phải đọc kịp khung thời gian (end - start), ước lượng khoảng 4 tiếng cho mỗi giây.
-  Dài quá thì bỏ chữ thừa, không bỏ ý và không đổi xưng hô.
-- Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
-- Một câu trải qua nhiều dòng: viết sao cho đọc liền các dòng vẫn xuôi và cùng một cách xưng hô.
+{fit_rules}
 
 QUY TẮC BẮT BUỘC (vi phạm thì app từ chối file hoặc lồng tiếng sai)
 - Giữ nguyên "id", "start", "end", "original" của mọi dòng; chỉ điền "text".
@@ -100,8 +92,8 @@ QUY TẮC BẮT BUỘC (vi phạm thì app từ chối file hoặc lồng tiến
   nội dung của dòng nào ở lại đúng dòng đó.
 - "text" không để trống, không còn chữ Hán, và kết thúc bằng dấu . ! ? hoặc …
 - CHỈ trả về JSON cùng cấu trúc với file đầu vào, không giải thích, không thêm chữ nào khác.
-- Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả nốt phần còn lại,
-  giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
+- Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả một danh sách JSON hợp lệ
+  bắt đầu từ trọn dòng id N đến hết, giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
 """
 
 
@@ -113,7 +105,9 @@ def _format_time(seconds: float) -> str:
 
 def guide_text(count: int, file_name: str = EXPORT_FILE_NAME) -> str:
     """Instructions for the external AI that corrects an existing translation."""
-    return _GUIDE.format(file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES)
+    return _GUIDE.format(
+        file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES, fit_rules=DUBBING_FIT_RULES
+    )
 
 
 def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:
@@ -149,7 +143,9 @@ def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, P
 
 def manual_prompt_text(count: int, file_name: str = MANUAL_EXPORT_FILE_NAME) -> str:
     """Prompt to paste into an external AI (Gemini) together with the exported file."""
-    return _MANUAL_PROMPT.format(file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES)
+    return _MANUAL_PROMPT.format(
+        file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES, fit_rules=DUBBING_FIT_RULES
+    )
 
 
 def export_for_manual_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:
