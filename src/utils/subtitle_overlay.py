@@ -10,6 +10,10 @@ from __future__ import annotations
 
 # Chừa thêm quanh chữ ngoài độ dày viền để viền không bị cắt ở mép label.
 OUTLINE_SLACK_PX = 2
+# Biên an toàn khi ôm sát chữ: Qt đo advance là số thực nhưng label rộng số nguyên; rộng đúng
+# bằng advance (đã cắt phần lẻ) vẫn làm QFontMetrics.boundingRect ngắt dòng (đo 2026-12-05,
+# px=22: advance 222.17 -> label 222 -> 2 dòng). Cộng vài px để không bao giờ ngắt oan.
+WRAP_SAFETY_PX = 2
 
 
 def overlay_edge_padding(outline_px: int) -> int:
@@ -27,4 +31,4 @@ def fitted_overlay_width(widest_line_px: int, max_width_px: int, edge_padding_px
     widest = max(0, int(widest_line_px))
     pad = max(0, int(edge_padding_px))
     cap = max(1, int(max_width_px))
-    return max(1, min(widest + 2 * pad, cap))
+    return max(1, min(widest + WRAP_SAFETY_PX + 2 * pad, cap))
