@@ -14,6 +14,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from fractions import Fraction
 from pathlib import Path
@@ -34,6 +37,8 @@ from .video_encoder import _build_enc_args, _has_nvenc, _run_ff
 
 logger = logging.getLogger(__name__)
 
+_OOM_RETRY_DELAY = 5.0  # giây chờ trước khi thử lại khi hết VRAM (các luồng khác sẽ nhả bớt)
+DEFAULT_WORKERS = 2  # số tiến trình ProPainter chạy cùng lúc (2 ≈ 3.6GB VRAM cho ô nhỏ)
 DEFAULT_CHUNK_FRAMES = 240  # ProPainter nạp cả đoạn lên GPU; đoạn ngắn = ít VRAM, nhiều lần khởi động hơn
 _INFERENCE_SCRIPT = "inference_propainter.py"
 
@@ -125,7 +130,8 @@ class ProPainterRunner:
     """Gọi ``inference_propainter.py`` trong venv riêng."""
 
     def __init__(self, propainter_dir: Path, python_exe: Optional[Path] = None, fp16: bool = True,
-                 subvideo_length: int = 50, log_cb: Optional[Callable[[str], None]] = None):
+                 subvideo_length: int = 50, log_cb: Optional[Callable[[str], None]] = None,
+                 workers: int = DEFAULT_WORKERS):
         found = find_propainter(propainter_dir)
         if found is None:
             raise FileNotFoundError(
@@ -137,6 +143,7 @@ class ProPainterRunner:
         self.fp16 = fp16
         self.subvideo_length = subvideo_length
         self.log_cb = log_cb
+        self.workers = max(1, int(workers))
 
     def _stage_base(self) -> Path:
         """Thư mục gốc chỉ có ký tự ASCII để ProPainter đọc/ghi ảnh.
@@ -258,6 +265,7 @@ def inpaint_video_regions(
     chunk_frames: int = DEFAULT_CHUNK_FRAMES,
     work_dir: Optional[Path] = None,
     log_cb: Optional[Callable[[str], None]] = None,
+    workers: Optional[int] = None,
 ) -> dict:
     """Xoá ``regions`` khỏi ``src`` bằng ``runner``, ghi ``dst`` (giữ audio, cùng số khung/kích thước).
 
@@ -267,9 +275,12 @@ def inpaint_video_regions(
     import numpy as np
     from PIL import Image
 
+    log_lock = threading.Lock()
+
     def _log(msg: str) -> None:
         if log_cb:
-            log_cb(msg)
+            with log_lock:
+                log_cb(msg)
 
     if not regions:
         raise ValueError("Không có vùng nào để xoá.")
@@ -277,6 +288,9 @@ def inpaint_video_regions(
     fw, fh = get_dims(src)
     fps, total = probe_video_timing(src)
     chunk_frames = max(1, int(chunk_frames))
+    if workers is None:
+        workers = getattr(runner, "workers", 1)
+    workers = max(1, int(workers))
     own_tmp = work_dir is None
     work = Path(tempfile.mkdtemp(prefix="inpaint_", dir=str(dst.parent))) if own_tmp else Path(work_dir)
     work.mkdir(parents=True, exist_ok=True)
@@ -287,37 +301,62 @@ def inpaint_video_regions(
         plans.append((ri, region, box, plan_tiles(fw, fh, box, max_tile_pixels, overlap)))
         (work / f"patch{ri}").mkdir(parents=True, exist_ok=True)
     tile_total = sum(len(p[3]) for p in plans)
-    _log(f"->  ProPainter: {len(plans)} vùng, {tile_total} ô, {total} khung, đoạn {chunk_frames} khung")
+    _log(f"->  ProPainter: {len(plans)} vùng, {tile_total} ô, {total} khung, đoạn {chunk_frames} khung, {workers} luồng")
 
+    def _tile_job(ri: int, a: int, n: int, ti: int, tile: Tile, mask_path: Path):
+        base = work / f"r{ri}_c{a}_t{ti}"
+        shutil.rmtree(base, ignore_errors=True)
+        got_t = _extract_tile_frames(src, a, n, fps, tile, base / "in")
+        if got_t == 0:
+            raise RuntimeError(f"Không cắt được khung nào tại {a}.")
+        for attempt in range(3):
+            try:
+                runner(base / "in", mask_path, base / "out", tile.w, tile.h)
+                break
+            except RuntimeError as exc:
+                if "out of memory" in str(exc).lower() and attempt < 2:
+                    _log(f"⚠  Hết VRAM ở ô {ti + 1} (khung {a}), chờ rồi thử lại...")
+                    shutil.rmtree(base / "out", ignore_errors=True)
+                    time.sleep(_OOM_RETRY_DELAY * (attempt + 1))
+                    continue
+                raise
+        shutil.rmtree(base / "in", ignore_errors=True)  # chỉ cần giữ đầu ra
+        return tile, base / "out", got_t
+
+    futures = []
     try:
-        for ri, region, box, tiles in plans:
-            masks = []
-            for ti, tile in enumerate(tiles):
-                mpath = work / f"mask_r{ri}_t{ti}.png"
-                Image.frombytes("L", (tile.w, tile.h), region_mask(tile, box, region.shape, region.dilate)).save(mpath)
-                masks.append(mpath)
-            for a in range(0, total, chunk_frames):
-                n = min(chunk_frames, total - a)
-                _log(f"   vùng {ri + 1}/{len(plans)} khung {a}-{a + n - 1}")
-                outs, got = [], n
+        with ThreadPoolExecutor(max_workers=workers) as pool:
+            groups = []  # (ri, box, a, n, [future theo ô])
+            for ri, region, box, tiles in plans:
+                masks = []
                 for ti, tile in enumerate(tiles):
-                    base = work / f"r{ri}_t{ti}"
-                    shutil.rmtree(base, ignore_errors=True)
-                    got_t = _extract_tile_frames(src, a, n, fps, tile, base / "in")
-                    if got_t == 0:
-                        raise RuntimeError(f"Không cắt được khung nào tại {a}.")
-                    runner(base / "in", masks[ti], base / "out", tile.w, tile.h)
-                    got = min(got, got_t)
-                    outs.append((tile, base / "out"))
-                for i in range(got):
-                    frames = []
-                    for tile, out_dir in outs:
-                        with Image.open(out_dir / f"{i:06d}.png") as im:
-                            frames.append((tile, np.asarray(im.convert("RGB"))))
-                    patch = blend_region_frame(box, frames, overlap)
-                    Image.fromarray(patch).save(work / f"patch{ri}" / f"{a + i:06d}.png")
-                for ti in range(len(tiles)):
-                    shutil.rmtree(work / f"r{ri}_t{ti}", ignore_errors=True)
+                    mpath = work / f"mask_r{ri}_t{ti}.png"
+                    Image.frombytes("L", (tile.w, tile.h), region_mask(tile, box, region.shape, region.dilate)).save(mpath)
+                    masks.append(mpath)
+                for a in range(0, total, chunk_frames):
+                    n = min(chunk_frames, total - a)
+                    futs = [pool.submit(_tile_job, ri, a, n, ti, tile, masks[ti]) for ti, tile in enumerate(tiles)]
+                    futures.extend(futs)
+                    groups.append((ri, box, a, n, futs))
+            try:
+                for ri, box, a, n, futs in groups:
+                    results = [f.result() for f in futs]
+                    outs = [(tile, out_dir) for tile, out_dir, _got in results]
+                    got = min([n] + [g for _t, _o, g in results])
+                    for i in range(got):
+                        frames = []
+                        for tile, out_dir in outs:
+                            with Image.open(out_dir / f"{i:06d}.png") as im:
+                                frames.append((tile, np.asarray(im.convert("RGB"))))
+                        patch = blend_region_frame(box, frames, overlap)
+                        Image.fromarray(patch).save(work / f"patch{ri}" / f"{a + i:06d}.png")
+                    for _tile, out_dir in outs:
+                        shutil.rmtree(out_dir.parent, ignore_errors=True)
+                    _log(f"   vùng {ri + 1}/{len(plans)} khung {a}-{a + n - 1} xong")
+            except BaseException:
+                for f in futures:
+                    f.cancel()
+                raise
 
         _compose(src, dst, plans, fps, work, log_cb)
     finally:
