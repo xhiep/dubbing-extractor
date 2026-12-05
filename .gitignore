@@ -41,3 +41,6 @@ bin/
 
 # Temp
 .tmp/
+
+# ProPainter cai rieng (scripts/install_propainter.ps1)
+tools/
