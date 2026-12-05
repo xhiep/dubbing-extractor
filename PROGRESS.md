@@ -16,6 +16,7 @@
 > - Mỗi bước nhỏ xong + test pass → commit git ngay (message nêu rõ phần nào), không gộp nhiều việc vào 1 commit lớn.
 
 ## Trạng thái tổng quan
+- [x] L. Gộp tab 'Xem trước' vào 'Biên tập video' + tự lưu thiết lập (chủ repo test OK trên Windows 2026-12-05)
 - [ ] A. translator.py — tách câu + timing thật + dấu câu cuối
 - [x] B. audio_dubber.py — tắt auto tăng tốc TTS
 - [x] C. qt_app.py — điểm dừng review (bật/tắt) + sửa lỗi "Tải" timeline
@@ -31,6 +32,11 @@
 - [ ] K-g/K8. Sub Việt xuống dòng khi chữ còn ngắn chưa hợp lý (chủ repo báo 2026-12-05) — g5 ĐÃ TÁI HIỆN BẰNG SỐ ĐO + ĐÃ SỬA ở Linux (K8f-1..3, 2026-12-05); CHỜ chủ repo xác nhận trên Windows. K8a–K8e hạ ưu tiên (video xuất không lỗi); xem mục K (K-g, K8f)
 
 ## Chi tiết từng phần
+
+### L. Gộp tab 'Xem trước' vào 'Biên tập video' + lưu thiết lập (2026-12-05) — DONE
+- [x] L1. Tự lưu thiết lập khi đổi và khi đóng app; nhớ Snap/Ripple/Hiện phụ đề.
+- [x] L2. Một tab 'Biên tập video'; thiết lập vùng che ở cột phải, cửa sổ 'Xem vùng che', nút 'Mở thư mục output'.
+- [x] L3. Chỉ dựng ảnh FFmpeg khi cửa sổ xem vùng che đang mở (sửa test phát video fail trên Windows).
 
 ### A. translator.py
 - [x] Verify `words` (word-timestamps) được giữ nguyên từ whisper_engine.py tới output — đã xác nhận bằng segment thật từ checkpoint của chủ repo
@@ -185,6 +191,11 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 13:18 (chủ repo báo test OK trên Windows sau `5c8095e`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. L1, L2, L3 DONE (chủ repo báo "test ok"; không kèm log).
+2. Việc code kế tiếp: **J0** (mục J): video giả bằng ffmpeg + hàm `score_detection`, ghi số đo mốc của detector hiện tại vào mục J, CHƯA sửa detector. Chưa viết gì cho J0. Nên xin chủ repo 1–2 video đang bị làm mờ sai (giây nào, chỗ nào).
+3. Còn tồn, chưa làm: K5 phần font/màu (K-d, cần chủ repo quyết); cột phải tab 'Biên tập video' tràn ngang 27px ở cửa sổ 1440; mục 'Test end-to-end cuối cùng' vẫn chưa được xác nhận từng mục.
 
 **CẬP NHẬT 2026-12-05 (phiên L3, commit `798923b`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Windows sau `9c9fbcd`: 25/26, fail `test_playback_emits_video_frame_on_load_and_seek_without_play`. Tái hiện trên Linux (đặt video 1080p vào `output/`): 10 lần `_load_preview` (2.64s) từ `singleShot(200)` của các cửa sổ test trước dồn vào test này, quá hạn chờ 2s. Sửa: bỏ singleShot, chỉ dựng khi cửa sổ xem vùng che mở (`_refresh_open_preview`). Sau sửa: 0 lần, 27/27 OK; cả bộ 300 test, 1 lỗi môi trường. CHỜ chạy lại Windows.
