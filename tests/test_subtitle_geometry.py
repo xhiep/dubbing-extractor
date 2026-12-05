@@ -49,7 +49,7 @@ class PreviewStyleTests(unittest.TestCase):
                 patch.object(preview_helpers.subprocess, "run") as run:
             preview_helpers.render_local_preview_composite(
                 "in.mp4", 0.0, Path(tmp), {}, font_scale=1.0, font_size=32, margin=13,
-                preview_text="Xin chào.", cover_mode="none", blur_padding=0, cover_offset=0, blur_power=1)
+                preview_text="Xin chào.", cover_mode="none", band_bottom_pct=5, band_height_pct=14, blur_power=1)
         cmd = run.call_args[0][0]
         self.assertIn(f"force_style='{LEGACY_STYLE}'", cmd[cmd.index("-filter_complex") + 1])
 

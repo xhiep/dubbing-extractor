@@ -7,7 +7,7 @@ from typing import Optional
 
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
-from src.utils.ui_helpers import expand_band_from_center, shift_band
+from src.utils.cover_band import band_from_percent
 
 
 def format_duration(seconds: float) -> str:
@@ -108,8 +108,8 @@ def render_local_preview_composite(
     margin: int,
     preview_text: str,
     cover_mode: str,
-    blur_padding: int,
-    cover_offset: int,
+    band_bottom_pct: float,
+    band_height_pct: float,
     blur_power: int,
 ) -> Path:
     """Render local preview with subtitle overlay and cover effects."""
@@ -138,23 +138,7 @@ def render_local_preview_composite(
     current_label = "[0:v]"
 
     if cover_mode in ("blur", "blackbar"):
-        cover_top_y = render_meta.get("cover_top_y")
-        cover_bottom_y = render_meta.get("cover_bottom_y")
-        if cover_top_y is not None and cover_bottom_y is not None:
-            top_y, bottom_y = shift_band(int(cover_top_y), int(cover_bottom_y), src_h, cover_offset)
-        elif meta_top_y is not None and meta_bottom_y is not None:
-            top_y, bottom_y = expand_band_from_center(meta_top_y, meta_bottom_y, src_h, blur_padding)
-            top_y, bottom_y = shift_band(top_y, bottom_y, src_h, cover_offset)
-        else:
-            approx_bottom = src_h - layout["margin_v"]
-            approx_height = max(layout["font_size"] * 2 + 24, int(src_h * 0.10))
-            top_y, bottom_y = expand_band_from_center(
-                int(approx_bottom - approx_height),
-                int(approx_bottom),
-                src_h,
-                blur_padding,
-            )
-            top_y, bottom_y = shift_band(top_y, bottom_y, src_h, cover_offset)
+        top_y, bottom_y = band_from_percent(src_h, band_bottom_pct, band_height_pct)
         band_h = max(2, bottom_y - top_y + 1)
 
         if cover_mode == "blur":

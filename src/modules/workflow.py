@@ -3,7 +3,6 @@ import json
 import logging
 import os
 import shutil
-import statistics
 import gc
 from pathlib import Path
 from datetime import datetime
@@ -18,8 +17,8 @@ from .transcription.whisper_engine import transcribe
 from .transcription.translator import translate
 from .transcription.srt_generator import write_srt, parse_srt
 from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
-from .video_processing.subtitle_detector import detect_sub_events
 from .video_processing.video_encoder import render_clean_video
+from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
 from .tts import release_tts_resources
@@ -153,31 +152,6 @@ def _apply_subtitle_timing(segments: list, subtitle_timing_scale: float, subtitl
         new_seg["end"] = end
         adjusted.append(new_seg)
     return adjusted
-
-
-def _retime_cover_events(detected_events: list, segments: list) -> list:
-    if not detected_events:
-        return []
-    if not segments:
-        return detected_events
-    top_y = int(statistics.median(int(event["top_y"]) for event in detected_events))
-    bottom_y = int(statistics.median(int(event["bottom_y"]) for event in detected_events))
-    if bottom_y <= top_y:
-        top_y = min(int(event["top_y"]) for event in detected_events)
-        bottom_y = max(int(event["bottom_y"]) for event in detected_events)
-    height = max(18, bottom_y - top_y + 1)
-    retimed = []
-    for seg in segments:
-        start = max(0.0, float(seg.get("start", 0.0) or 0.0) - 0.04)
-        end = max(start + 0.08, float(seg.get("end", 0.0) or 0.0) + 0.04)
-        retimed.append({
-            "start": start,
-            "end": end,
-            "top_y": top_y,
-            "bottom_y": bottom_y,
-            "height": height,
-        })
-    return retimed
 
 
 # ─────────────────────────────────────────────
@@ -329,30 +303,28 @@ def step3_translate(
 
 def step4_cover(
     raw_video: str,
-    segs_vi: list,
     out_dir: str,
     cover_mode: str = "blur",
-    blur_padding_px: int = 12,
-    cover_offset_px: int = 0,
     blur_power: int = 4,
     video_speed: float = 1.0,
     log_cb: Optional[Callable[[str], None]] = None,
+    band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
+    band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
 ) -> Dict[str, Any]:
     """Cover original subtitles and render clean video.
 
-    Detects original subtitle regions using OpenCV and covers them with blur
-    or black bars. Adjusts video speed if specified.
+    Covers a full-width band, placed by the user over the original subtitles,
+    for the whole video. Adjusts video speed if specified.
 
     Args:
         raw_video: Path to raw video file
-        segs_vi: List of Vietnamese subtitle segments for timing
         out_dir: Output directory path
         cover_mode: Covering method (none, blur, blackbar)
-        blur_padding_px: Extra padding around subtitle region in pixels
-        cover_offset_px: Vertical offset to shift cover region
         blur_power: Blur intensity (1-10)
         video_speed: Video playback speed multiplier
         log_cb: Optional callback function for logging progress
+        band_bottom_pct: Gap between the band and the bottom edge, % of height
+        band_height_pct: Band height, % of video height
 
     Returns:
         Dictionary containing:
@@ -373,21 +345,15 @@ def step4_cover(
     out_dir_path = Path(out_dir)
     final_video = out_dir_path / "video_ready.mp4"
 
-    w, h = get_dims(raw_video_path)
-    detected_events = detect_sub_events(raw_video_path, w, h, log_cb)
-    timed_cover_events = _retime_cover_events(detected_events, segs_vi)
-
-    if timed_cover_events and detected_events:
-        _log(f"->  Dùng vị trí sub cũ đã detect, canh theo {len(timed_cover_events)} mốc thời gian subtitle mới.")
+    _, h = get_dims(raw_video_path)
+    band = None if cover_mode == "none" else band_from_percent(h, band_bottom_pct, band_height_pct)
 
     cover_meta = render_clean_video(
         raw_video_path,
         final_video,
         cover_mode,
-        timed_cover_events or detected_events,
+        band,
         log_cb,
-        blur_padding_px=blur_padding_px,
-        cover_offset_px=cover_offset_px,
         blur_power=blur_power,
         video_speed=video_speed,
     )
@@ -408,9 +374,7 @@ def step5_export(
     subtitle_font_scale: float = 1.0,
     subtitle_font_size: int = 0,
     subtitle_margin_px: int = 0,
-    blur_padding_px: int = 12,
     blur_power: int = 4,
-    cover_offset_px: int = 0,
     subtitle_offset_sec: float = 0.0,
     subtitle_timing_scale: float = 1.0,
     video_speed: float = 1.0,
@@ -433,9 +397,7 @@ def step5_export(
         subtitle_font_scale: Font size scale multiplier
         subtitle_font_size: Override font size in points
         subtitle_margin_px: Margin offset in pixels
-        blur_padding_px: Blur padding used in covering
         blur_power: Blur power used in covering
-        cover_offset_px: Cover offset used in covering
         subtitle_offset_sec: Subtitle time offset
         subtitle_timing_scale: Subtitle timing scale
         video_speed: Video speed multiplier
@@ -471,7 +433,6 @@ def step5_export(
                 "subtitle_bottom_y": cover_meta.get("subtitle_bottom_y"),
                 "cover_top_y": cover_meta.get("cover_top_y"),
                 "cover_bottom_y": cover_meta.get("cover_bottom_y"),
-                "cover_offset_px": cover_offset_px,
                 "subtitle_offset_sec": subtitle_offset_sec,
                 "subtitle_timing_scale": subtitle_timing_scale,
                 "video_speed": video_speed,
@@ -479,7 +440,6 @@ def step5_export(
                 "subtitle_font_size": subtitle_font_size,
                 "subtitle_margin_px": subtitle_margin_px,
                 "srt_max_chars_per_line": srt_max_chars_per_line,
-                "blur_padding_px": blur_padding_px,
                 "blur_power": blur_power,
             },
             ensure_ascii=False,
@@ -646,8 +606,6 @@ def process_video(
     subtitle_font_scale: float = 1.0,
     subtitle_font_size: int = 0,
     subtitle_margin_px: int = 0,
-    blur_padding_px: int = 12,
-    cover_offset_px: int = 0,
     blur_power: int = 4,
     enable_dub: bool = False,
     dub_mode: str = "preset",
@@ -661,6 +619,8 @@ def process_video(
     dub_mix_mode: str = "nen_nho",
     isolate_vocals: bool = True,
     stop_after_translate: bool = False,
+    band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
+    band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -733,16 +693,16 @@ def process_video(
 
         if state["current_step"] < 4:
             result4 = step4_cover(
-                raw_video, segs_vi, out_dir, cover_mode,
-                blur_padding_px=blur_padding_px, cover_offset_px=cover_offset_px,
+                raw_video, out_dir, cover_mode,
                 blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
+                band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
             )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             srt_path = step5_export(
                 segs_vi, out_dir, title, cover_meta, raw_video,
                 srt_max_chars_per_line=srt_max_chars_per_line, subtitle_font_scale=subtitle_font_scale,
                 subtitle_font_size=subtitle_font_size, subtitle_margin_px=subtitle_margin_px,
-                blur_padding_px=blur_padding_px, blur_power=blur_power, cover_offset_px=cover_offset_px,
+                blur_power=blur_power,
                 subtitle_offset_sec=subtitle_offset_sec, subtitle_timing_scale=subtitle_timing_scale,
                 video_speed=video_speed, cover_mode=cover_mode, log_cb=log_cb,
             )

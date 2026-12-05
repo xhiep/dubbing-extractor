@@ -49,8 +49,8 @@ class EditVideoTabTests(unittest.TestCase):
     def test_settings_live_in_the_editor_side_column(self):
         win = self._window()
         body = win.timeline_editor.insp_scroll.widget()
-        for widget in (win.preview_font_scale, win.preview_chars, win.preview_padding,
-                       win.preview_cover_offset, win.preview_power, win.preview_sub_offset,
+        for widget in (win.preview_font_scale, win.preview_chars, win.preview_band_bottom,
+                       win.preview_band_height, win.preview_power, win.preview_sub_offset,
                        win.preview_timing_scale, win.open_preview_button, win.editor_output_button):
             self.assertTrue(body.isAncestorOf(widget), widget)
         self.assertEqual(win.editor_output_button.text().strip(), "Mở thư mục output")

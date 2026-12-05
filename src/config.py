@@ -19,8 +19,8 @@ DEFAULTS = {
     "output_base_dir": "output",
     "video_speed": 1.0,
     "srt_max_chars_per_line": 45,
-    "blur_padding_px": 12,
-    "cover_offset_px": 0,
+    "cover_band_bottom_pct": 5.0,
+    "cover_band_height_pct": 14.0,
     "blur_power": 4,
     "ffmpeg_path": "",
     "ffprobe_path": "",
@@ -54,8 +54,8 @@ APP_CONFIG_DEFAULTS = {
     "subtitle_font_size": 0,
     "subtitle_margin_px": 0,
     "srt_max_chars_per_line": 45,
-    "blur_padding_px": 12,
-    "cover_offset_px": 0,
+    "cover_band_bottom_pct": 5.0,
+    "cover_band_height_pct": 14.0,
     "blur_power": 4,
     "subtitle_preset": "Custom",
     "preview_text": "Xem trước phụ đề dòng 1\nDòng 2 sau khi xuống dòng theo cài đặt hiện tại",
@@ -127,19 +127,9 @@ class Config:
             self._config["ffmpeg_path"] = os.getenv("FFMPEG_PATH")
         if os.getenv("FFPROBE_PATH"):
             self._config["ffprobe_path"] = os.getenv("FFPROBE_PATH")
-        if os.getenv("BLUR_PADDING_PX"):
-            try:
-                self._config["blur_padding_px"] = int(os.getenv("BLUR_PADDING_PX"))
-            except Exception:
-                pass
         if os.getenv("BLUR_POWER"):
             try:
                 self._config["blur_power"] = int(os.getenv("BLUR_POWER"))
-            except Exception:
-                pass
-        if os.getenv("COVER_OFFSET_PX"):
-            try:
-                self._config["cover_offset_px"] = int(os.getenv("COVER_OFFSET_PX"))
             except Exception:
                 pass
         if os.getenv("COOKIES_FILE"):

@@ -25,6 +25,7 @@ from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synth
 from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
 from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
+from .utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview
 from .utils.review_table import rows_to_segments, segments_to_rows
@@ -47,8 +48,8 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "subtitle_font_scale": values["subtitle_font_scale"],
         "subtitle_font_size": values["subtitle_font_size"],
         "subtitle_margin_px": values["subtitle_margin_px"],
-        "blur_padding_px": values["blur_padding_px"],
-        "cover_offset_px": values["cover_offset_px"],
+        "band_bottom_pct": values["cover_band_bottom_pct"],
+        "band_height_pct": values["cover_band_height_pct"],
         "blur_power": values["blur_power"],
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
@@ -300,7 +301,7 @@ class StudioWindow(QMainWindow):
         editor = self.timeline_editor
         signals = [w.valueChanged for w in (
             self.speed, self.preview_font_scale, self.preview_font_size, self.preview_margin,
-            self.preview_chars, self.preview_padding, self.preview_cover_offset, self.preview_power,
+            self.preview_chars, self.preview_band_bottom, self.preview_band_height, self.preview_power,
             self.preview_sub_offset, self.preview_timing_scale,
         )]
         signals += [w.toggled for w in (
@@ -335,8 +336,8 @@ class StudioWindow(QMainWindow):
             "subtitle_font_size": self.preview_font_size.value(),
             "subtitle_margin_px": self.preview_margin.value(),
             "srt_max_chars_per_line": self.preview_chars.value(),
-            "blur_padding_px": self.preview_padding.value(),
-            "cover_offset_px": self.preview_cover_offset.value(),
+            "cover_band_bottom_pct": self.preview_band_bottom.value(),
+            "cover_band_height_pct": self.preview_band_height.value(),
             "blur_power": self.preview_power.value(),
             "subtitle_offset_sec": self.preview_sub_offset.value(),
             "subtitle_timing_scale": self.preview_timing_scale.value(),
@@ -676,8 +677,11 @@ class StudioWindow(QMainWindow):
         self.preview_font_scale = double_spin(0.5, 2.5, 0.1, "subtitle_font_scale", 1.0)
         self.preview_font_size = int_spin(0, 96, "subtitle_font_size", 0)
         self.preview_chars = int_spin(20, 80, "srt_max_chars_per_line", 45)
-        self.preview_padding = int_spin(0, 200, "blur_padding_px", 12)
-        self.preview_cover_offset = int_spin(-240, 240, "cover_offset_px", 0)
+        self.preview_band_bottom = double_spin(0.0, 95.0, 0.5, "cover_band_bottom_pct", DEFAULT_BAND_BOTTOM_PCT)
+        self.preview_band_height = double_spin(2.0, 50.0, 0.5, "cover_band_height_pct", DEFAULT_BAND_HEIGHT_PCT)
+        for spin in (self.preview_band_bottom, self.preview_band_height):
+            spin.setDecimals(1)
+            spin.setSuffix(" %")
         self.preview_power = int_spin(1, 10, "blur_power", 4)
         self.preview_sub_offset = double_spin(-30.0, 30.0, 0.1, "subtitle_offset_sec", 0.0)
         self.preview_timing_scale = double_spin(0.5, 2.0, 0.05, "subtitle_timing_scale", 1.0)
@@ -690,7 +694,7 @@ class StudioWindow(QMainWindow):
         form.setRowWrapPolicy(QFormLayout.WrapLongRows)
         for name, widget in (
             ("Tỷ lệ chữ", self.preview_font_scale), ("Ký tự/dòng", self.preview_chars),
-            ("Nới vùng che", self.preview_padding), ("Đẩy vùng che", self.preview_cover_offset),
+            ("Dải mờ cách đáy", self.preview_band_bottom), ("Độ cao dải mờ", self.preview_band_height),
             ("Độ mờ", self.preview_power), ("Lệch giờ (s)", self.preview_sub_offset),
             ("Tỷ lệ timing", self.preview_timing_scale),
         ):
@@ -707,8 +711,8 @@ class StudioWindow(QMainWindow):
         layout.addWidget(self.editor_output_button)
 
         self._build_preview_dialog()
-        for widget in (self.preview_font_scale, self.preview_font_size, self.preview_chars, self.preview_padding,
-                       self.preview_cover_offset, self.preview_power, self.preview_sub_offset,
+        for widget in (self.preview_font_scale, self.preview_font_size, self.preview_chars, self.preview_band_bottom,
+                       self.preview_band_height, self.preview_power, self.preview_sub_offset,
                        self.preview_timing_scale, self.preview_margin):
             widget.valueChanged.connect(self._refresh_open_preview)
         return section
@@ -860,7 +864,7 @@ class StudioWindow(QMainWindow):
             return
         values = {
             "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
-            "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "blur_padding_px": self.preview_padding.value(), "cover_offset_px": self.preview_cover_offset.value(), "blur_power": self.preview_power.value(),
+            "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
         }
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
             self.status.setText("Nhập nguồn video và chọn giọng khi bật lồng tiếng.")
@@ -1088,7 +1092,7 @@ class StudioWindow(QMainWindow):
                 self.preview_video, self.preview_time.value() / 10, output_dir,
                 self.preview_meta, self.preview_font_scale.value(), self.preview_font_size.value(), self.preview_margin.value(),
                 self._preview_caption(self.preview_time.value() / 10), self.cover.currentData(),
-                self.preview_padding.value(), self.preview_cover_offset.value(), self.preview_power.value(),
+                self.preview_band_bottom.value(), self.preview_band_height.value(), self.preview_power.value(),
             )
             pixmap = QPixmap(str(frame))
             self.preview_image.setPixmap(pixmap.scaled(
