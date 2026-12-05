@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
 from .components.machine_status import collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
+from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
 from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.output_folder import resolve_output_folder
@@ -454,6 +455,27 @@ class StudioWindow(QMainWindow):
         ai_form.addWidget(self.ai_api_key, 3, 0, 1, 2)
         ai_layout.addLayout(ai_form)
         grid.addWidget(ai, 2, 0, 1, 2)
+        manual = GlassPanel()
+        manual_layout = QVBoxLayout(manual)
+        manual_layout.setContentsMargins(22, 18, 22, 18)
+        manual_layout.addWidget(self._title(
+            "Dịch thủ công bằng AI ngoài (Gemini)",
+            "Dùng khi bước dịch tự động bị dừng (ví dụ Google báo 429). Xuất file, đưa cho Gemini cùng bản hướng dẫn, rồi nhập bản đã dịch và bấm Xử lý để chạy tiếp từ bước 4.",
+        ))
+        manual_row = QHBoxLayout()
+        manual_row.setSpacing(10)
+        self.manual_export_button = QPushButton("Xuất file cho Gemini")
+        self.manual_export_button.clicked.connect(self._manual_export)
+        self.manual_import_button = QPushButton("Nhập bản Gemini đã dịch")
+        self.manual_import_button.clicked.connect(self._manual_import)
+        for button in (self.manual_export_button, self.manual_import_button):
+            button.setObjectName("secondaryButton")
+            manual_row.addWidget(button)
+        manual_row.addStretch()
+        manual_layout.addLayout(manual_row)
+        manual.hide()
+        self.manual_panel = manual
+        grid.addWidget(manual, 3, 0, 1, 2)
         review = GlassPanel()
         review_layout = QVBoxLayout(review)
         review_layout.setContentsMargins(22, 18, 22, 18)
@@ -482,8 +504,8 @@ class StudioWindow(QMainWindow):
         review.hide()
         self.review_panel = review
         self._review_segments: list[dict] = []
-        grid.addWidget(review, 3, 0, 1, 2)
-        grid.setRowStretch(4, 1)  # phần cao dư dồn xuống đáy, các card vẫn neo trên cùng
+        grid.addWidget(review, 4, 0, 1, 2)
+        grid.setRowStretch(5, 1)  # phần cao dư dồn xuống đáy, các card vẫn neo trên cùng
         self.studio_scroll.setWidget(canvas)
         # setWidget() bật autoFillBackground, phải tắt sau đó để giữ nền của cửa sổ.
         canvas.setAutoFillBackground(False)
@@ -731,6 +753,7 @@ class StudioWindow(QMainWindow):
         self.start_button.setEnabled(False)
         self.continue_button.hide()
         self.review_panel.hide()
+        self.manual_panel.hide()
         self.log.clear()
         options = build_options(values)
         self._pending_options = dict(options) if options["stop_after_translate"] else None
@@ -800,6 +823,39 @@ class StudioWindow(QMainWindow):
         self.status.setText(f"Đã nhập {len(imported)} dòng · xem lại rồi bấm Tiếp tục xử lý")
         self.log.append(f"[INFO] Đã nhập bản dịch từ {path}")
 
+    def _manual_export(self):
+        """Write the recognised source + Gemini prompt into the job's output folder."""
+        try:
+            json_path, prompt_path = export_source_for_translation(self.source.text())
+        except (ValueError, OSError) as exc:
+            self.status.setText(f"Chưa xuất được · {exc}")
+            self.log.append(f"[ERROR] Xuất file cho Gemini thất bại: {exc}")
+            return
+        self.status.setText(f"Đã xuất {json_path.name} và {prompt_path.name} · xem thư mục output của video")
+        self.log.append(f"[INFO] Đã xuất file cho Gemini: {json_path} (prompt: {prompt_path})")
+
+    def _manual_import(self):
+        """Store the Gemini file as the step-3 result; the next Xử lý resumes at step 4."""
+        path, _filter = QFileDialog.getOpenFileName(
+            self, "Chọn file bản dịch Gemini", "", "JSON hoặc văn bản (*.json *.txt);;Tất cả (*)"
+        )
+        if not path:
+            return
+        try:
+            imported = import_translation_to_checkpoint(
+                self.source.text(), Path(path),
+                subtitle_timing_scale=self.preview_timing_scale.value(),
+                subtitle_offset_sec=self.preview_sub_offset.value(),
+                video_speed=self.speed.value(),
+            )
+        except ValueError as exc:
+            self.status.setText(f"Chưa nhập được · {exc}")
+            self.log.append(f"[ERROR] Nhập bản dịch Gemini thất bại ({path}): {exc}")
+            return
+        self.manual_panel.hide()
+        self.status.setText(f"Đã nhập {len(imported)} dòng · bấm Xử lý để chạy tiếp từ bước 4")
+        self.log.append(f"[INFO] Đã nhập bản dịch Gemini từ {path}; lần Xử lý sau chạy tiếp từ bước 4, không gọi Google.")
+
     def _continue_after_review(self):
         """Save the reviewed translation into the checkpoint, then resume from step 4."""
         if not self._pending_options:
@@ -846,6 +902,9 @@ class StudioWindow(QMainWindow):
         self.review_panel.hide()
         self._pending_options = None
         self.log.append(f"[ERROR] {message}")
+        if has_pending_source(self.source.text()):
+            self.manual_panel.show()
+            self.log.append("[INFO] Có thể dịch thủ công bằng Gemini ở tab Xử lý (card \"Dịch thủ công bằng AI ngoài\").")
 
     def _open_output(self):
         project_dir = Path(__file__).resolve().parent.parent
