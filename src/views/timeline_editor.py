@@ -1835,9 +1835,8 @@ class TimelineEditor(QWidget):
         clip.raw_duration_ms = raw_dur_ms
         clip.trim_in_ms = 0
         clip.trim_out_ms = 0
-        clip.text = self.text_edit.toPlainText()
-        if (linked_sub := self.project.subtitle_for_clip(clip.id)) is not None:
-            linked_sub.text = clip.text
+        # Không ghi lại chữ ở đây: ô nhập đã ghi thẳng vào clip/phụ đề khi gõ, và lúc này
+        # ô nhập có thể đang hiện một clip khác (người dùng đổi clip trong lúc chờ).
         if self.mixer:
             self.mixer.invalidate_clip_cache()
         cache_dir = self.output_dir / "_timeline_cache"
