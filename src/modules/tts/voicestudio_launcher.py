@@ -197,6 +197,13 @@ def backend_record(env: Optional[dict] = None) -> Optional[dict]:
     return record if isinstance(record, dict) else None
 
 
+def _other_port(url, api_base: str) -> bool:
+    try:
+        return bool(url) and urlsplit(str(url)).port != urlsplit(api_base or DEFAULT_API_BASE).port
+    except ValueError:
+        return False
+
+
 def ensure_voicestudio(
     api_base: str = DEFAULT_API_BASE,
     executable: str = "",
@@ -254,7 +261,13 @@ def ensure_voicestudio(
             if code not in (None, 0):
                 raise RuntimeError(f"VoiceStudio thoat khi dang khoi dong (ma {code}). Mo VoiceStudio de xem loi.")
             latest = record()
-            if child is not None and latest and latest != before:
+            # code 0: bản đang mở sẵn nhận yêu cầu, bản ghi của nó (dù không đổi) là hiện tại.
+            if child is not None and latest and (latest != before or code == 0):
+                other = _other_port(latest.get("url"), api_base)
+                if other and state(latest["url"]) == ONLINE:
+                    raise RuntimeError(
+                        f"VoiceStudio dang chay o {latest['url']} thay vi {api_base} (cong bi chiem). "
+                        "Giai phong cong 3900 roi mo lai VoiceStudio.")
                 stage = latest.get("stage")
                 if stage in ("setup_required", "failed", "crashed", "port_in_use"):
                     raise RuntimeError(f"VoiceStudio khong khoi dong duoc ({stage}). Mo VoiceStudio de xem va sua.")

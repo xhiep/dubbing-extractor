@@ -87,6 +87,20 @@ class EnsureTests(unittest.TestCase):
         old = {"stage": "failed"}
         self.assertEqual(_run([vs.OFFLINE, vs.OFFLINE, vs.OFFLINE, vs.ONLINE], records=(old,))[0], 1)
 
+    def test_already_open_app_with_failed_backend_fails_fast(self):
+        with self.assertRaisesRegex(RuntimeError, "setup_required"):
+            _run([vs.OFFLINE], child=_Child(0), records=({"stage": "setup_required"},), timeout=30)
+
+    def test_backend_moved_to_another_port_is_reported(self):
+        record = {"stage": "ready", "url": "http://127.0.0.1:4900"}
+        clock = _Clock()
+        with self.assertRaisesRegex(RuntimeError, "4900"):
+            vs.ensure_voicestudio(
+                state=lambda base: vs.ONLINE if "4900" in base else vs.OFFLINE,
+                find=lambda _c: Path("x.exe"), launch=lambda _p: _Child(0),
+                record=lambda: record, sleep=clock.sleep, clock=clock, timeout=30,
+            )
+
     def test_timeout_and_lock_released(self):
         with self.assertRaisesRegex(RuntimeError, "khong san sang sau 30s"):
             _run([vs.OFFLINE], timeout=30)

@@ -37,6 +37,7 @@ from .helpers.preview_helpers import (
     resolve_latest_srt_output, wrap_preview_text,
 )
 from .views.timeline_editor import TimelineEditor
+from .views.voicestudio_status import VoiceStudioStatusButton
 
 
 def build_options(values: dict[str, Any]) -> dict[str, Any]:
@@ -268,6 +269,8 @@ class StudioWindow(QMainWindow):
             button.clicked.connect(lambda _checked=False, page_index=index: self._switch_page(page_index))
             side.addWidget(button)
         side.addStretch()
+        self.vs_status = VoiceStudioStatusButton()
+        side.addWidget(self.vs_status)
         version = QLabel("v2.6  •  PySide6")
         version.setObjectName("muted")
         side.addWidget(version)
@@ -303,6 +306,8 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
+        self.vs_status.online.connect(self._load_voices_if_empty)
+        self.vs_status.message.connect(self._on_voicestudio_message)
         self._bind_settings_autosave()
 
     def _bind_settings_autosave(self) -> None:
@@ -323,7 +328,7 @@ class StudioWindow(QMainWindow):
         )]
         signals += [w.toggled for w in (
             self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled,
-            self.top_box_check, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
+            self.top_box_check, self.vs_autostart, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
         signals += [w.currentIndexChanged for w in (self.model, self.cover)]
         signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text, self.top_box_text)]
@@ -348,6 +353,7 @@ class StudioWindow(QMainWindow):
             "burn_sub": self.burn.isChecked(),
             "isolate_vocals": self.isolate_vocals.isChecked(),
             "enable_dub": self.dub.isChecked(),
+            "voicestudio_autostart": self.vs_autostart.isChecked(),
             "review_before_dub": self.review_before_dub.isChecked(),
             "subtitle_font_scale": self.preview_font_scale.value(),
             "subtitle_font_size": self.preview_font_size.value(),
@@ -651,6 +657,15 @@ class StudioWindow(QMainWindow):
         refresh.clicked.connect(self._load_voices)
         row.addWidget(refresh)
         card_layout.addLayout(row)
+        service_row = QHBoxLayout()
+        self.vs_autostart = QCheckBox("Tự khởi động VoiceStudio khi cần")
+        self.vs_autostart.setChecked(bool(self.config.get("voicestudio_autostart", True)))
+        service_row.addWidget(self.vs_autostart, 1)
+        choose_vs = QPushButton("Chọn VoiceStudio.exe")
+        choose_vs.setObjectName("secondaryButton")
+        choose_vs.clicked.connect(lambda: self.vs_status.choose_executable())
+        service_row.addWidget(choose_vs)
+        card_layout.addLayout(service_row)
         card_layout.addWidget(QLabel("Nội dung nghe thử"))
         self.voice_text = QTextEdit(self.config.get("tts_preview_text", "Xin chào, đây là giọng đọc mẫu tiếng Việt."))
         self.voice_text.setObjectName("previewText")
@@ -882,6 +897,15 @@ class StudioWindow(QMainWindow):
         except Exception:
             pass
         self.voice.setCurrentText(current)
+
+    def _on_voicestudio_message(self, text: str) -> None:
+        self.log.append(text)
+        self.voice_status.setText(text.lstrip("->✓ "))
+
+    def _load_voices_if_empty(self) -> None:
+        # Gọi VoiceStudio ngay trên luồng giao diện nên chỉ làm khi thật sự cần.
+        if self.voice.count() == 0:
+            self._load_voices()
 
     def _choose_file(self):
         path, _ = QFileDialog.getOpenFileName(self, "Chọn video", "", "Video (*.mp4 *.mkv *.mov *.avi *.webm)")
@@ -1207,6 +1231,11 @@ QWidget { color:#0f1d32; font-family:'SF Pro Display','Segoe UI Variable','Segoe
   background:rgba(255,255,255,204); border:1px solid rgba(255,255,255,248);
   border-radius:18px; padding:8px 14px; min-width:236px;
 }
+#voiceStudioStatus {
+  background:rgba(255,255,255,18); border:1px solid rgba(255,255,255,46);
+  border-radius:16px; text-align:left; padding:10px 14px; font-weight:600;
+}
+#voiceStudioStatus:hover { border-color:#7ab8ff; }
 #sectionTitle { font-size:17px; font-weight:650; color:#0f1d32; }
 #statusIdle {
   background:rgba(10,132,255,20); color:#0058cc;
