@@ -1,0 +1,114 @@
+"""U6d-4: bản timeline dở trong lúc tạo giọng được nạp vào tab Biên tập (chỉ xem) và tự đổi sang bản thật khi xong."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication
+
+from src import qt_app
+from src.qt_app import StudioWindow
+from src.timeline.model import Clip, Project, Track, save_project
+from src.utils.timeline_locator import PARTIAL_FILENAME
+from src.views import timeline_editor as te
+from src.views.timeline_editor import TimelineEditor
+
+
+def make_project(n=1):
+    clips = [Clip(id=i + 1, raw_audio=f"{i}.wav", start_ms=i * 1000, raw_duration_ms=900) for i in range(n)]
+    return Project(video="", tracks=[Track("A2", "dub", clips)])
+
+
+class EditorPartialHandlerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.out = Path(tmp.name)
+        self.partial = self.out / PARTIAL_FILENAME
+        self.real = self.out / "dub_timeline.json"
+        save_project(make_project(2), self.partial)
+        self.editor = TimelineEditor({})
+        self.addCleanup(self.editor.deleteLater)
+        prep = patch.object(te, "MediaPrepWorker", MagicMock())
+        prep.start()
+        self.addCleanup(prep.stop)
+
+    def test_first_partial_opens_read_only_with_progress_status(self):
+        e = self.editor
+        e.on_partial_timeline(str(self.partial), 50, 120)
+        self.assertTrue(e._read_only)
+        self.assertEqual(len(e.project.dub_track.clips), 2)
+        self.assertIn("50/120", e.status.text())
+
+    def test_next_partial_reloads_and_keeps_playhead(self):
+        e = self.editor
+        e.on_partial_timeline(str(self.partial), 1, 4)
+        save_project(make_project(3), self.partial)
+        e.playback.playhead_ms = 700
+        with patch.object(e.playback, "seek") as seek:
+            e.on_partial_timeline(str(self.partial), 3, 4)
+        self.assertEqual(len(e.project.dub_track.clips), 3)
+        seek.assert_called_with(700)
+        self.assertIn("3/4", e.status.text())
+
+    def test_not_reloaded_while_playing(self):
+        e = self.editor
+        e.on_partial_timeline(str(self.partial), 1, 4)
+        save_project(make_project(3), self.partial)
+        e.playback.playing = True
+        e.on_partial_timeline(str(self.partial), 3, 4)
+        self.assertEqual(len(e.project.dub_track.clips), 2)
+
+    def test_does_not_replace_an_editable_timeline(self):
+        e = self.editor
+        save_project(make_project(1), self.real)
+        e.load_path(self.real)
+        e.on_partial_timeline(str(self.partial), 5, 10)
+        self.assertFalse(e._read_only)
+        self.assertEqual(e.path, self.real)
+
+    def test_missing_partial_file_is_ignored(self):
+        e = self.editor
+        e.on_partial_timeline(str(self.out / "khong_co.json"), 1, 2)
+        self.assertIsNone(e.project)
+        self.assertNotIn("Lỗi", e.status.text())  # bỏ qua im lặng, không phải thử nạp rồi báo lỗi
+
+    def test_finished_run_switches_to_the_real_timeline(self):
+        e = self.editor
+        e.on_partial_timeline(str(self.partial), 1, 2)
+        save_project(make_project(2), self.real)
+        with patch.object(te, "save_project") as save:
+            self.assertTrue(e.load_after_processing(str(self.out)))
+        save.assert_not_called()
+        self.assertFalse(e._read_only)
+        self.assertEqual(e.path, self.real)
+
+
+class WindowWiringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def test_worker_partial_reaches_editor_and_status(self):
+        with patch("src.qt_app.load_app_config", return_value={}), \
+                patch("src.qt_app.list_voicestudio_voices", return_value=["v"]):
+            win = StudioWindow()
+        win.timer.stop()
+        self.addCleanup(win.deleteLater)
+        with patch.object(qt_app.Worker, "start"), \
+                patch.object(win.timeline_editor, "on_partial_timeline") as handler:
+            win._run_worker({"source_input": "x"})
+            win.worker.partial.emit("p.json", 5, 10)
+        handler.assert_called_once_with("p.json", 5, 10)
+        self.assertIn("5/10", win.status.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1160,6 +1160,27 @@ class TimelineEditor(QWidget):
         self.load_path(target)
         return True
 
+    def on_partial_timeline(self, path: str, done: int, total: int) -> None:
+        """Có bản timeline dở mới (đang tạo giọng): nạp để xem + nghe thử, KHÔNG ghi gì.
+
+        Không đè lên timeline thật đang mở để chỉnh, và không nạp lại khi đang phát (sẽ ngắt tiếng);
+        lần báo kế tiếp sẽ bắt kịp.
+        """
+        target = Path(path)
+        if not target.exists():
+            return
+        if self.project is not None and not self._read_only:
+            return
+        if not self.playback.playing:
+            position = int(self.playback.playhead_ms)
+            self._autosave_timer.stop()
+            self._dirty = False
+            self.load_path(target)
+            if self.project is not None:
+                self.playback.seek(min(position, self.duration_ms))
+        if self._read_only:
+            self._set_status(f"Đang tạo giọng {done}/{total} · chỉ xem + nghe thử")
+
     def _on_load_clicked(self) -> None:
         """Handler of the "Tải" button: same as load() but tells the user why it failed."""
         self._load(notify=True)

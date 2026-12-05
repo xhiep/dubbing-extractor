@@ -980,9 +980,15 @@ class StudioWindow(QMainWindow):
     def _run_worker(self, options):
         self.worker = Worker(options)
         self.worker.log.connect(self.log.append)
+        self.worker.partial.connect(self._on_partial_timeline)
         self.worker.done.connect(self._complete)
         self.worker.failed.connect(self._failed)
         self.worker.start()
+
+    def _on_partial_timeline(self, path, done, total):
+        """U6: lồng tiếng ghi bản dở → cho xem ở tab Biên tập (chỉ đọc), chưa Xuất được."""
+        self.status.setText(f"Đang tạo giọng {done}/{total} · có thể xem trước ở tab 'Biên tập video'")
+        self.timeline_editor.on_partial_timeline(path, done, total)
 
     def _show_review_table(self, segs_vi):
         """Fill the review table; rows with ratio-fallback timing get a yellow background."""
