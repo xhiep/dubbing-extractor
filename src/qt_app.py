@@ -298,6 +298,8 @@ class StudioWindow(QMainWindow):
         header.addWidget(self.machine)
         content.addLayout(header)
         self.pages = QStackedWidget()
+        # Sidebar đi theo trang đang hiển thị, kể cả khi app tự đổi trang (không qua bấm nút).
+        self.pages.currentChanged.connect(lambda index: self.nav.button(index).setChecked(True))
         self.pages.addWidget(self._studio_page())
         self.timeline_editor = TimelineEditor(self.config)
         self.timeline_editor.add_inspector_section(self._preview_section())
