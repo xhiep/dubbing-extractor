@@ -32,8 +32,21 @@
 - [ ] K-g/K8. Sub Việt xuống dòng khi chữ còn ngắn chưa hợp lý (chủ repo báo 2026-12-05) — g5 ĐÃ TÁI HIỆN BẰNG SỐ ĐO + ĐÃ SỬA ở Linux (K8f-1..3, 2026-12-05); CHỜ chủ repo xác nhận trên Windows. K8a–K8e hạ ưu tiên (video xuất không lỗi); xem mục K (K-g, K8f)
 - [x] M. Xoá logo/watermark + sub gốc bằng ProPainter — ĐÃ GỠ TOÀN BỘ 2026-12-05 theo yêu cầu chủ repo (có vẻ lỗi), commit `a0db51e`. KHÔNG làm tiếp M5.
 - [ ] P. Bảng review báo 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05) — P1 xong ở Linux (test thuần + test tích hợp trên bản trích workflow), CHƯA chạy trên repo thật/Windows; xem mục P
+- [ ] S. Trạng thái máy + tự khởi động VoiceStudio + nút trạng thái (yêu cầu 2026-12-05) — S1–S4 xong ở Linux, CHƯA chạy Windows/VoiceStudio thật; xem mục S
+- [ ] T. Giọng lồng trễ dần ~3 phút ở video dài (thấy trong log 2026-12-05) — CHƯA sửa, chờ chủ repo chọn hướng; xem mục T
 
 ## Chi tiết từng phần
+
+### S. Trạng thái máy, VoiceStudio tự khởi động, nút trạng thái (2026-12-05)
+- [x] S1. GPU/VRAM đọc bằng `nvidia-smi` (toàn máy, luồng nền); torch chỉ là dự phòng (`components/machine_status.py`). Giả thuyết 'chưa đúng' = VRAM 0/8123 MB; chủ repo chưa nói rõ ô nào sai.
+- [x] S2. `modules/tts/voicestudio_launcher.py`: tìm exe (đã chọn → VOICESTUDIO_DESKTOP_APP → registry → thư mục mặc định), mở với `--voicestudio-background`, bỏ biến môi trường mà run.bat trỏ vào dự án (HF_HOME, TEMP...).
+- [x] S3. Gọi trước bước 7, nghe thử giọng, tạo lại giọng trên Timeline. Config `voicestudio_autostart` (True), `voicestudio_path`.
+- [x] S4. Nút ở thanh bên (`views/voicestudio_status.py`), ô tick + nút chọn exe ở tab Lồng tiếng; tự nhớ đường dẫn từ VoiceStudio đang chạy.
+- [ ] S5. Chủ repo thử trên Windows (xem 'Bước tiếp theo').
+- Giới hạn: VoiceStudio đổi cổng (3900 bị chiếm) chỉ báo lỗi, app vẫn chỉ dùng 3900; chương trình khác chiếm 3900 sẽ bị hiểu là 'đang bận' và chờ 600s; VoiceStudio tắt giữa lúc đang lồng tiếng thì không tự mở lại; bản mở ngầm tự tắt khi để không ~10 phút (đọc từ mã VoiceStudio), nút sẽ về 'Chưa chạy'.
+
+### T. Giọng lồng trễ dần ở video dài — CHƯA SỬA
+Log chủ repo (cụm 1371–1384/4256): `slot -173s` → `-177s`. Đọc `audio_dubber.render_dubbed_outputs`: `start = max(target_start, cursor)`; slot âm lớn nghĩa là câu được đặt trễ khoảng chừng ấy so với phụ đề. Nguyên nhân: mỗi dòng một clip (E6) + không tăng tốc (B) nên phần tràn cộng dồn. Phụ đề trong timeline vẫn theo giờ gốc. Hướng có thể (cần chủ repo chọn, đụng quyết định B): tăng tốc nhẹ có giới hạn khi đang trễ; rút ngắn bản dịch; cho câu dùng khoảng lặng/gộp câu liền nhau.
 
 ### P. Bảng review không xuất được: 'Dòng N: nội dung dịch đang để trống' + nhiều dòng cùng mốc thời gian (chủ repo báo 2026-12-05)
 Triệu chứng (ảnh chụp, video ~2h10): bấm 'Xuất file để dịch' → status 'Chưa xuất được · Dòng 4291: nội dung dịch đang để trống.'; bảng có các dòng 4304–4311 quanh 130:37–130:38 với bản dịch trống, nhiều dòng cùng mốc đầu (4307–4309 cùng 130:38.220; 4304 và 4305 cùng 130:37.260→130:37.310) và mỗi dòng dài đúng 0.050s.
@@ -251,6 +264,12 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên S, nhánh `feature/ai-translate-timeline-rework`, nền `38b90e5`). Không có code dở. Khối này là việc hiện hành.**
+1. Giao bằng patch: `git checkout feature/ai-translate-timeline-rework`, `git pull`, `git am --keep-non-patch 00*.patch`.
+2. S5 trên Windows: `venv\Scripts\python.exe -m unittest tests.test_voicestudio_launcher tests.test_voicestudio_autostart_wiring tests.test_voicestudio_status_ui tests.test_machine_status`; tắt VoiceStudio → mở app → bấm nút ở thanh bên (hoặc 'Nghe thử giọng') → VoiceStudio mở ngầm, nút chuyển 'Đang chạy'; so VRAM với Task Manager. Nếu không tự tìm được exe thì gửi đường dẫn cài đặt.
+3. Linux: 415 test (2 skip), 5 lỗi môi trường cũ (trước khi sửa cũng đúng 5). Thử tự khởi động với tiến trình VoiceStudio GIẢ trên cổng 3900: pass.
+4. Mục T: hỏi chủ repo chọn hướng trước khi code.
 
 **CẬP NHẬT 2026-12-05 (phiên P, nhánh `feature/ai-translate-timeline-rework`, nền `7c42146`). Không có code dở. Khối này đứng TRƯỚC khối phiên O ngay bên dưới; việc chờ Windows ở các khối dưới vẫn còn.**
 1. Giao bằng patch (sandbox không push được và không có mạng để clone): `git checkout feature/ai-translate-timeline-rework`, `git pull`, `git am --keep-non-patch 0001-*.patch 0002-*.patch`. Nếu PROGRESS.md xung đột (bạn đã sửa sau `7c42146`): `git am --abort`, rồi chỉ áp patch code (0001) và bảo phiên sau ghi PROGRESS.
@@ -484,3 +503,5 @@ Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 
 📝 Khi xóa code chết: grep tên hàm là chưa đủ — phải grep cả các thuộc tính `self.xxx` do khối đó tạo (ở đây 18 thuộc tính) và chạy pyflakes trước/sau để bắt import thành thừa. So kết quả test với baseline (git stash) mới phân biệt được lỗi môi trường với lỗi do mình gây ra.
 📝 `load()` của TimelineEditor còn được gọi tự động khi đổi tab (`_switch_page` index 3) → báo lỗi bằng hộp thoại modal ở đó sẽ bật mỗi lần mở tab; tách nút Tải thành slot riêng để chỉ nó hiện hộp thoại. Logic quyết định thông báo nên là hàm thuần (không Qt) để unit test được ở môi trường Linux.
 📝 Test import `src.modules.*` kéo theo cả workflow (cv2, torch...) nên phải cài đủ requirements trước khi chạy test translator.
+
+📝 Phiên S: tiến trình con thừa hưởng biến môi trường của run.bat (HF_HOME, TEMP) — mở app ngoài phải dọn trước. Test vòng chờ phải luôn truyền đồng hồ giả, nếu không mutation treo 10 phút và để lại file đang bị sửa.
