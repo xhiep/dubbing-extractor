@@ -25,11 +25,14 @@ from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListView,
     QMessageBox,
     QPlainTextEdit,
@@ -70,6 +73,8 @@ from ..timeline.commands import (
     make_trim_clip_command,
     make_trim_subtitle_command,
 )
+from ..timeline.cover_at_export import cover_at_export_enabled
+from ..timeline.cover_edit import apply_cover_edit, cover_form_state, cover_values_from_form
 from ..timeline.cover_preview import cover_preview_regions, map_rect
 from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
 from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
@@ -973,6 +978,42 @@ class TimelineEditor(QWidget):
         self._export_summary = "Đã xuất"
         insp_l.addLayout(sub_form)
 
+        # Vùng che sub gốc (U5e-2): chỉ chỉnh được khi video nền CHƯA che (sẽ che lúc Xuất).
+        # Chỉ bấm "Áp dụng" mới ghi render_meta.json, không ghi theo từng lần gõ.
+        self.cover_group = QGroupBox("Vùng che sub gốc (che lúc Xuất)")
+        cover_form = QFormLayout(self.cover_group)
+        cover_form.setSpacing(6)
+        self.cover_mode_combo = QComboBox()
+        for label, mode in (("Làm mờ", "blur"), ("Bôi đen", "blackbar"), ("Không che", "none")):
+            self.cover_mode_combo.addItem(label, mode)
+        self.cover_mode_combo.setAccessibleName("Kiểu che sub gốc")
+        self.cover_bottom_spin = self._make_percent_spin("Dải che: cách đáy video (%)")
+        self.cover_height_spin = self._make_percent_spin("Dải che: độ cao (%)")
+        self.cover_box_chk = QCheckBox("Ô đen che logo ở mép trên")
+        self.cover_box_left_spin = self._make_percent_spin("Ô đen: cách mép trái (%)")
+        self.cover_box_width_spin = self._make_percent_spin("Ô đen: độ rộng (%)")
+        self.cover_box_height_spin = self._make_percent_spin("Ô đen: độ cao (%)")
+        self.cover_box_text_edit = QLineEdit()
+        self.cover_box_text_edit.setAccessibleName("Chữ trên ô đen")
+        self.cover_apply_btn = QPushButton("Áp dụng vùng che")
+        self.cover_apply_btn.setToolTip("Lưu vùng che; video chỉ được che thật khi bấm Xuất. Bấm 'Khung thật' để xem trước.")
+        self.cover_apply_btn.clicked.connect(self._apply_cover_edit)
+        self.cover_note = QLabel("Tải timeline để chỉnh vùng che.")
+        self.cover_note.setObjectName("muted")
+        self.cover_note.setWordWrap(True)
+        cover_form.addRow("Kiểu che", self.cover_mode_combo)
+        cover_form.addRow("Cách đáy", self.cover_bottom_spin)
+        cover_form.addRow("Độ cao dải", self.cover_height_spin)
+        cover_form.addRow(self.cover_box_chk)
+        cover_form.addRow("Ô đen: trái", self.cover_box_left_spin)
+        cover_form.addRow("Ô đen: rộng", self.cover_box_width_spin)
+        cover_form.addRow("Ô đen: cao", self.cover_box_height_spin)
+        cover_form.addRow("Chữ trên ô", self.cover_box_text_edit)
+        cover_form.addRow(self.cover_apply_btn)
+        cover_form.addRow(self.cover_note)
+        self.cover_group.setEnabled(False)
+        insp_l.addWidget(self.cover_group)
+
         self.sub_text_edit = QPlainTextEdit()
         self.sub_text_edit.setFixedHeight(64)
         self.sub_text_edit.setAccessibleName("Nội dung phụ đề")
@@ -1167,6 +1208,7 @@ class TimelineEditor(QWidget):
             self.video_widget.set_cover_regions(
                 cover_preview_regions(self._render_meta, self._probed_video_dims), self._probed_video_dims or (0, 0),
             )
+            self._sync_cover_form()
 
             vocals_wav = self.output_dir / "audio_giong_noi.wav"
             music_wav = self.output_dir / "audio_nhac_nen.wav"
@@ -1723,6 +1765,62 @@ class TimelineEditor(QWidget):
         finally:
             self._style_guard = False
         self._on_sub_style_changed()
+
+    @staticmethod
+    def _make_percent_spin(accessible_name: str) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, 100.0)
+        spin.setDecimals(1)
+        spin.setSingleStep(1.0)
+        spin.setSuffix(" %")
+        spin.setAccessibleName(accessible_name)
+        return spin
+
+    def _sync_cover_form(self) -> None:
+        """Nạp các ô vùng che từ ``render_meta``; chỉ cho sửa khi video nền chưa che (che lúc Xuất)."""
+        state = cover_form_state(self._render_meta)
+        self.cover_mode_combo.setCurrentIndex(max(0, self.cover_mode_combo.findData(state["mode"])))
+        self.cover_bottom_spin.setValue(state["band_bottom_pct"])
+        self.cover_height_spin.setValue(state["band_height_pct"])
+        self.cover_box_chk.setChecked(state["top_box_enabled"])
+        self.cover_box_left_spin.setValue(state["top_box_left_pct"])
+        self.cover_box_width_spin.setValue(state["top_box_width_pct"])
+        self.cover_box_height_spin.setValue(state["top_box_height_pct"])
+        self.cover_box_text_edit.setText(state["top_box_text"])
+        editable = bool(self.video) and bool(self._probed_video_dims) and cover_at_export_enabled(self._render_meta)
+        self.cover_group.setEnabled(editable)
+        self.cover_note.setText(
+            "" if editable
+            else "Video này đã che sub sẵn (hoặc chưa biết cỡ video); muốn đổi vùng che phải xử lý lại."
+        )
+
+    def _apply_cover_edit(self) -> None:
+        """Lưu vùng che vào ``render_meta.json``; cập nhật lớp phủ + vị trí sub Việt (đi theo dải che)."""
+        if not self.project or not self.output_dir or not self._probed_video_dims:
+            return self._set_status("Hãy tải timeline có video nguồn")
+        values = cover_values_from_form(
+            mode=self.cover_mode_combo.currentData(),
+            band_bottom_pct=self.cover_bottom_spin.value(),
+            band_height_pct=self.cover_height_spin.value(),
+            top_box_enabled=self.cover_box_chk.isChecked(),
+            top_box_left_pct=self.cover_box_left_spin.value(),
+            top_box_width_pct=self.cover_box_width_spin.value(),
+            top_box_height_pct=self.cover_box_height_spin.value(),
+            top_box_text=self.cover_box_text_edit.text(),
+        )
+        try:
+            new_meta = apply_cover_edit(self.output_dir, self._render_meta, values, self._probed_video_dims)
+        except ValueError as exc:
+            return self._set_status(str(exc))
+        except OSError as exc:
+            logger.warning("Không lưu được render_meta.json trong %s", self.output_dir, exc_info=True)
+            return self._set_status(f"Không lưu được vùng che: {exc}")
+        self._render_meta = new_meta
+        self.video_widget.set_cover_regions(
+            cover_preview_regions(new_meta, self._probed_video_dims), self._probed_video_dims,
+        )
+        self._layout_sub_overlay()
+        self._set_status("Đã lưu vùng che. Video chỉ được che thật khi bấm Xuất ('Khung thật' để xem trước).")
 
     def _on_burn_sub_toggled(self, checked: bool) -> None:
         self.config["burn_sub"] = checked
