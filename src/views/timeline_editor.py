@@ -524,6 +524,12 @@ class RegenerateVoiceWorker(QObject):
             self.failed.emit(str(exc))
 
 
+def _set_text_if_changed(box, text: str) -> None:
+    """setPlainText đưa con trỏ về đầu, nên không ghi lại khi ô đã đúng nội dung (đang gõ)."""
+    if box.toPlainText() != text:
+        box.setPlainText(text)
+
+
 class TimelineEditor(QWidget):
     """Multi-track timeline editor mounted by StudioWindow."""
 
@@ -1494,7 +1500,7 @@ class TimelineEditor(QWidget):
         if not clip:
             self.insp_header.setText("Chưa chọn clip")
             self.insp_warning.hide()
-            self.text_edit.setPlainText("")
+            _set_text_if_changed(self.text_edit, "")
             self.target_end_lbl.setText("—")
         else:
             self.insp_header.setText(f"Clip #{clip.id:03d} · {clip.raw_audio}")
@@ -1512,7 +1518,7 @@ class TimelineEditor(QWidget):
             else:
                 self.insp_warning.hide()
 
-            self.text_edit.setPlainText(clip.text)
+            _set_text_if_changed(self.text_edit, clip.text)
             self.start_spin.setValue(clip.start_ms / 1000.0)
             ts = int(clip.target_start_ms or 0)
             te = int(clip.target_end_ms or clip.end_ms)
@@ -1527,13 +1533,13 @@ class TimelineEditor(QWidget):
             self.sub_insp_header.setText("Phụ đề (S1): Chưa chọn")
             self.sub_start_spin.setValue(0.0)
             self.sub_end_spin.setValue(0.0)
-            self.sub_text_edit.setPlainText("")
+            _set_text_if_changed(self.sub_text_edit, "")
         else:
             link_tag = f" · gắn Clip #{sub.clip_id:03d}" if sub.clip_id is not None else ""
             self.sub_insp_header.setText(f"Phụ đề #{sub.id:03d}{link_tag}")
             self.sub_start_spin.setValue(sub.start_ms / 1000.0)
             self.sub_end_spin.setValue(sub.end_ms / 1000.0)
-            self.sub_text_edit.setPlainText(sub.text)
+            _set_text_if_changed(self.sub_text_edit, sub.text)
         self._inspector_guard = False
 
     def _on_inspector_changed(self) -> None:

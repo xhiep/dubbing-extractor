@@ -186,6 +186,8 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (lỗi chủ repo báo: không gõ/xóa được trong ô phụ đề).** Nguyên nhân: mỗi phím -> `_populate_inspector` gọi `setPlainText` -> con trỏ về đầu (cả `sub_text_edit` và `text_edit`). Sửa: `timeline_editor._set_text_if_changed`. Test `tests/test_timeline_text_cursor.py` (tái hiện trước khi sửa). Linux 281 test, 5 lỗi môi trường cũ; CHỜ chủ repo thử trên Windows (cả gõ bằng Unikey). Ghi nhận chưa sửa: mỗi phím là 1 bước Hoàn tác.
+
 **CẬP NHẬT 2026-12-05 (phiên K4). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Đã xong (Linux, 278 test, 5 lỗi môi trường cũ; CHƯA chạy Windows): `_run_ff` đóng pipe stderr; overlay tab Chỉnh ngắt dòng ở 45 ký tự như SRT khi xuất (`srt_generator.wrap_srt_text`); K4 nút 'Khung thật'.
 2. Chủ repo chạy: `venv\Scripts\python.exe -m unittest tests.test_run_ff_closes_pipe tests.test_subtitle_burn_golden tests.test_timeline_real_frame`, rồi bấm tay: dừng ở một câu dài -> bấm 'Khung thật' -> so với overlay và file đã xuất.
