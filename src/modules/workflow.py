@@ -18,6 +18,7 @@ from .transcription.translator import translate
 from .transcription.srt_generator import write_srt, parse_srt
 from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import render_clean_video
+from ..utils.render_preview import keep_original_video
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
@@ -357,6 +358,7 @@ def step4_cover(
         blur_power=blur_power,
         video_speed=video_speed,
     )
+    keep_original_video(raw_video_path, out_dir_path)
 
     return {
         "final_video": str(final_video),

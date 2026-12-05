@@ -97,6 +97,10 @@ class Step4ManualBandTests(unittest.TestCase):
         self.assertTrue(meta["applied"])
         self.assertEqual((meta["cover_top_y"], meta["cover_bottom_y"]), band_from_percent(H, 10, 20))
 
+    def test_original_video_is_kept_beside_the_covered_one(self):
+        self._cover(1.0)
+        self.assertEqual((self.dir / "video_goc.mp4").read_bytes(), self.src.read_bytes())
+
     def test_band_spans_full_width(self):
         out = Path(self._cover(1.0)["final_video"])
         top, bottom = band_from_percent(H, 10, 20)

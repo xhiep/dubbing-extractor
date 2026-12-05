@@ -27,7 +27,7 @@ from .modules.workflow import load_pending_segments, process_video, save_reviewe
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT
 from .utils.output_folder import resolve_output_folder
-from .utils.render_preview import resolve_render_preview
+from .utils.render_preview import resolve_render_preview, subtitle_time
 from .utils.review_table import rows_to_segments, segments_to_rows
 from .utils.translation_io import export_for_translation, import_translation
 from .helpers.preview_helpers import (
@@ -656,7 +656,7 @@ class StudioWindow(QMainWindow):
         header = QLabel("Vùng che & phụ đề gốc")
         header.setStyleSheet("font-weight:700;")
         layout.addWidget(header)
-        hint = QLabel("Vùng che và timing áp dụng khi bấm Xử lý video.")
+        hint = QLabel("Canh dải mờ ở 'Xem vùng che' cho khít sub gốc, rồi bấm Xử lý video để áp dụng.")
         hint.setObjectName("muted")
         hint.setWordWrap(True)
         layout.addWidget(hint)
@@ -1091,7 +1091,8 @@ class StudioWindow(QMainWindow):
             frame = render_local_preview_composite(
                 self.preview_video, self.preview_time.value() / 10, output_dir,
                 self.preview_meta, self.preview_font_scale.value(), self.preview_font_size.value(), self.preview_margin.value(),
-                self._preview_caption(self.preview_time.value() / 10), self.cover.currentData(),
+                self._preview_caption(subtitle_time(self.preview_video, self.preview_time.value() / 10, self.preview_meta)),
+                self.cover.currentData(),
                 self.preview_band_bottom.value(), self.preview_band_height.value(), self.preview_power.value(),
             )
             pixmap = QPixmap(str(frame))
