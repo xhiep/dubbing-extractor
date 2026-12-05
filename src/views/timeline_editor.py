@@ -49,7 +49,7 @@ from PySide6.QtWidgets import (
 
 from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
-from ..utils.timeline_locator import locate_dub_timeline, plan_timeline_reload
+from ..utils.timeline_locator import PARTIAL_FILENAME, locate_dub_timeline, plan_timeline_reload
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
@@ -599,6 +599,8 @@ class TimelineEditor(QWidget):
         self._inspector_guard = False
         self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ bên ngoài
         self._dirty = False
+        # U6d: bản timeline dở (đang tạo giọng) chỉ để xem + nghe thử, không ghi file.
+        self._read_only = False
         self._render_meta: dict[str, Any] = {}
         # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
         self._probed_video_dims: tuple[int, int] | None = None
@@ -1120,19 +1122,21 @@ class TimelineEditor(QWidget):
         self.statusChanged.emit(text)
 
     def _mark_dirty(self) -> None:
+        if self._read_only:
+            return
         self._dirty = True
         self._autosave_timer.start()
         self._set_status("Chưa lưu…")
 
     def _autosave(self) -> None:
-        if self._dirty and self.project and self.path:
+        if self._dirty and self.project and self.path and not self._read_only:
             save_project(self.project, self.path)
             self._dirty = False
             self._set_status("Auto saved")
 
     def _on_command_stack_changed(self) -> None:
-        self.undo_btn.setEnabled(self.commands.can_undo)
-        self.redo_btn.setEnabled(self.commands.can_redo)
+        self.undo_btn.setEnabled(self.commands.can_undo and not self._read_only)
+        self.redo_btn.setEnabled(self.commands.can_redo and not self._read_only)
         self._update_sub_overlay(self.playback.playhead_ms)
 
     # --- Load / Save / Export ---
@@ -1146,7 +1150,7 @@ class TimelineEditor(QWidget):
         if target is None:
             return False
         self._autosave_timer.stop()
-        if save_first and self._dirty and self.project:
+        if save_first and self._dirty and self.project and not self._read_only:
             try:
                 save_project(self.project, self.path)
             except OSError:
@@ -1184,6 +1188,7 @@ class TimelineEditor(QWidget):
             project, migrated = load_project(path, backup_v1=True)
             self.project = project
             self.path = path
+            self._read_only = path.name == PARTIAL_FILENAME
             self.output_dir = path.parent
             self.video = self.output_dir / project.video if project.video else None
             video_dur_ms = int(round(probe_duration(self.video) * 1000)) if self.video and self.video.exists() else 0
@@ -1256,7 +1261,11 @@ class TimelineEditor(QWidget):
             self._update_sub_overlay(self.playback.playhead_ms)
 
             note = " (đã migrate v1→v2 & sao lưu .bak)" if migrated else ""
-            self._set_status(f"Đã tải {len(clips)} clip{note}")
+            self._apply_read_only_state()
+            if self._read_only:
+                self._set_status(f"Bản đang tạo giọng · chỉ xem + nghe thử ({len(clips)} clip đã có giọng)")
+            else:
+                self._set_status(f"Đã tải {len(clips)} clip{note}")
 
             raw_names = [c.raw_audio for c in clips if c.raw_audio]
             self._prep_worker = MediaPrepWorker(
@@ -1283,7 +1292,7 @@ class TimelineEditor(QWidget):
         cuts = payload.get("scene_cuts") or []
         if cuts and not self.project.scene_cuts:
             self.project.scene_cuts = cuts
-            if self.path:
+            if self.path and not self._read_only:
                 save_project(self.project, self.path)
         if self.mixer is not None:
             self.mixer.source_audio = payload.get("a1_mm")
@@ -1306,19 +1315,23 @@ class TimelineEditor(QWidget):
         if not self.project or not scenes or self.project.scene_cuts:
             return
         self.project.scene_cuts = scenes
-        if self.path:
+        if self.path and not self._read_only:
             save_project(self.project, self.path)
         self.canvas.update()
 
     def save(self) -> None:
         if not self.project or not self.path:
             return self._set_status("Hãy tải timeline")
+        if self._read_only:
+            return self._set_status("Bản đang tạo giọng chỉ để xem, không lưu được")
         save_project(self.project, self.path)
         self._dirty = False
         self._autosave_timer.stop()
         self._set_status("Auto saved")
 
     def export(self) -> None:
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới Xuất được")
         if not self.project or not self.output_dir or not self.video or not self.video.exists():
             return self._set_status("Hãy tải timeline có video nguồn")
         self.save()
@@ -1386,7 +1399,7 @@ class TimelineEditor(QWidget):
         self._set_status(f"Không dựng được khung thật: {err}")
 
     def _on_export_done(self, result: dict) -> None:
-        self.export_btn.setEnabled(True)
+        self.export_btn.setEnabled(not self._read_only)
         vid = result.get("dub_video")
         srt = result.get("dub_srt")
         burned = result.get("burned_video")
@@ -1409,7 +1422,7 @@ class TimelineEditor(QWidget):
         self._set_status(f"{self._export_summary}. Không lấy được khung để soi lại: {err}")
 
     def _on_export_failed(self, err: str) -> None:
-        self.export_btn.setEnabled(True)
+        self.export_btn.setEnabled(not self._read_only)
         self._set_status(f"Xuất lỗi: {err}")
 
     # --- Editing Actions (all through CommandStack) ---
@@ -1537,12 +1550,16 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def undo(self) -> None:
+        if self._read_only:
+            return
         cmd = self.commands.undo()
         if cmd:
             self._after_model_edit()
             self._set_status(f"Hoàn tác: {cmd.description}")
 
     def redo(self) -> None:
+        if self._read_only:
+            return
         cmd = self.commands.redo()
         if cmd:
             self._after_model_edit()
@@ -1776,6 +1793,14 @@ class TimelineEditor(QWidget):
         spin.setAccessibleName(accessible_name)
         return spin
 
+    def _apply_read_only_state(self) -> None:
+        """Bật/tắt các nút ghi theo cờ chỉ đọc (bản dở); gọi sau mỗi lần nạp timeline."""
+        locked = self._read_only
+        self.export_btn.setEnabled(not locked)
+        self.regen_btn.setEnabled(not locked)
+        self.undo_btn.setEnabled(self.commands.can_undo and not locked)
+        self.redo_btn.setEnabled(self.commands.can_redo and not locked)
+
     def _sync_cover_form(self) -> None:
         """Nạp các ô vùng che từ ``render_meta``; chỉ cho sửa khi video nền chưa che (che lúc Xuất)."""
         state = cover_form_state(self._render_meta)
@@ -1787,15 +1812,21 @@ class TimelineEditor(QWidget):
         self.cover_box_width_spin.setValue(state["top_box_width_pct"])
         self.cover_box_height_spin.setValue(state["top_box_height_pct"])
         self.cover_box_text_edit.setText(state["top_box_text"])
-        editable = bool(self.video) and bool(self._probed_video_dims) and cover_at_export_enabled(self._render_meta)
+        editable = (
+            bool(self.video) and bool(self._probed_video_dims) and cover_at_export_enabled(self._render_meta)
+            and not self._read_only
+        )
         self.cover_group.setEnabled(editable)
         self.cover_note.setText(
-            "" if editable
+            "Đang tạo giọng: chỉ xem, chưa chỉnh được vùng che." if self._read_only
+            else "" if editable
             else "Video này đã che sub sẵn (hoặc chưa biết cỡ video); muốn đổi vùng che phải xử lý lại."
         )
 
     def _apply_cover_edit(self) -> None:
         """Lưu vùng che vào ``render_meta.json``; cập nhật lớp phủ + vị trí sub Việt (đi theo dải che)."""
+        if self._read_only:
+            return
         if not self.project or not self.output_dir or not self._probed_video_dims:
             return self._set_status("Hãy tải timeline có video nguồn")
         values = cover_values_from_form(
@@ -1961,6 +1992,8 @@ class TimelineEditor(QWidget):
 
     # --- P1 Regenerate One Voice ---
     def regenerate_selected_voice(self) -> None:
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới tạo lại giọng được")
         clip = self._primary_selected()
         if not clip or not self.output_dir:
             return self._set_status("Chọn clip trước khi tạo lại giọng")
@@ -1977,7 +2010,7 @@ class TimelineEditor(QWidget):
         self._regen_worker.start()
 
     def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
-        self.regen_btn.setEnabled(True)
+        self.regen_btn.setEnabled(not self._read_only)
         if not self.project or not self.output_dir:
             return
         clip = self.project.dub_track.clip_by_id(clip_id)
@@ -1999,5 +2032,5 @@ class TimelineEditor(QWidget):
         self._set_status(f"Đã tạo lại giọng clip #{clip_id}")
 
     def _on_regen_failed(self, err: str) -> None:
-        self.regen_btn.setEnabled(True)
+        self.regen_btn.setEnabled(not self._read_only)
         self._set_status(f"Tạo lại giọng lỗi: {err}")
