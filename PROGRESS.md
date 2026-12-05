@@ -66,10 +66,10 @@
 - [x] E6. Không gộp câu khi lồng tiếng — `render_dubbed_outputs(merge_clusters=False)` mặc định, `_segments_as_clusters`; `True` giữ cách gộp cũ (AI/timing); test trong `tests/test_audio_dubber.py` (TTS/ffmpeg giả, CHƯA chạy VoiceStudio thật)
 - Commit(s) liên quan: E0 95336e3; E1 a4dc685; E2 dbbd17a; E3 dd77c4e; E4 76aba46; E6 2084b67
 
-### F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (2026-12-05) — ĐANG ĐIỀU TRA, CHƯA SỬA CODE
-Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab Chỉnh lồng tiếng bình thường. Dán link 2, xử lý bình thường, nhưng qua tab Chỉnh lồng tiếng thì HÌNH là video 1, còn phụ đề + tiếng đúng video 2.
-- [x] F0. Chủ repo xác nhận: bấm Xử lý link 2 TẢI ĐÚNG video mới nhất → giả thuyết ban đầu (`ytdlp_wrapper.py::download` dùng lại `output/_temp/raw_video.mp4` cũ) đã bị LOẠI, không sửa theo hướng đó.
-- [ ] F1. Nguyên nhân còn lại nằm ở tab Chỉnh lồng tiếng (phụ đề + tiếng đã đúng, chỉ khung hình sai). Cần điều tra: `src/timeline/playback.py::SyncPlaybackEngine.load_media` / `_on_media_status` / `_prime_preview_frame` (đổi `QMediaPlayer.setSource` sang file mới khi player đã primed/pause có thể giữ khung hình cũ), `src/views/timeline_editor.py::load_path` (`initial_video`) và `_on_media_ready` (nạp proxy), `VideoPreviewWidget._on_video_frame`. Việc đầu: thêm log đường dẫn `self.video`, proxy và `playback.current_source` mỗi lần nạp để biết đường dẫn đúng mà hình cũ, hay đường dẫn sai. Cần hỏi chủ repo: khi gặp lỗi, đã bấm nút "Tải" hay chỉ đổi tab?
+### F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (2026-12-05) — NGUYÊN NHÂN ĐÃ XÁC ĐỊNH, F1 ĐÃ SOẠN CODE NHƯNG CHƯA CHẠY THẬT
+Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab Chỉnh lồng tiếng bình thường. Dán link 2, xử lý bình thường, nhưng HÌNH là video 1 còn phụ đề + tiếng đúng video 2. Chủ repo xác nhận thêm: ngay trong thư mục output của link 2, video lồng tiếng và sub đúng link 2 nhưng hình là link 1 → lỗi sinh ra lúc xử lý, KHÔNG phải ở tab Chỉnh lồng tiếng.
+- [x] F0. Chủ repo xác nhận thư mục output của link 2 mang hình video 1 → giả thuyết `ytdlp_wrapper.py::download` dùng lại `output/_temp/raw_video.mp4` cũ (yt-dlp bỏ qua tải khi file đích đã có) ĐÚNG HƯỚNG. Ghi chú: bản PROGRESS trước ghi nhầm là đã loại giả thuyết này.
+- [ ] F1. Code sửa đã soạn, CHƯA chạy thật trên repo: `ytdlp_wrapper.py::clean_stale_downloads` xóa `raw_video*`/`audio_raw*` cũ trước khi tải (không xóa được thì báo lỗi rõ, không dùng lại file cũ); `workflow.py` khối finally log cảnh báo khi không xóa hết `_temp`; test `tests/test_stale_download_cleanup.py` (4 test; trên scaffold test tải bằng yt-dlp giả FAIL khi bỏ lệnh dọn, PASS khi có). Còn lại: chạy test trên repo thật + xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xem hình đúng → mới tick F1 và commit "[F1]".
 - [ ] F2. Lỗi phụ đã thấy trong code (độc lập): `qt_app.py::_switch_page` chỉ gọi `timeline_editor.load()` khi `timeline_editor.project is None` → xử lý video mới xong, tab KHÔNG tự tải timeline mới. Hướng sửa: `TimelineEditor` nhớ thư mục đã tải, tải lại khi `last_render_dir` đổi (lưu bản chưa lưu trước khi nạp mới); logic quyết định tách khỏi Qt để unit test.
 - [ ] F3. Test (unit + chạy thật 2 video liên tiếp trên Windows), commit riêng từng phần, message ghi "[F1]" / "[F2]".
 - Commit(s) liên quan: (chưa có)
@@ -83,7 +83,7 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-**ƯU TIÊN (2026-12-05): Phần F. Chưa sửa dòng code nào. Giả thuyết tải nhầm video cũ đã bị loại (F0). Làm tiếp: plan thêm log chẩn đoán cho F1 (`playback.py::load_media`, `timeline_editor.py::load_path`/`_on_media_ready`) → chủ repo chạy 2 video liên tiếp và gửi log → mới sửa. F2 (`qt_app.py::_switch_page`) làm sau. Chỉ làm trên nhánh `feature/ai-translate-timeline-rework`. Phần D chờ sau F.**
+**ƯU TIÊN (2026-12-05): Phần F1. Code sửa (`ytdlp_wrapper.py::clean_stale_downloads`, `workflow.py` finally, `tests/test_stale_download_cleanup.py`) đã soạn nhưng CHƯA chạy test/CHƯA chạy thật trên repo. Việc tiếp: `venv\Scripts\python.exe -m unittest tests.test_stale_download_cleanup` → xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xác nhận hình đúng → tick F1, commit "[F1]". Sau đó F2 (`qt_app.py::_switch_page` không tự tải lại timeline). Chỉ làm trên nhánh `feature/ai-translate-timeline-rework`. Phần D chờ sau F.**
 
 **Phiên code tiếp: không còn việc code nào của E. Việc đầu tiên là chủ repo kiểm tra trên Windows (dưới đây); sau đó mới làm Phần D trên nhánh riêng `chore/cleanup-dead-ui`.**
 
