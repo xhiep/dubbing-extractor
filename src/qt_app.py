@@ -397,6 +397,8 @@ class StudioWindow(QMainWindow):
         self.speed.setSuffix(" x")
         self.burn = QCheckBox("Ghi phụ đề Việt vào video xuất")
         self.burn.setChecked(bool(self.config.get("burn_sub", False)))
+        # Tab Chỉnh lồng tiếng đọc cờ này từ self.config lúc xuất.
+        self.burn.toggled.connect(lambda checked: self.config.__setitem__("burn_sub", checked))
         self.isolate_vocals = QCheckBox("Tách nhạc nền trước khi nhận dạng giọng")
         self.isolate_vocals.setChecked(bool(self.config.get("isolate_vocals", True)))
         fields = (
