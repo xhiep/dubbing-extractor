@@ -825,5 +825,7 @@ def process_video(
         _log_runtime_memory(log_cb, "cleanup")
         if completed and temp_dir and Path(temp_dir).exists():
             shutil.rmtree(temp_dir, ignore_errors=True)
+            if Path(temp_dir).exists():
+                _log(f"[WARN] Khong xoa het thu muc tam {temp_dir}; lan tai sau se tu don file cu truoc khi tai.")
         elif temp_dir and Path(temp_dir).exists():
             _log("[INFO] Giu file tam de lan xu ly sau tiep tuc dung buoc dang do.")

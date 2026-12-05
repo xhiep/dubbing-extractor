@@ -21,6 +21,30 @@ def strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", text)
 
 
+def clean_stale_downloads(work_dir: Path, log_cb: Optional[Callable[[str], None]] = None) -> list[str]:
+    """Delete leftovers of a previous run before downloading.
+
+    yt-dlp skips a download whose target file already exists, so a stale
+    raw_video.mp4 would silently become the video of the new source.
+    """
+    removed: list[str] = []
+    for pattern in ("raw_video*", "audio_raw*"):
+        for stale in Path(work_dir).glob(pattern):
+            if not stale.is_file():
+                continue
+            try:
+                stale.unlink()
+            except OSError as exc:
+                raise RuntimeError(
+                    f"Khong xoa duoc file tam cu {stale} ({exc}). "
+                    "Dong chuong trinh dang mo file nay roi xu ly lai."
+                ) from exc
+            removed.append(stale.name)
+    if removed and log_cb:
+        log_cb(f"->  Da don file tam cu truoc khi tai: {', '.join(removed)}")
+    return removed
+
+
 def _make_progress_hook(log_cb: Optional[Callable[[str], None]], label: str):
     """Return a human-readable yt-dlp hook without flooding the GUI log."""
     last_percent = -1.0
@@ -412,6 +436,8 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
                 "Neu van loi: xoa cookies.txt → export lai tu dau."
             ) from None
         raise RuntimeError(clean) from None
+
+    clean_stale_downloads(work_dir, log_cb)
 
     video_path = work_dir / "raw_video.mp4"
     _log("->  Tai VIDEO chat luong cao nhat...")
