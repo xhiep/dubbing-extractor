@@ -72,6 +72,11 @@ class TtsReuseTests(unittest.TestCase):
         clips = lambda r: json.loads(r["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
         self.assertEqual([c["start_ms"] for c in clips(res1)], [c["start_ms"] for c in clips(res2)])
 
+    def test_timeline_records_the_spoken_text(self):
+        _s, _l, res = self._run()
+        clips = json.loads(res["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
+        self.assertEqual([c["voice_text"] for c in clips], [s["text"] for s in SEGMENTS])
+
     def test_only_edited_line_is_spoken_again(self):
         self._run()
         edited = [dict(s) for s in SEGMENTS]

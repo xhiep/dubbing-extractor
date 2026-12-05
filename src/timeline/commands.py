@@ -178,6 +178,7 @@ def make_split_clip_command(track: Track, clip_id: int, split_ms: int) -> Comman
         target_start_ms=max(int(clip.target_start_ms), split_ms),
         target_end_ms=max(max(int(clip.target_start_ms), split_ms) + 1, int(clip.target_end_ms)),
         text=clip.text,
+        voice_text=clip.voice_text,
     )
 
     def _apply() -> None:

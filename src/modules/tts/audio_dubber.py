@@ -656,6 +656,7 @@ def render_dubbed_outputs(
             "mute": False,
             "target": {"start_ms": t_start_ms, "end_ms": t_end_ms},
             "text": text,
+            "voice_text": text,
         })
         sub_end_ms = max(t_start_ms + 100, t_end_ms)
         timeline_subtitles.append({

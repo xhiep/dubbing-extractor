@@ -44,9 +44,10 @@ class RegenVoiceTextTests(unittest.TestCase):
         self.editor.canvas.selected_ids = {clip_id}
         self.editor._populate_inspector(self.editor.project.dub_track.clip_by_id(clip_id))
 
-    def _finish_regen(self, clip_id):
+    def _finish_regen(self, clip_id, spoken=None):
+        spoken = spoken or self.editor.project.dub_track.clip_by_id(clip_id).text
         with patch("src.views.timeline_editor.extract_peaks", return_value=None):
-            self.editor._on_regen_done(clip_id, "seg_new_raw.wav", 1500)
+            self.editor._on_regen_done(clip_id, "seg_new_raw.wav", 1500, spoken)
 
     def test_selecting_another_clip_while_waiting_keeps_both_texts(self):
         self._select(1)
@@ -65,6 +66,32 @@ class RegenVoiceTextTests(unittest.TestCase):
         self._finish_regen(1)
         self.assertEqual(self.editor.project.dub_track.clip_by_id(1).text, "Câu một đã sửa")
         self.assertEqual(self.editor.project.subtitle_for_clip(1).text, "Câu một đã sửa")
+
+    def _edit_text(self, clip_id, text):
+        self._select(clip_id)
+        self.editor.text_edit.setPlainText(text)
+
+    def _label(self, row):
+        return self.editor.clip_model.data(self.editor.clip_model.index(row, 0))
+
+    def test_regen_then_edit_marks_clip_until_voice_is_remade(self):
+        self._select(1)
+        self._finish_regen(1)
+        self.assertNotIn("GIỌNG CŨ", self._label(0))
+        self._edit_text(1, "Câu một đã sửa")
+        self.assertIn("GIỌNG CŨ", self._label(0))
+        self.assertNotIn("GIỌNG CŨ", self._label(1))
+        self.assertIn("1 giọng cũ", self.editor.issue_summary.text())
+        self.assertIn("Giọng cũ", self.editor.insp_warning.text())
+        self._finish_regen(1)
+        self.assertNotIn("GIỌNG CŨ", self._label(0))
+        self.assertNotIn("giọng cũ", self.editor.issue_summary.text())
+
+    def test_text_edited_while_waiting_stays_marked(self):
+        self._edit_text(1, "Chữ mới nhất")
+        self._finish_regen(1, spoken="Câu một")  # giọng được đọc từ chữ trước khi sửa
+        self.assertTrue(self.editor.project.dub_track.clip_by_id(1).voice_stale)
+        self.assertIn("GIỌNG CŨ", self._label(0))
 
 
 if __name__ == "__main__":

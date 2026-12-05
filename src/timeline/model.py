@@ -43,6 +43,7 @@ class Clip:
     target_start_ms: int | None = None
     target_end_ms: int | None = None
     text: str = ""
+    voice_text: str = ""  # chữ đã dùng để tạo raw_audio; "" = không rõ (timeline cũ)
 
     def __post_init__(self) -> None:
         self.id = int(self.id)
@@ -86,6 +87,11 @@ class Clip:
         return self.end_ms > int(self.target_end_ms) or self.start_ms < int(self.target_start_ms)
 
     @property
+    def voice_stale(self) -> bool:
+        """Chữ đã đổi so với chữ mà giọng đang đọc (bỏ qua khác biệt khoảng trắng)."""
+        return bool(self.voice_text) and self.voice_text.split() != self.text.split()
+
+    @property
     def speed_warning(self) -> bool:
         return self.speed < SPEED_MIN_SAFE or self.speed > SPEED_MAX_SAFE
 
@@ -103,6 +109,7 @@ class Clip:
             target_start_ms=self.target_start_ms,
             target_end_ms=self.target_end_ms,
             text=self.text,
+            voice_text=self.voice_text,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -120,6 +127,8 @@ class Clip:
             },
             "text": self.text,
         }
+        if self.voice_text:
+            payload["voice_text"] = self.voice_text
         if self.trim_in_ms:
             payload["trim_in_ms"] = self.trim_in_ms
         if self.trim_out_ms:
@@ -149,6 +158,7 @@ class Clip:
             target_start_ms=int(t_start),
             target_end_ms=int(t_end),
             text=str(raw.get("text", "")),
+            voice_text=str(raw.get("voice_text", "")),
         )
 
 

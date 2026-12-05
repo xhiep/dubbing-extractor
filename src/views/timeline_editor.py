@@ -306,6 +306,8 @@ class ClipListModel(QAbstractListModel):
                 tag = "[CHỒNG] "
             elif clip.speed_warning:
                 tag = f"[{clip.speed:.2f}x] "
+            if clip.voice_stale:
+                tag = f"[GIỌNG CŨ] {tag}"
             return f"#{clip.id:03d}  {format_ms_timecode(clip.start_ms)}  {tag}{clip.text[:36]}"
         if role == Qt.EditRole:
             return clip.text
@@ -314,6 +316,8 @@ class ClipListModel(QAbstractListModel):
                 return QColor("#94a3b8")
             if clip.id in self._red_ids:
                 return QColor("#dc2626")
+            if clip.voice_stale:
+                return QColor("#7c3aed")
             if clip.id in self._overlap_ids or clip.speed_warning:
                 return QColor("#d97706")
         return None
@@ -492,7 +496,7 @@ class ExportedFrameWorker(RealFrameWorker):
 class RegenerateVoiceWorker(QObject):
     """Synthesize replacement TTS audio for a single clip without blocking UI."""
 
-    done = Signal(int, str, int)  # clip_id, raw_audio_name, raw_duration_ms
+    done = Signal(int, str, int, str)  # clip_id, raw_audio_name, raw_duration_ms, chữ đã đọc
     failed = Signal(str)
 
     def __init__(self, clip_id: int, text: str, dub_dir: Path, config: dict) -> None:
@@ -526,7 +530,7 @@ class RegenerateVoiceWorker(QObject):
                 remote_api_base=api_base,
             )
             dur_ms = max(40, int(round(probe_duration(out_path) * 1000.0)))
-            self.done.emit(self.clip_id, out_name, dur_ms)
+            self.done.emit(self.clip_id, out_name, dur_ms, text)
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -1473,9 +1477,11 @@ class TimelineEditor(QWidget):
         clips = self.project.dub_track.sorted_clips()
         red_ids = find_red_clip_ids(clips)
         overlap_ids = find_overlapping_clip_ids(clips)
-        self.issue_summary.setText(f"{len(red_ids)} đỏ · {len(overlap_ids)} chồng")
+        stale = sum(1 for c in clips if c.voice_stale)
+        stale_note = f" · {stale} giọng cũ" if stale else ""
+        self.issue_summary.setText(f"{len(red_ids)} đỏ · {len(overlap_ids)} chồng{stale_note}")
         if self.only_issues_chk.isChecked():
-            clips = [c for c in clips if c.id in red_ids or c.id in overlap_ids or c.speed_warning]
+            clips = [c for c in clips if c.id in red_ids or c.id in overlap_ids or c.speed_warning or c.voice_stale]
         self.clip_model.set_clips(clips, red_ids, overlap_ids)
 
     def _on_list_clicked(self, index: QModelIndex) -> None:
@@ -1542,6 +1548,8 @@ class TimelineEditor(QWidget):
         else:
             self.insp_header.setText(f"Clip #{clip.id:03d} · {clip.raw_audio}")
             warnings = []
+            if clip.voice_stale:
+                warnings.append("Giọng cũ: chữ đã đổi, bấm 'Tạo lại giọng'")
             if clip.overflows_target:
                 warnings.append("Tràn cửa sổ subtitle (đỏ)")
             if clip.speed < SPEED_MIN_SAFE or clip.speed > SPEED_MAX_SAFE:
@@ -1824,7 +1832,7 @@ class TimelineEditor(QWidget):
         self._regen_worker.failed.connect(self._on_regen_failed)
         self._regen_worker.start()
 
-    def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int) -> None:
+    def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
         self.regen_btn.setEnabled(True)
         if not self.project or not self.output_dir:
             return
@@ -1832,6 +1840,7 @@ class TimelineEditor(QWidget):
         if not clip:
             return
         clip.raw_audio = raw_name
+        clip.voice_text = spoken_text
         clip.raw_duration_ms = raw_dur_ms
         clip.trim_in_ms = 0
         clip.trim_out_ms = 0

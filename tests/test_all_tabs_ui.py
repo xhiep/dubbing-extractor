@@ -169,7 +169,7 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
             # Regenerate voice callback
             _write_wav(dub_dir / "seg_0001_raw_regen.wav", dur=0.9)
-            ed._on_regen_done(1, "seg_0001_raw_regen.wav", 900)
+            ed._on_regen_done(1, "seg_0001_raw_regen.wav", 900, "Xin chào")
             self.assertEqual(ed.project.dub_track.clip_by_id(1).raw_duration_ms, 900)
 
             # Real v2 export
