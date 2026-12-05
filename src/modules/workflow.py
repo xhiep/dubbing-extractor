@@ -731,6 +731,18 @@ def process_video(
                 segs, subtitle_timing_scale, subtitle_offset_sec, video_speed, log_cb,
                 translation_progress=translation_progress, progress_cb=save_translation_progress,
             )
+            if not segs_vi:
+                # Video không có lời (hoặc chỉ có tiếng ồn): báo rõ thay vì chạy tiếp tới "HOÀN TẤT".
+                # Lùi checkpoint về bước 1 để lần sau nhận dạng lại từ đầu (đổi tuỳ chọn tách nhạc nền...).
+                state["current_step"] = 1
+                for key in ("segs", "segs_vi", "translation_progress"):
+                    state.pop(key, None)
+                _save_checkpoint(source_input, state)
+                raise RuntimeError(
+                    "Không có lời thoại để dịch (Whisper không nhận ra tiếng nói). "
+                    "Kiểm tra video có tiếng nói không, hoặc thử đổi tuỳ chọn tách nhạc nền rồi xử lý lại; "
+                    "lần sau sẽ nhận dạng lại từ bước 2."
+                )
             state.update(segs_vi=segs_vi, current_step=3)
             state.pop("translation_progress", None)
             _save_checkpoint(source_input, state)
