@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -18,7 +19,7 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -43,6 +44,7 @@ from PySide6.QtWidgets import (
 
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..utils.timeline_locator import locate_dub_timeline
+from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
     is_voicestudio_available,
@@ -190,6 +192,32 @@ class SubtitleOverlayLabel(QLabel):
             f"font-size:{font.pixelSize()}px; font-weight:700; }}"
         )
 
+    def _edge_padding(self) -> int:
+        return overlay_edge_padding(self._outline_px)
+
+    def _text_rect(self) -> QRect:
+        """Vùng vẽ chữ = toàn label trừ lề (để viền chữ không bị cắt ở mép)."""
+        pad = self._edge_padding()
+        return self.rect().adjusted(pad, pad, -pad, -pad)
+
+    def fit_to_width(self, max_width: int) -> None:
+        """Đặt kích thước label: ôm sát dòng dài nhất, chỉ chạm ``max_width`` khi dòng không vừa.
+
+        Không dùng ``adjustSize()``: với QLabel wordWrap nó chọn bề rộng theo tỉ lệ khung
+        nên câu ngắn vẫn bị chẻ dòng. Đo bằng đúng font mà ``paintEvent`` dùng để vẽ.
+        """
+        font = self._custom_font or self.font()
+        fm = QFontMetrics(font)
+        fm_f = QFontMetricsF(font)  # advance số thực; QFontMetrics cắt phần lẻ -> label hẹp hơn 1px -> ngắt oan
+        txt = self.text()
+        widest = max((math.ceil(fm_f.horizontalAdvance(line)) for line in txt.split("\n")), default=0)
+        pad = self._edge_padding()
+        width = fitted_overlay_width(widest, max_width, pad)
+        inner_w = max(1, width - 2 * pad)
+        flags = int(Qt.AlignCenter | Qt.TextWordWrap)
+        text_h = fm.boundingRect(QRect(0, 0, inner_w, 100000), flags, txt or " ").height()
+        self.setFixedSize(width, max(1, text_h + 2 * pad))
+
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
         txt = self.text()
         if not txt:
@@ -197,7 +225,7 @@ class SubtitleOverlayLabel(QLabel):
         p = QPainter(self)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.setFont(self._custom_font or self.font())
-        rect = self.contentsRect()
+        rect = self._text_rect()
         flags = Qt.AlignCenter | Qt.TextWordWrap
         r = max(1, self._outline_px)
         p.setPen(self._outline_color)
@@ -1517,8 +1545,7 @@ class TimelineEditor(QWidget):
         self.sub_overlay._outline_px = max(1, min(4, px // 9))
 
         max_w = max(80, int(w * 0.88))
-        self.sub_overlay.setMaximumWidth(max_w)
-        self.sub_overlay.adjustSize()
+        self.sub_overlay.fit_to_width(max_w)
 
         x = vr.x() + max(0, (w - self.sub_overlay.width()) // 2)
         y = vr.y() + max(0, h - self.sub_overlay.height() - margin_v)
