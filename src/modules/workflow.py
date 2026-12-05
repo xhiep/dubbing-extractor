@@ -638,6 +638,7 @@ def step7_dub(
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
     render_video: bool = True,
+    partial_cb: Optional[Callable[[Path, int, int], None]] = None,
 ) -> Dict[str, Path]:
     """Dub video with Vietnamese voice using VoiceStudio.
 
@@ -660,6 +661,7 @@ def step7_dub(
         output_video_name: Output video filename
         log_cb: Optional callback function for logging progress
         render_video: False builds voices and timeline only (no MP4)
+        partial_cb: ``(đường dẫn, số câu xong, tổng)`` gọi mỗi khi có bản timeline dở (U6)
 
     Returns:
         Dictionary containing:
@@ -693,6 +695,7 @@ def step7_dub(
         output_video_name=output_video_name,
         log_cb=log_cb,
         render_video=render_video,
+        partial_cb=partial_cb,
     )
     _log(f"✓  Exported: {dubbed['dub_track'].name}")
     if "dub_video" in dubbed:
@@ -733,6 +736,7 @@ def process_video(
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
+    partial_cb: Optional[Callable[[Path, int, int], None]] = None,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -743,6 +747,8 @@ def process_video(
         log_cb: Logging callback function
         stop_after_translate: Stop right after step 3 (checkpoint kept) so the
             translation can be reviewed; call again to resume from step 4.
+        partial_cb: Called as ``(path, done, total)`` whenever dubbing writes a partial
+            ``dub_timeline.partial.json`` (the timeline tab may open it read-only early).
 
     Returns:
         Output directory path if successful, None otherwise
@@ -882,6 +888,7 @@ def process_video(
                 dub_mix_mode=dub_mix_mode,
                 log_cb=log_cb,
                 render_video=False,
+                partial_cb=partial_cb,
             )
             _log("→  Chưa tạo file video. Mở tab 'Biên tập video', chỉnh sub / giọng rồi bấm Xuất.")
 
