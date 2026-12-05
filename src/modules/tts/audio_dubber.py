@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shutil
 import subprocess
@@ -462,6 +463,40 @@ def _fit_dub_segment_sync(
     return dst, speed
 
 
+_MIN_WAV_BYTES = 44  # nhỏ hơn phần đầu file WAV thì chắc chắn hỏng
+
+
+def _tts_key(text: str, mode: str, voice: str, api_base: str) -> str:
+    raw = "\n".join([text, mode, voice, api_base])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _tts_key_path(raw_wav: Path) -> Path:
+    return raw_wav.with_suffix(".key")
+
+
+def _write_tts_key(raw_wav: Path, key: str) -> None:
+    try:
+        _tts_key_path(raw_wav).write_text(key, encoding="utf-8")
+    except OSError:
+        pass  # mất dấu chỉ làm lần sau đọc lại cụm này
+
+
+def _tts_reusable(raw_wav: Path, key: str) -> bool:
+    """File TTS dùng lại được khi có dấu .key khớp (văn bản + giọng) và file không rỗng/hỏng.
+
+    Dấu .key bị xoá TRƯỚC khi đọc và chỉ ghi SAU khi đọc xong, nên file dở của lần chạy
+    bị ngắt (tắt máy, bấm dừng) không bao giờ có dấu khớp.
+    """
+    try:
+        return (
+            raw_wav.stat().st_size > _MIN_WAV_BYTES
+            and _tts_key_path(raw_wav).read_text(encoding="utf-8").strip() == key
+        )
+    except OSError:
+        return False
+
+
 def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
@@ -539,6 +574,7 @@ def render_dubbed_outputs(
     timeline_subtitles: list[dict] = []
     srt_entries: list[dict] = []
     scene_cuts: list[int] = []
+    reused = 0
     cursor = 0.0
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
@@ -547,16 +583,24 @@ def render_dubbed_outputs(
         start = max(target_start, cursor)
         raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
-        _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
         api_base = remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
-        synthesize_voicestudio_speech(
-            text=text,
-            out_path=raw_wav,
-            mode="preset",
-            remote_api_base=api_base,
-            preset_voice=preset_voice,
-            log_cb=log_cb,
-        )
+        tts_key = _tts_key(text, "preset", preset_voice, api_base)
+        if _tts_reusable(raw_wav, tts_key):
+            reused += 1
+            if reused == 1 or reused % 500 == 0:
+                _log(log_cb, f"->  TTS cum {index}/{len(clusters)}: dung lai ban da tao ({reused} cum da dung lai)")
+        else:
+            _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
+            _tts_key_path(raw_wav).unlink(missing_ok=True)  # xoá dấu TRƯỚC khi đọc
+            synthesize_voicestudio_speech(
+                text=text,
+                out_path=raw_wav,
+                mode="preset",
+                remote_api_base=api_base,
+                preset_voice=preset_voice,
+                log_cb=log_cb,
+            )
+            _write_tts_key(raw_wav, tts_key)  # chỉ ghi dấu SAU khi đọc xong
         raw_duration = max(0.05, probe_duration(raw_wav))
         next_start = float(clusters[index]["start"]) if index < len(clusters) else video_duration
         desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, target_end - start))
