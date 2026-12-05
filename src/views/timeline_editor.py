@@ -44,7 +44,7 @@ from PySide6.QtWidgets import (
 
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..utils.timeline_locator import locate_dub_timeline
-from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding
+from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
     is_voicestudio_available,
@@ -503,6 +503,8 @@ class TimelineEditor(QWidget):
         self._inspector_guard = False
         self._dirty = False
         self._render_meta: dict[str, Any] = {}
+        # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
+        self._probed_video_dims: tuple[int, int] | None = None
         self._sub_font_name = str(config.get("subtitle_font_name", "Arial") or "Arial")
         self._sub_font_scale = float(config.get("subtitle_font_scale", 1.0) or 1.0)
         self._sub_font_size = int(config.get("subtitle_font_size", 0) or 0)
@@ -994,18 +996,19 @@ class TimelineEditor(QWidget):
             self._dirty = False
 
             self._render_meta = load_render_meta(str(self.output_dir))
+            self._probed_video_dims = None
             self.video_widget.clear_frame()
             if self.video and self.video.exists():
                 try:
                     vw, vh = get_dims(self.video)
+                    self._probed_video_dims = (vw, vh)
                     self.video_widget.set_video_dimensions(vw, vh)
                 except Exception:
                     pass
-            elif self._render_meta.get("video_w") and self._render_meta.get("video_h"):
-                self.video_widget.set_video_dimensions(
-                    int(self._render_meta["video_w"]),
-                    int(self._render_meta["video_h"]),
-                )
+            else:
+                meta_size = resolve_source_video_size(self._render_meta, None)
+                if meta_size:
+                    self.video_widget.set_video_dimensions(*meta_size)
 
             vocals_wav = self.output_dir / "audio_giong_noi.wav"
             music_wav = self.output_dir / "audio_nhac_nen.wav"
@@ -1517,7 +1520,9 @@ class TimelineEditor(QWidget):
         bottom_y = meta.get("subtitle_bottom_y")
 
         if top_y is not None or bottom_y is not None:
-            src_h = int(meta.get("video_h") or self.video_widget.video_dimensions()[1] or 720)
+            source = resolve_source_video_size(meta, self._probed_video_dims)
+            # Chiều cao video GỐC (subtitle_*_y đo trên đó), không phải khung proxy đang phát (K-b).
+            src_h = source[1] if source else int(self.video_widget.video_dimensions()[1] or 720)
             layout = compute_subtitle_layout(
                 src_h,
                 top_y,
