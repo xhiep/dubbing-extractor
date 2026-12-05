@@ -516,6 +516,60 @@ def _legacy_tts_files(dub_dir: Path) -> dict[str, Path]:
     return found
 
 
+PARTIAL_TIMELINE_NAME = "dub_timeline.partial.json"
+DEFAULT_PARTIAL_EVERY = 50
+
+
+def _subtitle_entry(index: int, seg: dict, clip_id: Optional[int]) -> dict:
+    """Một phụ đề S1 của timeline; cửa sổ thời gian lấy từ câu gốc, không phụ thuộc vị trí clip giọng."""
+    target_start = float(seg["start"])
+    target_end = max(target_start + 0.1, float(seg["end"]))
+    t_start_ms = max(0, int(round(target_start * 1000)))
+    t_end_ms = max(t_start_ms + 40, int(round(target_end * 1000)))
+    entry = {
+        "id": index,
+        "start_ms": t_start_ms,
+        "end_ms": max(t_start_ms + 100, t_end_ms),
+        "text": seg["text"],
+    }
+    if clip_id is not None:
+        entry["clip_id"] = clip_id
+    return entry
+
+
+def _timeline_payload(
+    video_name: str, dub_track_name: str, source_volume: float, dub_volume: float,
+    clips: list[dict], subtitles: list[dict], scene_cuts: list[int], has_music_stem: bool,
+) -> dict:
+    """Nội dung ``dub_timeline.json`` (v2); dùng chung cho bản thật và bản dở để hai bản không lệch nhau."""
+    return {
+        "version": 2,
+        "video": video_name,
+        "fps": 30.0,
+        "audio_track": dub_track_name,
+        "source_volume": source_volume,
+        "music_volume": 0.5 if has_music_stem else 0.0,
+        "dub_volume": dub_volume,
+        "ducking": False,
+        "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": clips}],
+        "subtitles": subtitles,
+        "markers": [],
+        "scene_cuts": sorted(set(scene_cuts)),
+    }
+
+
+def _write_partial_timeline(out_dir: Path, payload: dict, done: int, total: int) -> Path:
+    """Ghi bản dở qua file tạm rồi đổi tên: người đọc (tab Biên tập) không bao giờ thấy file ghi nửa chừng.
+
+    Luôn là file riêng, KHÔNG đụng ``dub_timeline.json`` (có thể người dùng đã chỉnh tay).
+    """
+    target = out_dir / PARTIAL_TIMELINE_NAME
+    temp = target.with_suffix(".json.part")
+    temp.write_text(json.dumps({**payload, "partial": {"done": done, "total": total}}, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, target)
+    return target
+
+
 def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
@@ -534,6 +588,8 @@ def render_dubbed_outputs(
     allow_speedup: bool = False,
     merge_clusters: bool = False,
     render_video: bool = True,
+    partial_every: int = DEFAULT_PARTIAL_EVERY,
+    partial_cb: Optional[Callable[[Path, int, int], None]] = None,
 ) -> Dict[str, Path]:
     """Render dubbed video with Vietnamese TTS audio mixed with original.
 
@@ -561,6 +617,10 @@ def render_dubbed_outputs(
             (AI or timing based). Default keeps one clip per line.
         render_video: Mux the dubbed MP4. False builds only voices, dub track, SRT
             and timeline (the video is made later by the timeline export).
+        partial_every: Cứ mỗi N câu (và câu đầu tiên) ghi ``dub_timeline.partial.json`` để tab
+            Biên tập mở sớm chỉ-đọc; 0 = tắt. Không bao giờ ghi vào ``dub_timeline.json``.
+        partial_cb: ``(đường dẫn, số câu đã xong, tổng số câu)`` gọi sau mỗi lần ghi bản dở;
+            lỗi trong callback chỉ được log, không làm hỏng việc lồng tiếng.
 
     Returns:
         Dictionary containing:
@@ -599,6 +659,9 @@ def render_dubbed_outputs(
     reused = 0
     legacy_files = _legacy_tts_files(dub_dir)
     cursor = 0.0
+    source_volume_used = 0.0 if mix_mode == "tat_goc" else source_volume
+    has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
+    total_clusters = len(clusters)
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
         target_start = float(seg["start"])
@@ -675,6 +738,21 @@ def render_dubbed_outputs(
             "text": text,
         })
 
+        # Bản dở: đủ phụ đề cả video, nhưng chỉ có clip cho các câu đã đọc xong. Câu cuối thì bỏ qua:
+        # bản thật sắp được ghi ngay sau đó.
+        if partial_every > 0 and index < total_clusters and (index == 1 or index % partial_every == 0):
+            try:
+                snapshot = _timeline_payload(
+                    video_path.name, "audio_long_tieng.wav", source_volume_used, dub_volume, timeline_clips,
+                    [_subtitle_entry(i, c, i if i <= index else None) for i, c in enumerate(clusters, start=1)],
+                    scene_cuts, has_music_stem,
+                )
+                partial_path = _write_partial_timeline(out_dir, snapshot, index, total_clusters)
+                if partial_cb is not None:
+                    partial_cb(partial_path, index, total_clusters)
+            except Exception as exc:  # bản dở chỉ để xem trước: không được làm hỏng lượt lồng tiếng
+                _log(log_cb, f"! Khong ghi/bao duoc ban timeline do (bo qua): {exc}")
+
     if not placements:
         raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
 
@@ -690,21 +768,11 @@ def render_dubbed_outputs(
     dub_srt = out_dir / "file_sub_viet_long_tieng.srt"
     write_srt(srt_entries, dub_srt)
     timeline_path = out_dir / "dub_timeline.json"
-    has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
-    timeline_path.write_text(json.dumps({
-        "version": 2,
-        "video": video_path.name,
-        "fps": 30.0,
-        "audio_track": dub_track.name,
-        "source_volume": final_source_volume,
-        "music_volume": 0.5 if has_music_stem else 0.0,
-        "dub_volume": dub_volume,
-        "ducking": False,
-        "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": timeline_clips}],
-        "subtitles": timeline_subtitles,
-        "markers": [],
-        "scene_cuts": sorted(set(scene_cuts)),
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    timeline_path.write_text(json.dumps(_timeline_payload(
+        video_path.name, dub_track.name, final_source_volume, dub_volume,
+        timeline_clips, timeline_subtitles, scene_cuts, has_music_stem,
+    ), ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / PARTIAL_TIMELINE_NAME).unlink(missing_ok=True)  # bản thật đã có, bản dở hết tác dụng
     _log(log_cb, f"✓  Exported: {timeline_path.name} (chinh sua long tieng)")
     _log(log_cb, f"✓  Exported: {dub_srt.name} (khop timeline long tieng)")
     result = {"dub_track": dub_track, "timeline": timeline_path, "dub_srt": dub_srt}
