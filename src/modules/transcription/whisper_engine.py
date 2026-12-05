@@ -1,10 +1,12 @@
 """Whisper transcription engine with explicit resource cleanup between runs."""
 import gc
+import importlib
 import logging
 import os
 from pathlib import Path
 from typing import Optional, Callable, List, Dict, Any
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import torch
 import whisper
@@ -13,8 +15,46 @@ logger = logging.getLogger(__name__)
 
 from ...config import config
 from ..video_processing.ffmpeg_wrapper import LOCAL_FFMPEG
+from ...utils.progress import ProgressReporter
 
 _active_model = None
+_WHISPER_FRAMES_PER_SEC = 100  # thanh tiến độ của Whisper đếm frame mel 10ms
+
+
+@contextmanager
+def _whisper_progress(log_cb: Optional[Callable[[str], None]]):
+    """Chuyển thanh tiến độ nội bộ của Whisper vào Nhật ký trong lúc nhận dạng.
+
+    Với ``verbose=False`` Whisper chỉ vẽ thanh tqdm ra console, nên tạm thay ``tqdm`` của riêng
+    module ``whisper.transcribe``. Không tìm thấy thì bỏ qua, việc nhận dạng vẫn chạy.
+    """
+    try:
+        module = importlib.import_module("whisper.transcribe")
+        original = module.tqdm
+    except (ImportError, AttributeError):
+        yield
+        return
+
+    class _Bar:
+        def __init__(self, *_args, total=0, **_kwargs):
+            self.done = 0
+            self.reporter = ProgressReporter("Nhan dang giong noi", total / _WHISPER_FRAMES_PER_SEC, log_cb)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def update(self, frames=1):
+            self.done += frames
+            self.reporter.update(self.done / _WHISPER_FRAMES_PER_SEC)
+
+    module.tqdm = SimpleNamespace(tqdm=_Bar)
+    try:
+        yield
+    finally:
+        module.tqdm = original
 
 
 @contextmanager
@@ -136,12 +176,13 @@ def _run_transcription(audio: Path, model_name: str, device: str, use_fp16: bool
         if config["source_language"]:
             kwargs["language"] = config["source_language"]
 
-        try:
-            result = model.transcribe(str(audio), **kwargs)
-        except TypeError:
-            kwargs.pop("word_timestamps", None)
-            kwargs.pop("condition_on_previous_text", None)
-            result = model.transcribe(str(audio), **kwargs)
+        with _whisper_progress(log_cb):
+            try:
+                result = model.transcribe(str(audio), **kwargs)
+            except TypeError:
+                kwargs.pop("word_timestamps", None)
+                kwargs.pop("condition_on_previous_text", None)
+                result = model.transcribe(str(audio), **kwargs)
         segments = [_tighten_segment_timing(seg) for seg in result.get("segments", [])]
         _log(f"->  {len(segments)} cau | ngon ngu: {result.get('language', '?')}")
         return segments
