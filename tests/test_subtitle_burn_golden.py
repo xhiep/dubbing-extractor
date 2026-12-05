@@ -13,6 +13,7 @@ from PySide6.QtCore import QPoint, QRect
 from PySide6.QtGui import QColor, QFont, QFontInfo, QFontMetricsF, QImage, QPainterPath, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
+from src.modules.transcription.srt_generator import write_srt
 from src.modules.video_processing import subtitle_burner as burner
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd
 from src.views.timeline_editor import TimelineEditor
@@ -92,14 +93,21 @@ class BurnGoldenTests(unittest.TestCase):
                              capture_output=True, check=True).stdout
         return _gray_bbox(size[0], size[1], raw)
 
-    def _overlay_bbox(self, size, text, font_size, margin_offset, bottom_y=None):
+    def _overlay_bbox(self, size, text, font_size, margin_offset, bottom_y=None, through_editor=False):
         """Vẽ overlay thật của tab Chỉnh lồng tiếng trên khung đúng bằng kích thước video."""
         width, height = size
         editor = TimelineEditor({})
         editor.video_widget.video_rect = lambda: QRect(0, 0, width, height)
         editor._render_meta = {"video_width": width, "video_height": height, "subtitle_bottom_y": bottom_y}
-        editor.sub_overlay.setText(text)
         editor.set_subtitle_style(font_size=font_size, margin_px=margin_offset)
+        if through_editor:  # đúng đường tab Chỉnh nạp chữ lên overlay
+            editor.project = object()
+            with patch("src.views.timeline_editor.subtitle_at", return_value=text):
+                editor.project = type("P", (), {"subtitles": []})()
+                editor._update_sub_overlay(0)
+            editor.project = None
+        else:
+            editor.sub_overlay.setText(text)
         editor._layout_sub_overlay()
         label = editor.sub_overlay
         image = QImage(label.size(), QImage.Format_RGB32)
@@ -158,6 +166,22 @@ class BurnGoldenTests(unittest.TestCase):
                     lines_burned = round((burned[3] - burned[1]) / cell)
                     lines_overlay = round((overlay[3] - overlay[1]) / cell)
                     self.assertEqual(lines_overlay, lines_burned)
+
+    def test_overlay_breaks_lines_like_the_exported_srt(self):
+        """Video xuất đi qua write_srt (ngắt ở 45 ký tự); overlay phải ngắt giống vậy."""
+        for size in RESOLUTIONS:
+            with self.subTest(size=size):
+                srt = self.tmp / "written.srt"
+                write_srt([{"start": 0.0, "end": 5.0, "text": SENTENCE}], srt)
+                text = srt.read_text(encoding="utf-8").split("\n", 2)[2].strip()
+                cell = self._view(size, 12, 0)["font_cell_px"]
+                burned = self._burned_bbox(size, text, 12, 0)
+                overlay = self._overlay_bbox(size, SENTENCE, 12, 0, through_editor=True)
+                self.assertEqual(round((overlay[3] - overlay[1]) / cell), round((burned[3] - burned[1]) / cell))
+                # Video dọc: libass còn tự ngắt thêm và chia đều các dòng, Qt nhồi đầy từng dòng,
+                # nên chỉ so được bề rộng ở khổ ngang (khác biệt đã ghi trong PROGRESS.md).
+                if size[0] > size[1]:
+                    self.assertAlmostEqual(overlay[2] - overlay[0], burned[2] - burned[0], delta=size[0] * 0.02)
 
 
 if __name__ == "__main__":

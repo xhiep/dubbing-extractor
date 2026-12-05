@@ -42,6 +42,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..utils.timeline_locator import locate_dub_timeline
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
@@ -1643,7 +1644,7 @@ class TimelineEditor(QWidget):
     def _update_sub_overlay(self, ms: int) -> None:
         text = ""
         if self.project and self.show_sub_chk.isChecked():
-            text = subtitle_at(self.project.subtitles, int(ms))
+            text = wrap_srt_text(subtitle_at(self.project.subtitles, int(ms)) or "")
         if text == self.sub_overlay.text() and self.sub_overlay.isVisible() == bool(text):
             return
         self.sub_overlay.setText(text)
