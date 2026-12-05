@@ -25,7 +25,7 @@
 - [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ: F1 DONE; F2 hoãn (không tái hiện được)
 - [x] H. Dịch thủ công bằng Gemini khi Google 429 (H1a, H1b, H2 DONE, đã test tay trên Windows)
 - [ ] I. Prompt dịch AI: xưng hô đúng ngữ cảnh + văn phong tiếng Việt (code + test Linux xong; còn chủ repo chạy với Gemini thật)
-- [ ] J. Nhận diện sub gốc chuẩn để làm mờ đúng — MỚI CÓ PLAN (2026-12-05), chưa code
+- [ ] J. Nhận diện sub gốc chuẩn để làm mờ đúng — J0 DONE ở Linux (2026-12-05, chờ Windows); J1–J6 chưa code
 - [ ] K. Tab Chỉnh lồng tiếng: chỉnh lên/xuống sub Việt, khớp video xuất — K1, K2, K3, K6, K-e DONE (Linux, chờ Windows); K5 làm một phần; còn K4, phần còn lại của K5, K7 (tùy chọn)
 
 - [ ] K1+K3 (một phần của K; K1 test đã pass Windows 32/32, K3 DONE Linux chờ Windows). DONE ở Linux 2026-12-05 (K1a `169a76d`, K1b `ae4acdc` trong patch; chờ Windows): overlay tab Chỉnh lồng tiếng tính lề/cỡ chữ theo kích thước video GỐC. K2–K7 chưa làm
@@ -120,7 +120,17 @@ Nhánh: `feature/ai-translate-timeline-rework`. File liên quan: `src/modules/wo
 - J-e. Detector yếu: `_analyze_sub_band` chỉ nhìn 40% dưới khung, dựa vào độ sáng trung bình theo hàng + gradient hàng (không phân biệt chữ với vật sáng/cảnh sáng), ngưỡng cứng (cụm ≥4 hàng, dải 18px..28% chiều cao), không xét ổn định theo thời gian ngoài việc gộp mẫu liền kề, không có thông tin trục ngang.
 
 **Kế hoạch (thứ tự làm; mỗi mục xong + test pass → 1 commit, message ghi `[J0]`, `[J1]`…):**
-- [ ] J0. Bộ dữ liệu thử + thước đo, TRƯỚC khi sửa gì: tạo video giả bằng ffmpeg (nền gradient 640x360 và 360x640 dọc; sub gốc ghi bằng filter `subtitles` ở các khoảng biết trước, vd 2–4s và 7–9s; các ca: sub dưới, sub trên, nền sáng, 1 dòng/2 dòng). Hàm `score_detection(events, truth)` trả recall/precision theo thời gian + IoU dải dọc. Chạy detector HIỆN TẠI, ghi số đo vào mục này làm mốc. File gợi ý: `tests/test_sub_detection.py` + helper tạo video trong `tests/`.
+- [x] J0. (DONE Linux 2026-12-05, chờ Windows; xem 'Số đo MỐC J0' ngay dưới) Bộ dữ liệu thử + thước đo, TRƯỚC khi sửa gì: tạo video giả bằng ffmpeg (nền gradient 640x360 và 360x640 dọc; sub gốc ghi bằng filter `subtitles` ở các khoảng biết trước, vd 2–4s và 7–9s; các ca: sub dưới, sub trên, nền sáng, 1 dòng/2 dòng). Hàm `score_detection(events, truth)` trả recall/precision theo thời gian + IoU dải dọc. Chạy detector HIỆN TẠI, ghi số đo vào mục này làm mốc. File gợi ý: `tests/test_sub_detection.py` + helper tạo video trong `tests/`.
+- Số đo MỐC J0 (2026-12-05, Linux, ffmpeg 6.1.1, font thay thế; CHƯA đo trên Windows/Arial; detector CHƯA sửa). Chạy: `venv\Scripts\python.exe -m unittest tests.test_sub_detection -v` (bảng in ở cuối):
+  | case | recall | precision | IoU | missed | extra | events | dải chữ thật -> dải event |
+  |---|---|---|---|---|---|---|---|
+  | bottom_1line_dark 640x360 | 0.995 | 0.913 | 0.781 | 0 | 0 | 2 | (312,336) -> (311,342) |
+  | bottom_2lines_dark 640x360 | 0.995 | 0.913 | 0.807 | 0 | 0 | 2 | (287,332) -> (286,342) |
+  | top_1line_dark 640x360 | 0.000 | 1.000 | 0.000 | 2 | 0 | 0 | (27,51) -> KHÔNG CÓ event |
+  | bottom_1line_bright 640x360 | 0.995 | 0.913 | 0.692 | 0 | 0 | 2 | (311,337) -> (305,343) |
+  | portrait_bottom_dark 360x640 | 0.995 | 0.913 | 0.765 | 0 | 0 | 2 | (573,599) -> (574,606) |
+  Cách đọc: (1) sub ở dưới: đúng số đoạn, 0 missed/extra; precision 0.913 vì event dài hơn thật ~0.2s ở đuôi (4.19 so với 4.0; mỗi mẫu 0.2s được tính phủ cả khoảng kế tiếp, cộng nới 0.45*interval — suy từ code, chưa kiểm riêng); IoU 0.69–0.81 vì detector tự thêm lề top-6/bottom+10 nên IoU<1 là bình thường, chỉ dùng để SO SÁNH giữa các phiên bản detector. (2) sub ở TRÊN khung: detector không thấy gì (missed 2/2) — khớp J-e (chỉ quét 40% dưới); đây là ca duy nhất test KHÔNG assert đúng, J3 phải đổi nó. (3) Video giả sạch nên số đo này CHƯA chứng minh J-a..J-d (nằm ở bước che, làm ở J1/J2), chỉ chứng minh detector ở điều kiện dễ. (4) Đáp án dải dọc do ĐO từ khung có/không sub (không đoán theo font); dao động 1–2px giữa các lần dựng (đo thấy top 27 và 29).
+  File: `tests/sub_detection_scoring.py` + `test_sub_detection_scoring.py` (J0a), `tests/sub_detection_fixtures.py` + `test_sub_detection_fixtures.py` (J0b), `tests/test_sub_detection.py` (J0c). Mutation: scoring 4/4 bị bắt, fixtures 3/3, detector 3/4 (mutant bỏ gộp event liền kề sống sót vì bước gộp thứ hai bù lại — tương đương với dữ liệu này).
 - [ ] J1. Sửa J-a + J-b: che theo khoảng thời gian detect thật (thời gian video gốc), đệm ~0.1s, gộp khoảng sát nhau; chỉ rơi về thời gian của `segs` khi detect không ra gì, và khi đó phải quy ĐỔI NGƯỢC offset/scale/speed về thời gian video gốc. Test thật bằng ffmpeg: speed 1.0 và 1.25, frame trong khoảng sub → vùng chữ bị làm mờ (phương sai giảm rõ), frame ngoài khoảng → giữ nguyên; kèm mutation check.
 - [ ] J2. Sửa J-c: bỏ nhánh "mờ cả video" khi >60 khoảng — chia thành nhiều tầng overlay (mỗi tầng ≤ ~40 `between`, luồng đã làm mờ dùng `split`) hoặc `-filter_complex_script`. Test 150 khoảng giả bằng ffmpeg thật: frame ngoài khoảng KHÔNG bị mờ. (`render_clean_video` đã có sẵn đường `-filter_complex_script` khi chuỗi >8000 ký tự.)
 - [ ] J3. Nâng detector (J-e): trước hết xem `requirements.txt` đã có `opencv-python` chưa; ưu tiên cách không thêm model nặng — nhận dạng vùng chữ bằng cạnh/morphology, yêu cầu ổn định qua nhiều mẫu liên tiếp, quét cả nửa trên khi nửa dưới không có, trả thêm bbox theo trục ngang. Chốt thuật toán bằng chỉ số J0, KHÔNG chọn theo cảm giác. OCR (PaddleOCR/RapidOCR…) chỉ xét nếu heuristic không đạt chỉ số; vì thêm dependency nặng nên cần chủ repo quyết định riêng.
@@ -191,6 +201,12 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên J0, nền `eed0083`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. J0 xong ở Linux, giao bằng 3 patch `git am --keep-non-patch` (connector GitHub chỉ có quyền đọc, ghi trả 403 nên không push được; J0a chủ repo đã áp dụng và 11/11 test pass trên Windows). Chủ repo chạy `venv\Scripts\python.exe -m unittest tests.test_sub_detection_fixtures tests.test_sub_detection tests.test_sub_detection_scoring -v` và gửi bảng '[J0c] So do MOC' in ra trên Windows để so với số Linux (font Arial thật có thể cho số khác).
+2. Việc code kế tiếp: **J1** (che theo khoảng thời gian detect thật + quy đổi ngược offset/scale/speed). Chưa viết gì. Đọc trước: `workflow.py::step4_cover`, `_retime_cover_events`, `_apply_subtitle_timing`; `video_encoder.py::render_clean_video`, `_build_enable_expr`. Trình plan trước khi code, viết test ffmpeg thật TRƯỚC (speed 1.0 và 1.25: frame trong khoảng sub phải bị mờ, ngoài khoảng giữ nguyên) rồi mutation check. Fixture J0b dùng lại được để dựng video thử.
+3. Phát hiện ở J0: detector không thấy sub nằm ở nửa trên khung (J-e) — để J3.
+4. Nhắc: `git am` mặc định xoá tiền tố `[J0x]` khỏi tiêu đề; phải dùng `--keep-non-patch`.
 
 **CẬP NHẬT 2026-12-05 13:18 (chủ repo báo test OK trên Windows sau `5c8095e`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. L1, L2, L3 DONE (chủ repo báo "test ok"; không kèm log).
@@ -335,6 +351,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Dữ liệu đáp án phải được kiểm chứng trước khi dùng làm thước đo: lần dựng đầu cho dải chữ 'trên' nằm giữa khung (force_style `Alignment=8` ra giữa, phải dùng 6 theo hệ SSA cũ của ffmpeg) và video dọc bị ngắt 3 dòng vì cỡ chữ theo h/288 quá to; `build_case` giờ chặn đáp án sai vị trí/số dòng. Filter `gradients` không nhận `speed=0` (tối thiểu 1e-5). Mutant sống sót phải được ghi là 'tương đương' chỉ khi giải thích được vì sao (ở đây bước gộp thứ hai bù lại), không được lờ đi. Connector GitHub chỉ-đọc báo 403 khi ghi: kiểm tra quyền ghi sớm, và `git am` phải dùng `--keep-non-patch` để giữ tiền tố `[J0x]`.
 📝 `QTimer.singleShot` trong `__init__` của cửa sổ vẫn chạy ở test sau (deleteLater không được processEvents xử lý) và đọc `output/` thật; lỗi chỉ lộ trên máy có video thật trong `output/`.
 📝 Test Linux nên chạy bằng FFmpeg 7 (`pip install imageio-ffmpeg`, symlink thành `ffmpeg` đầu PATH): 4 lỗi 'môi trường cũ' biến mất, đường xuất thật được kiểm chứng. Thêm thuộc tính mới vào `export()` phải chạy cả bộ test vì fixture dùng project giả `object()`.
 📝 So `git log` với PROGRESS.md đầu phiên: K2/K6 đã commit mà chưa tick, làm theo "Bước tiếp theo" sẽ code lại. Thêm widget vào cột hẹp phải đo/chụp màn hình: test logic xanh nhưng ô mới làm cột rộng thêm 65px.
