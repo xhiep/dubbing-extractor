@@ -186,7 +186,7 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-**CẬP NHẬT 2026-12-05 (Windows, sau khi pull cb65dd9).** Chủ repo chạy 4 module test K: 22 test, chỉ `test_export_matches_shared_geometry` fail (9 subtest, chiều cao chữ 50/33/89px so với 46/31/82px); các test khác pass, gồm overlay khớp video xuất. Nguyên nhân: test ghi cứng số đo nét chữ của Liberation Sans. Đã sửa test (đọc số đo từ font trên máy), Linux pass; CHỜ chủ repo chạy lại `venv\Scripts\python.exe -m unittest tests.test_subtitle_burn_golden`. Còn thấy `ResourceWarning: unclosed file` khi `burn_subtitle` gọi `_run_ff` (chưa sửa, chưa đọc `_run_ff`). Bấm tay trong app: chưa có kết quả.
+**CẬP NHẬT 2026-12-05 (Windows, sau khi pull cb65dd9).** Chủ repo chạy 4 module test K: 22 test, chỉ `test_export_matches_shared_geometry` fail (9 subtest, chiều cao chữ 50/33/89px so với 46/31/82px); các test khác pass, gồm overlay khớp video xuất. Nguyên nhân: test ghi cứng số đo nét chữ của Liberation Sans. Đã sửa test (đọc số đo từ font trên máy), Linux pass; ĐÃ chạy lại trên Windows (2026-12-05, sau `8aa99cc`): 4/4 OK -> phần TEST của K2, K6, K-e, K5 (ô ghi sub) đã pass Windows. Còn thấy `ResourceWarning: unclosed file` khi `burn_subtitle` gọi `_run_ff` (chưa sửa, chưa đọc `_run_ff`). Bấm tay trong app: chưa có kết quả.
 
 **CẬP NHẬT 2026-12-05 (phiên K-e + K5, nền 4691e14). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Đã xong: K-e, K5 phần ô ghi sub, sửa chữ nút Đặt lại; tick bù K2/K6. Linux: 269 test, 5 lỗi môi trường cũ (`test_all_tabs_ui::test_tab3...`, `test_timeline_media` x3, `test_qt_app::test_open_output...`).
