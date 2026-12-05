@@ -322,6 +322,14 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U6e). Không có code dở. Khối này đứng trên khối 'phiên F2-Tải' và thay quy tắc 'bản dở chỉ xem' của U6d.**
+1. Chủ repo đổi quyết định: câu ĐÃ có giọng chỉnh bình thường, câu CHƯA có giọng mới khoá. Xong U6e-1 (`timeline/live_edits.py` + gộp trong `audio_dubber`) và U6e-2 (commands/canvas/editor). Vẫn khoá tới khi xong lượt: Xuất, âm lượng/track, vùng che, marker, thiết lập phụ đề của cửa sổ chính.
+2. Test Linux (PySide6 thật, FFmpeg 7.0.2, stub torch...): `test_partial_editing` (11) + `test_live_edits` (5) pass; mutation 8/8. Toàn suite 618: các error giống bản gốc; `test_tab1_preview_real_ffmpeg_frame_and_srt_save` fail 1 lần do ffmpeg SIGSEGV, chạy lại 3/3 pass. Xoá `tests/test_timeline_readonly_edits.py` (kiểm hành vi cũ). CHƯA chạy Windows, CHƯA bấm tay.
+3. Chủ repo chạy: `venv\Scripts\python.exe -m unittest tests.test_partial_editing tests.test_live_edits tests.test_dub_partial_timeline tests.test_timeline_partial_readonly tests.test_partial_timeline_wiring`. Bấm tay: trong lúc tạo giọng, kéo/sửa chữ/tạo lại giọng một câu; đợi mốc 50 câu kế tiếp và lúc xong lượt -> chỉnh sửa còn nguyên.
+4. Giới hạn đã biết: mỗi lần nạp bản dở mới thì mất lịch sử Hoàn tác; 'Tạo lại giọng' gọi VoiceStudio cùng lúc với lượt đang chạy (CHƯA đo với VoiceStudio thật).
+5. Còn mở: U7 chưa code; T (giọng trễ dần) chủ repo chọn chỉnh tay, không sửa; phần hở của F2-Tải.
+📝 Lesson learned: 'cho chỉnh' cần hỏi theo đơn vị nào (câu) và loại thao tác nào trước khi lập plan; lưu chênh lệch theo câu cho phép tiến trình khác ghi đè file mà không mất công người dùng.
+
 **CẬP NHẬT 2026-12-06 (phiên F2-Tải, commit `5907c90`). Không có code dở. Khối này đứng trên khối 'phiên U6d-4b'.**
 1. Chủ repo báo: bấm 'Tải' ra video/sub của link 1 thay vì link 2. Tái hiện bằng test (lượt 2 đang tạo giọng): `_load` ưu tiên `last_render_dir`, mà giá trị này chỉ ghi khi lượt chạy XONG (`qt_app._complete`). Đã sửa: `qt_app._on_partial_timeline` ghi `last_render_dir` ngay. `tests/test_partial_timeline_wiring.py` 13/13 (Linux, 2 test mới đã thấy FAIL trước khi sửa). CHƯA chạy Windows.
 2. CÒN HỞ (chưa sửa): lượt mới dừng ở bảng duyệt bản dịch, hoặc lỗi/bị tắt TRƯỚC khi có bản dở đầu tiên -> 'Tải' vẫn ra video trước. Muốn đóng: `workflow.process_video` phải báo thư mục output ngay khi tạo (callback mới). Chưa xác nhận chủ repo gặp đúng kịch bản nào.
