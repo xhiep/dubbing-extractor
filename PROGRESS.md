@@ -6,6 +6,7 @@
 > - Account/phiên mới: LUÔN `git checkout <đúng nhánh>` + `git pull` TRƯỚC khi đọc tiếp file này
 > - KHÔNG merge `feature/ai-translate-timeline-rework` vào `main` cho tới khi A, B, C đều DONE và pass hết mục "Test end-to-end cuối cùng" bên dưới
 > - 2026-12-05: nhánh feature đã vào `main` (PR #4, trước khi chạy end-to-end). Sau đó nhánh feature được fast-forward lên `main` (c179e49) rồi làm phần I trên nhánh feature; phần I CHƯA vào `main`.
+> - 2026-12-05 (phiên lập plan J/K): chỉ sửa PROGRESS.md, CHƯA đụng dòng code nào. Phần J và K làm trên nhánh `feature/ai-translate-timeline-rework` theo yêu cầu của chủ repo. Nội dung chi tiết của J/K nằm trong file này (không có trong prompt_thuc_thi.md).
 
 > Quy tắc dùng file này:
 > - Cuối MỖI phiên code (nhất là khi sắp hết token), BẮT BUỘC cập nhật file này trước khi dừng.
@@ -21,6 +22,8 @@
 - [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ: F1 DONE; F2 hoãn (không tái hiện được)
 - [x] H. Dịch thủ công bằng Gemini khi Google 429 (H1a, H1b, H2 DONE, đã test tay trên Windows)
 - [ ] I. Prompt dịch AI: xưng hô đúng ngữ cảnh + văn phong tiếng Việt (code + test Linux xong; còn chủ repo chạy với Gemini thật)
+- [ ] J. Nhận diện sub gốc chuẩn để làm mờ đúng — MỚI CÓ PLAN (2026-12-05), chưa code
+- [ ] K. Tab Chỉnh lồng tiếng: chỉnh lên/xuống sub Việt, khớp 100% video xuất — MỚI CÓ PLAN (2026-12-05), chưa code
 
 ## Chi tiết từng phần
 
@@ -94,6 +97,61 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 - [x] Chạy thử prompt `huong_dan_cho_AI.txt` bằng một AI độc lập (KHÔNG phải Gemini) trên 6 câu mẫu tự soạn (chạy trước I1b): `import_translation` nhận đủ 6 dòng; xưng hô mẹ/con, "cả nhà ơi", Vương Vĩ, "mười tệ" đúng
 - [ ] Chủ repo chạy với Gemini thật trên file 109 dòng: điền mục BỐI CẢNH VIDEO → dán prompt + JSON → "Nhập bản đã sửa" nhận file → nghe thử lồng tiếng
 
+### J. Nhận diện sub gốc chuẩn để làm mờ đúng (yêu cầu 2026-12-05) — MỚI CÓ PLAN, CHƯA CODE
+Yêu cầu của chủ repo: app nhận diện sub gốc chuẩn hơn để vùng làm mờ trùng đúng chỗ + đúng lúc chữ sub gốc hiện trong video.
+Nhánh: `feature/ai-translate-timeline-rework`. File liên quan: `src/modules/workflow.py` (`step4_cover`, `_retime_cover_events`, `_apply_subtitle_timing`), `src/modules/video_processing/subtitle_detector.py` (`detect_sub_events`, `_analyze_sub_band`, `_merge_sub_events`), `src/modules/video_processing/video_encoder.py` (`render_clean_video`, `_build_blur_filter`, `_blur_zone_filter`, `_build_enable_expr`, `_MAX_BETWEEN_TERMS=60`).
+
+**Nguyên nhân nghi ngờ — đọc từ code (2026-12-05), CHƯA chạy test xác nhận; xếp theo mức tác động:**
+- J-a. `step4_cover` gọi `detect_sub_events` rồi `_retime_cover_events(detected_events, segs_vi)`: hàm này BỎ khoảng thời gian detect được, thay bằng thời gian từng câu dịch ±0.04s (chỉ giữ lại 1 dải dọc = median top/bottom). Nghĩa là app che theo lúc NGƯỜI NÓI/câu dịch, không phải lúc sub gốc thật hiện. Sub gốc hiện lệch lời nói, hoặc có chữ mà không có lời (tiêu đề, phụ đề cứng không có thoại) → không được che đúng. Câu `ratio_fallback` (thời gian ước lượng) càng lệch.
+- J-b. Lệch trục thời gian khi `video_speed != 1`, `subtitle_offset_sec != 0` hoặc `subtitle_timing_scale != 1`: `segs_vi` đã qua `_apply_subtitle_timing` (chia speed, nhân scale, cộng offset), còn `enable='between(t,..)'` trong `render_clean_video` chạy TRƯỚC `setpts=PTS/speed` nên `t` là thời gian của video GỐC. Khoảng che bị lệch theo các tham số đó.
+- J-c. `_build_enable_expr` trả `None` khi có hơn 60 khoảng → `_blur_zone_filter` làm mờ TOÀN THỜI GIAN (comment trong code ghi "chất lượng tương đương"). Với video dài, gần như luôn rơi vào nhánh này → dải dưới mờ cả lúc không có sub.
+- J-d. Chỉ 1 dải che cho cả video: `render_clean_video` lấy median top/bottom của mọi event rồi ghi đè lên tất cả (`normalized_events`), dải luôn full chiều ngang. Sub đổi vị trí (trên/dưới), 1 dòng/2 dòng khác chiều cao đều dùng chung một dải.
+- J-e. Detector yếu: `_analyze_sub_band` chỉ nhìn 40% dưới khung, dựa vào độ sáng trung bình theo hàng + gradient hàng (không phân biệt chữ với vật sáng/cảnh sáng), ngưỡng cứng (cụm ≥4 hàng, dải 18px..28% chiều cao), không xét ổn định theo thời gian ngoài việc gộp mẫu liền kề, không có thông tin trục ngang.
+
+**Kế hoạch (thứ tự làm; mỗi mục xong + test pass → 1 commit, message ghi `[J0]`, `[J1]`…):**
+- [ ] J0. Bộ dữ liệu thử + thước đo, TRƯỚC khi sửa gì: tạo video giả bằng ffmpeg (nền gradient 640x360 và 360x640 dọc; sub gốc ghi bằng filter `subtitles` ở các khoảng biết trước, vd 2–4s và 7–9s; các ca: sub dưới, sub trên, nền sáng, 1 dòng/2 dòng). Hàm `score_detection(events, truth)` trả recall/precision theo thời gian + IoU dải dọc. Chạy detector HIỆN TẠI, ghi số đo vào mục này làm mốc. File gợi ý: `tests/test_sub_detection.py` + helper tạo video trong `tests/`.
+- [ ] J1. Sửa J-a + J-b: che theo khoảng thời gian detect thật (thời gian video gốc), đệm ~0.1s, gộp khoảng sát nhau; chỉ rơi về thời gian của `segs` khi detect không ra gì, và khi đó phải quy ĐỔI NGƯỢC offset/scale/speed về thời gian video gốc. Test thật bằng ffmpeg: speed 1.0 và 1.25, frame trong khoảng sub → vùng chữ bị làm mờ (phương sai giảm rõ), frame ngoài khoảng → giữ nguyên; kèm mutation check.
+- [ ] J2. Sửa J-c: bỏ nhánh "mờ cả video" khi >60 khoảng — chia thành nhiều tầng overlay (mỗi tầng ≤ ~40 `between`, luồng đã làm mờ dùng `split`) hoặc `-filter_complex_script`. Test 150 khoảng giả bằng ffmpeg thật: frame ngoài khoảng KHÔNG bị mờ. (`render_clean_video` đã có sẵn đường `-filter_complex_script` khi chuỗi >8000 ký tự.)
+- [ ] J3. Nâng detector (J-e): trước hết xem `requirements.txt` đã có `opencv-python` chưa; ưu tiên cách không thêm model nặng — nhận dạng vùng chữ bằng cạnh/morphology, yêu cầu ổn định qua nhiều mẫu liên tiếp, quét cả nửa trên khi nửa dưới không có, trả thêm bbox theo trục ngang. Chốt thuật toán bằng chỉ số J0, KHÔNG chọn theo cảm giác. OCR (PaddleOCR/RapidOCR…) chỉ xét nếu heuristic không đạt chỉ số; vì thêm dependency nặng nên cần chủ repo quyết định riêng.
+- [ ] J4. Nhiều dải (J-d): nhóm event theo dải dọc, `render_clean_video` che đúng từng nhóm. Giữ nguyên các khóa `subtitle_top_y/bottom_y`, `cover_top_y/bottom_y` trong `render_meta.json` (nhóm chính) vì tab Xem trước, `burn_subtitle` và tab Chỉnh lồng tiếng đang đọc.
+- [ ] J5. (TÙY CHỌN, cần chủ repo duyệt) chỉ che đúng bề ngang chữ + lề thay vì full chiều ngang.
+- [ ] J6. Chủ repo chạy thật trên Windows với video từng bị che sai (xem "Cần chủ repo xác nhận" ở Bước tiếp theo).
+Ràng buộc: phần K phụ thuộc J (vị trí sub Việt mặc định tính từ `subtitle_bottom_y` do detector ghi vào `render_meta.json`) → J càng đúng thì vị trí mặc định của sub Việt càng đúng.
+
+### K. Tab Chỉnh lồng tiếng — chỉnh lên/xuống sub Việt, KHỚP 100% video xuất (yêu cầu 2026-12-05) — MỚI CÓ PLAN, CHƯA CODE
+Yêu cầu của chủ repo: tab Chỉnh lồng tiếng thêm chỉnh lên/xuống sub Việt; nhất định phải chuẩn với video sau khi xuất.
+Nhánh: `feature/ai-translate-timeline-rework`. File liên quan: `src/views/timeline_editor.py` (`SubtitleOverlayLabel`, `_layout_sub_overlay`, `set_subtitle_style`, `load_path`, `export`, `ExportWorker`), `src/modules/video_processing/subtitle_burner.py` (`compute_subtitle_layout`, `burn_subtitle`), `src/timeline/export.py::export_timeline_project`, `src/helpers/preview_helpers.py::render_local_preview_composite`, `src/qt_app.py` (`preview_margin`, `_sync_timeline_subtitle_style`).
+
+**Hiện trạng:** ô "Lệch vị trí phụ đề" (`preview_margin`, config `subtitle_margin_px`) chỉ nằm ở tab Xem trước; tab Chỉnh lồng tiếng chỉ nhận giá trị đó qua `_sync_timeline_subtitle_style`, tự nó chưa có ô chỉnh. Sub trong tab Chỉnh là `QLabel` vẽ bằng Qt, còn video xuất do libass vẽ → hai bên tính toán khác nhau. Tab Xem trước thì dùng khung FFmpeg thật nên khớp video xuất.
+
+**ĐÃ ĐO (2026-12-05, Linux, ffmpeg 6.1.1, đúng cách `burn_subtitle` gọi: SRT + `subtitles=` + `force_style`, nền đen, Outline=0/Shadow=0):**
+| Video | FontSize | MarginV | Kết quả đo |
+|---|---|---|---|
+| 1920x1080 | 32 | 50 | chữ cao 76px (7.0% chiều cao), khoảng cách tới đáy 209px (19.4%) |
+| 540x960 | 28 | 50 | chữ cao 59px (6.1%), cách đáy 184px (19.2%) |
+| 1080x1920 | 57 | 50 | "TEST SUB" bị ngắt nhiều dòng, khối chữ cao 621px (32%), cách đáy 402px (20.9%) |
+→ KẾT LUẬN: libass hiểu `FontSize` và `MarginV` theo hệ PlayResY=288 của SRT (nhân `chiều_cao_video/288`), KHÔNG phải pixel video. Trong khi `_layout_sub_overlay` (Qt) coi cỡ chữ là pixel video rồi chỉ co theo tỉ lệ khung xem → chữ + khoảng cách đáy trong tab Chỉnh nhỏ hơn video xuất cỡ `h/288` lần (≈3.75x ở 1080p, ≈6.7x ở video dọc 1920). Đơn vị "px" của ô "Lệch vị trí phụ đề" cũng là đơn vị /288 này (mỗi bước 4 "px" ≈ 15px thật ở 1080p, ≈27px thật ở 1920).
+Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "Cỡ chữ = 0") được viết như thể là pixel, nên chữ tự động ra to hơn dự định `h/288` lần (video dọc 1080x1920 ra chữ rất to). Có thể chủ repo đang chỉnh "Cỡ chữ" thủ công để bù — cần hỏi trước khi đổi.
+
+**Lỗi/nghi vấn khác — đọc từ code, chưa test:**
+- K-b. `step5_export` ghi `render_meta.json` với khóa `video_width`/`video_height`, nhưng tab Chỉnh đọc `video_w`/`video_h` (`_layout_sub_overlay`, `load_path`) → KHÔNG BAO GIỜ khớp. `src_h` rơi về kích thước khung đang phát; khung đang phát là proxy 480p (`ensure_preview_proxy`, và `VideoPreviewWidget._on_video_frame` ghi đè `_video_size` bằng kích thước khung proxy) → `compute_subtitle_layout` bị gọi với chiều cao proxy trong khi `subtitle_top_y/bottom_y` là pixel video gốc → margin tính sai.
+- K-c. Ngắt dòng: Qt giới hạn rộng 88% khung; libass tự ngắt theo bề rộng khung trừ lề mặc định → số dòng có thể khác nhau.
+- K-d. Font/màu: `burn_subtitle` cứng Arial, chữ trắng, viền đen. Tab Chỉnh có `subtitle_font_name/subtitle_color/subtitle_outline_color` (`set_subtitle_style`) nhưng `qt_app` không truyền và `burn_subtitle` không nhận → đổi font/màu ở tab Chỉnh sẽ không ra video xuất.
+- K-e. (CẦN KIỂM CHỨNG) `TimelineEditor.export` đọc `self.config.get("burn_sub")`; `StudioWindow.config` nạp lúc mở app, `_start` ghi file bằng `save_app_config` nhưng dict chỉ được cập nhật thêm `last_render_dir` và 3 giá trị style → có thể là giá trị CŨ (chưa đọc `config.py::save_app_config` để biết nó có cập nhật dict không). Nếu đúng: tick "Ghi phụ đề Việt vào video xuất" sau khi mở app thì xuất từ tab Chỉnh vẫn không ghi sub.
+- K-f. Chỉnh vị trí chỉ có nghĩa khi xuất có ghi sub vào video (`burn_sub=True`); tab Chỉnh hiện không cho thấy xuất có ghi sub hay không.
+
+**Kế hoạch (mỗi mục xong + test pass → 1 commit, message ghi `[K0]`, `[K1]`…):**
+- [ ] K0. QUYẾT ĐỊNH ĐƠN VỊ (chờ chủ repo, xem Bước tiếp theo). Mặc định nếu không có ý kiến = Phương án 1.
+  - Phương án 1 (khuyến nghị): GIỮ đơn vị hiện tại → video xuất KHÔNG đổi, cài đặt cũ trong config vẫn đúng; chỉ sửa phần vẽ ở tab Chỉnh để theo đúng libass (nhân `h/288`). Tạo 1 hàm thuần (không Qt) dùng chung — gợi ý trong `subtitle_burner.py` — trả `font_size_ass`, `margin_v_ass`, `ass_scale = video_h/288`, từ đó suy ra pixel thật để vẽ. `burn_subtitle`, `render_local_preview_composite` và overlay Qt đều gọi hàm này.
+  - Phương án 2: đổi sang pixel thật (ghi SRT thành ASS có `PlayResX/PlayResY` = kích thước video) → phải quy đổi `subtitle_margin_px`/`subtitle_font_size` đã lưu và video xuất sẽ khác hiện tại. Rủi ro cao hơn.
+- [ ] K1. Sửa K-b: lấy kích thước thật từ `get_dims(self.video)` lúc `load_path` (video gốc, không phải proxy) và đọc đúng khóa `video_width/video_height` (vẫn chấp nhận khóa cũ). Test thuần cho hàm tính hình học.
+- [ ] K2. Overlay Qt dùng hàm K0 (cỡ chữ, MarginV, ngắt dòng, viền). Test thuần cho 1920x1080, 1080x1920, 1280x720.
+- [ ] K3. UI trong tab Chỉnh lồng tiếng: ô "Vị trí phụ đề Việt" (spinbox + nút ↑/↓ + Đặt lại), đồng bộ HAI CHIỀU với `preview_margin` (cùng khóa `subtitle_margin_px`); cho phép lưu theo project nếu schema `timeline/model.py::Project` có chỗ (chưa đọc file này, kiểm tra trước khi quyết định). Kéo-thả overlay là tùy chọn, làm sau.
+- [ ] K4. "Khung thật (FFmpeg)" trong tab Chỉnh: khi dừng phát hoặc khi đổi vị trí (có debounce), render 1 khung bằng đúng kiểu `burn_subtitle` (tái dùng `render_local_preview_composite` hoặc hàm chung mới) để đối chiếu — đây là thước đo cuối cùng cho "khớp video xuất".
+- [ ] K5. Xuất dùng đúng tham số đang hiển thị (vị trí, cỡ, scale; thêm font/màu nếu làm K-d), hiện rõ "Ghi sub vào video xuất: Có/Không" và cho tick ngay trong tab (xử lý K-e/K-f); sau khi xuất, hiện khung lấy từ CHÍNH FILE xuất để đối chiếu.
+- [ ] K6. Test golden bằng ffmpeg thật: `burn_subtitle` ở 3 độ phân giải × 3 giá trị margin → đo hộp chữ trong khung → so với hàm K0 trong sai số ±2px (font không có Arial trên Linux thì chỉ so vị trí đáy chữ và tỉ lệ cỡ chữ); kèm mutation check (đổi hệ số `h/288` → test phải fail).
+- [ ] K7. (TÙY CHỌN, cần chủ repo duyệt) sửa công thức cỡ chữ tự động (chữ to quá mức khi "Cỡ chữ = 0") — đổi diện mạo mặc định của video xuất nên KHÔNG làm chung với K0–K6.
+
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
 - [ ] Chạy lại với review_before_dub=False → xác nhận chạy 1 lèo không dừng
@@ -103,7 +161,17 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-**CẬP NHẬT 2026-12-05 (phiên làm phần I, nhánh `feature/ai-translate-timeline-rework`). Chỉ mục này là việc hiện hành; phần "Ghi chép cũ" bên dưới là lịch sử.**
+**CẬP NHẬT 2026-12-05 (phiên lập plan J/K, nhánh `feature/ai-translate-timeline-rework`, HEAD trước commit này là cc3cf88). CHƯA có dòng code nào của J/K. Mục này là việc hiện hành; khối "phiên làm phần I" ngay bên dưới vẫn còn hiệu lực cho các mục chưa xong nhưng đứng SAU J/K.**
+1. Đầu phiên: `git checkout feature/ai-translate-timeline-rework` + `git pull`, đọc lại mục J và K ở trên.
+2. Cần chủ repo xác nhận (không chặn việc bắt đầu, nhưng nên trả lời sớm): (a) K0: chọn Phương án 1 hay 2 về đơn vị vị trí/cỡ sub (mặc định Phương án 1 nếu không có ý kiến); (b) chủ repo có đang tự chỉnh "Cỡ chữ" khác 0 không (ảnh hưởng K7); (c) gửi 1–2 video mà làm mờ đang sai (kèm mô tả: mờ lệch lúc nào/chỗ nào) để chạy thử J6 — nếu chưa có thì J0–J4 vẫn làm bằng video giả.
+3. Việc code đầu tiên: J0 (video giả + `score_detection` + ghi số đo mốc của detector hiện tại vào mục J, chưa sửa detector). Rồi J1 (tác động lớn nhất: đang che theo thời gian câu dịch và lệch trục thời gian khi speed/offset/scale khác mặc định) → J2 → J3 → J4.
+4. K độc lập với J ở phần code nên có thể xen kẽ: K1 + K2 rẻ nhất và sửa ngay khác biệt lớn nhất (K-b + đơn vị /288); K3–K5 làm sau khi K0 được chốt; K6 làm cùng K2 để khóa hợp đồng bằng test.
+5. Trước khi kết thúc mỗi phiên: tick đúng checkbox, ghi số đo/kết quả test thật vào mục J hoặc K, viết lại khối này.
+6. Kiểm chứng K-e (cờ `burn_sub` có cũ không) bằng cách đọc `src/config.py::save_app_config` — việc 5 phút, nên làm trước K5.
+7. Môi trường sandbox Linux có ffmpeg 6.1.1 + libass (`subtitles`, `drawtext`) + numpy + PIL nên dựng video giả và đo pixel được; KHÔNG có font Arial.
+8. `prompt_thuc_thi.md` CHƯA có mục J/K; nếu muốn đồng bộ thì thêm ở phiên sau (J/K hiện chỉ nằm trong file này).
+
+**(Phiên làm phần I — các mục 1–5 dưới đây còn hiệu lực nhưng xếp SAU việc J/K ở trên; phần "Ghi chép cũ" bên dưới là lịch sử.)** CẬP NHẬT 2026-12-05, nhánh `feature/ai-translate-timeline-rework`.
 1. Phần I: code xong, KHÔNG còn code dở. Chủ repo: `git checkout feature/ai-translate-timeline-rework` + `git pull`, chạy `venv\Scripts\python.exe -m unittest tests.test_translation_prompts tests.test_translation_io tests.test_manual_translation`, rồi mở app bấm "Xuất file để dịch" lại để sinh `huong_dan_cho_AI.txt` mới và thử Gemini thật (dòng cuối của mục I). Ổn thì tick I và tạo PR vào `main`.
 2. Chủ repo chạy bù 5 mục "Test end-to-end cuối cùng" trên Windows (feature + chore đã vào `main` khi chưa test).
 3. D7 (việc code kế tiếp, cần trình plan trước, làm ở nhánh mới tách từ `main`, KHÔNG trên nhánh feature): `src/components/machine_status.py` dòng 4 `import tkinter`, dòng 31 `class MachineStatusPanel(tk.Frame)` (`qt_app.py` chỉ dùng `collect_machine_status`); `src/helpers/preview_helpers.py` dòng 4 `import tkinter as tk` (còn được `qt_app.py` và `views/timeline_editor.py` import, phải xem hàm nào dùng `tk`); tài liệu `CLAUDE.md` dòng 26, `AGENTS.md` dòng 65.
@@ -169,6 +237,8 @@ Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
 <!-- 📝 ... -->
+📝 Giả thuyết về hành vi ffmpeg/libass phải ĐO bằng render thật trước khi đưa vào plan: `subtitles` + `force_style` với SRT nhân `FontSize`/`MarginV` theo `chiều_cao/288` (đo 2026-12-05: 1920x1080, FontSize=32, MarginV=50 → chữ cao 76px, cách đáy 209px), không phải pixel video. Mọi chỗ tự vẽ lại phụ đề (overlay Qt) phải dùng chung một hàm tính hình học với đường burn, và được đối chiếu với khung FFmpeg thật. Hai bên trao đổi qua file (`render_meta.json`) phải dùng cùng tên khóa: bên ghi `video_height`, bên đọc `video_h` → mất dữ liệu mà không báo lỗi.
+📝 Khi một bước "retime" thay dữ liệu đo được bằng dữ liệu suy ra từ nguồn khác (che sub theo thời gian câu dịch thay vì thời gian sub gốc hiện), phải kiểm tra cả trục thời gian của filter chạy sau đó (`enable` chạy trước `setpts`), vì mỗi bước có thể dùng một gốc thời gian khác nhau.
 📝 Luật dùng cho nhiều prompt phải nằm ở một hằng số chung (`translation_style.py`), không chép tay vào từng prompt. Prompt cũng phải được chạy thử: lần chạy bằng AI độc lập cho thấy giới hạn độ dài cứng làm AI cắt cả giới từ. Đầu phiên phải so PROGRESS.md của nhánh feature với `main`: ở đây `main` mới hơn, đọc riêng nhánh feature sẽ làm nhầm F2 đã hoãn.
 📝 Mục "Bước tiếp theo" phải được cập nhật ngay khi thêm phần mới (E đã thêm nhưng mục này vẫn trỏ sang D). Test hành vi gộp câu cần dữ liệu đủ sát nhau để cách gộp cũ thật sự gộp, nếu không test không chứng minh được gì. Test Qt chạy được trên Linux offscreen bằng cách stub `winsound/torch/whisper/cv2/yt_dlp/tkinter` qua `sitecustomize.py` đặt ngoài repo.
 📝 Bảng review: hàm thuần `review_table.py` giữ nguyên giá trị gốc khi ô không bị sửa (ngưỡng > nửa ms, vì ô hiển thị `mm:ss.mmm`), nên mở bảng rồi bấm Tiếp tục không làm lệch timing. Khi `_continue_after_review` bắt đầu gọi `workflow.save_reviewed_segments`, test cũ phải patch `src.qt_app.save_reviewed_segments`. Chạy test Qt phải dùng Python của `venv` (Python hệ thống không có PySide6).
