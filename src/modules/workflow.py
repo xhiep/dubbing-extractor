@@ -27,6 +27,7 @@ from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
 from ..utils.segment_filter import drop_junk_segments
+from ..utils.checkpoint_files import apply_resume_check
 from ..config import config
 
 
@@ -693,6 +694,9 @@ def process_video(
     try:
         _log_runtime_memory(log_cb, "start")
         state = _load_checkpoint(source_input, enable_dub) or {"current_step": 0}
+        state, resume_notes = apply_resume_check(state)
+        for note in resume_notes:
+            _log(f"⚠  {note}")
         if state["current_step"]:
             _log(f"↻  Tiep tuc tu buoc {state['current_step'] + 1}; giu nguyen file da xu ly.")
         raw_video = state.get("raw_video")
