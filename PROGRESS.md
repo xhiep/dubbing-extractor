@@ -164,7 +164,7 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - [x] K2. DONE ở Linux (chờ Windows; K0 = Phương án 1, giữ đơn vị cũ). K2a `230b614`: hàm hình học dùng chung `project_layout_to_frame` + `build_burn_force_style` trong `subtitle_burner.py` (force_style không đổi). K2b `c2ef4bb`: overlay Qt vẽ theo đơn vị libass h/288. (GHI BÙ: phiên trước commit nhưng chưa tick.)
 - [x] K3. Làm theo bản rút gọn (xem dòng 'K3 (rút gọn)' ở trên); không làm kéo-thả, không lưu theo project.
 - [x] K4. DONE ở Linux (chờ Windows). Nút `real_frame_btn` ('Khung thật') -> `TimelineEditor.show_real_frame` -> `timeline/export.py::render_export_preview_frame` (cùng `write_srt` + style của `burn_subtitle`), chạy luồng nền, hiện trong hộp thoại. CHỈ dựng khi bấm nút, chưa tự làm mới khi đổi vị trí. Test `tests/test_timeline_real_frame.py`.
-- [ ] K5. MỘT PHẦN (Linux, chờ Windows). XONG: ô `TimelineEditor.burn_sub_check` đồng bộ hai chiều với `StudioWindow.burn`; `export` đọc đúng ô này (commit `[K5]`). CHƯA: sau khi xuất, hiện khung lấy từ CHÍNH FILE xuất; font/màu (K-d).
+- [ ] K5. MỘT PHẦN (Linux, chờ Windows). XONG: ô `TimelineEditor.burn_sub_check` đồng bộ hai chiều với `StudioWindow.burn`; `export` đọc đúng ô này (commit `[K5]`). XONG thêm (commit `b06e079`): sau khi xuất có ghi sub, hiện khung lấy từ CHÍNH FILE `burned_video` (`pick_verify_time_ms`, `extract_video_frame`, `ExportedFrameWorker`), test `tests/test_timeline_exported_frame.py`. CHƯA: font/màu (K-d).
 - [x] K6. DONE ở Linux `4691e14`: `tests/test_subtitle_burn_golden.py` (ffmpeg/libass thật, 3 độ phân giải x 3 lề). Chạy lại 2026-12-05: pass. (GHI BÙ.)
 - [ ] K7. (TÙY CHỌN, cần chủ repo duyệt) sửa công thức cỡ chữ tự động (chữ to quá mức khi "Cỡ chữ = 0") — đổi diện mạo mặc định của video xuất nên KHÔNG làm chung với K0–K6.
 
@@ -185,6 +185,12 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên K5 khung từ file xuất, commit `b06e079`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. Đã xong (Linux): khung soi lại lấy từ chính file đã xuất. Với FFmpeg 7.0.2: 291 test, 1 lỗi môi trường (`test_qt_app::test_open_output...`, `os.startfile`). Với FFmpeg 6.1.1: thêm 4 lỗi cũ do `-/filter_complex`. Đã chạy một lần xuất thật qua `TimelineEditor.export()`, hộp thoại hiện đúng chữ. CHƯA chạy Windows.
+2. Chủ repo chạy: `venv\Scripts\python.exe -m unittest tests.test_timeline_exported_frame tests.test_timeline_real_frame tests.test_timeline_burn_flag`, rồi bấm tay: tab Chỉnh lồng tiếng, tick ghi phụ đề -> Xuất -> hộp thoại 'Khung từ file đã xuất' phải hiện; bỏ tick -> không hiện.
+3. Việc code kế tiếp: **J0** (mục J): script tạo video giả bằng ffmpeg + hàm `score_detection`, ghi số đo mốc của detector hiện tại vào mục J, CHƯA sửa detector. CHƯA viết gì cho J0.
+4. K5 chưa tick vì font/màu (K-d) chưa làm: `burn_subtitle` chưa nhận font/màu; cần chủ repo quyết có muốn đổi video xuất không.
 
 **CẬP NHẬT 2026-12-05 (lỗi chủ repo báo: không gõ/xóa được trong ô phụ đề).** Nguyên nhân: mỗi phím -> `_populate_inspector` gọi `setPlainText` -> con trỏ về đầu (cả `sub_text_edit` và `text_edit`). Sửa: `timeline_editor._set_text_if_changed`. Test `tests/test_timeline_text_cursor.py` (tái hiện trước khi sửa). Linux 281 test, 5 lỗi môi trường cũ; CHỜ chủ repo thử trên Windows (cả gõ bằng Unikey). Ghi nhận chưa sửa: mỗi phím là 1 bước Hoàn tác.
 
@@ -302,6 +308,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Test Linux nên chạy bằng FFmpeg 7 (`pip install imageio-ffmpeg`, symlink thành `ffmpeg` đầu PATH): 4 lỗi 'môi trường cũ' biến mất, đường xuất thật được kiểm chứng. Thêm thuộc tính mới vào `export()` phải chạy cả bộ test vì fixture dùng project giả `object()`.
 📝 So `git log` với PROGRESS.md đầu phiên: K2/K6 đã commit mà chưa tick, làm theo "Bước tiếp theo" sẽ code lại. Thêm widget vào cột hẹp phải đo/chụp màn hình: test logic xanh nhưng ô mới làm cột rộng thêm 65px.
 📝 Đồng bộ hai chiều giữa hai widget (tab Chỉnh ↔ tab Xem trước) chỉ cần MỘT guard ở phía phát tín hiệu (`_style_guard` quanh `setValue` khi nhận giá trị từ ngoài) cộng việc Qt không phát `valueChanged` khi giá trị không đổi; test 'round trip' + mutation bỏ guard chứng minh không lặp vô hạn. Khi script sửa file gồm nhiều `rep`, phải kiểm tra `git status`/`diff` sau khi chạy: lần đầu tôi quên `write_text` nên không file nào đổi mà không có lỗi nào báo.
 📝 Test dùng file thật trong thư mục tạm phải nhả MỌI handle (QMediaPlayer + thread ffmpeg nền như `MediaPrepWorker`, `cancel()` chỉ đặt cờ) trước khi xóa: Linux cho xóa file đang mở nên không lộ, Windows báo `WinError 32`. Test chạy xanh ở Linux chưa chứng minh xanh ở Windows với fixture có file/process; phải ghi rõ 'chưa chạy lại trên Windows' thay vì tự nhận xong.
