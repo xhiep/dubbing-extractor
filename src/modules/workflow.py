@@ -312,6 +312,7 @@ def step4_cover(
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
+    top_box_text: str = "",
 ) -> Dict[str, Any]:
     """Cover original subtitles and render clean video.
 
@@ -328,6 +329,7 @@ def step4_cover(
         band_bottom_pct: Gap between the band and the bottom edge, % of height
         band_height_pct: Band height, % of video height
         top_box_pct: (left%, width%, height%) black box at the top edge, or None
+        top_box_text: Text drawn on that box; blank for a plain box
 
     Returns:
         Dictionary containing:
@@ -361,6 +363,7 @@ def step4_cover(
         blur_power=blur_power,
         video_speed=video_speed,
         top_box=top_box,
+        top_box_text=top_box_text,
     )
     keep_original_video(raw_video_path, out_dir_path)
 
@@ -628,6 +631,7 @@ def process_video(
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
+    top_box_text: str = "",
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -703,7 +707,7 @@ def process_video(
                 raw_video, out_dir, cover_mode,
                 blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
                 band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
-                top_box_pct=top_box_pct,
+                top_box_pct=top_box_pct, top_box_text=top_box_text,
             )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             srt_path = step5_export(

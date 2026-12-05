@@ -9,6 +9,7 @@ logger = logging.getLogger(__name__)
 
 from .ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from ...utils.file_utils import safe_path
+from ...utils.top_box_text import render_top_box_text
 
 def _has_nvenc() -> bool:
     try:
@@ -128,6 +129,7 @@ def render_clean_video(
     blur_power: int = 4,
     video_speed: float = 1.0,
     top_box: Optional[Tuple[int, int, int, int]] = None,
+    top_box_text: str = "",
 ) -> Dict[str, Any]:
     """Render video with subtitle covering.
     
@@ -137,6 +139,7 @@ def render_clean_video(
         mode: Cover mode (none, blur, blackbar)
         band: (top_y, bottom_y) of the full-width area covered for the whole video
         top_box: (x, y, w, h) painted black for the whole video (logo cover), or None
+        top_box_text: Call-to-action drawn on top_box; blank for a plain box
         log_cb: Logging callback
     
     Returns:
@@ -195,6 +198,12 @@ def render_clean_video(
         meta["top_box"] = list(top_box)
         _log(f"->  O den mep tren (che logo): x={top_box[0]} rong={top_box[2]} cao={top_box[3]}")
 
+    text_image = None
+    if top_box is not None and top_box_text.strip():
+        text_image = render_top_box_text(top_box_text, top_box[2], top_box[3], dst.parent / "_top_box_text.png")
+        if text_image is None:
+            _log("⚠  O den qua nho, khong ve duoc chu. Tang do cao/rong cua o den.")
+
     nvenc = _has_nvenc()
     _log(f"->  {w}x{h} ({orient}) | che theo mode {effective_mode.upper()}")
     if abs(speed - 1.0) > 0.001:
@@ -217,6 +226,9 @@ def render_clean_video(
             x, y, box_w, box_h = top_box
             chains.append(f"{current}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[vtop]")
             current = "[vtop]"
+        if text_image is not None:
+            chains.append(f"{current}[1:v]overlay={top_box[0]}:{top_box[1]}[vtxt]")
+            current = "[vtxt]"
         if sped_up:
             chains.append(f"{current}setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]")
             current = "[vout]"
@@ -224,6 +236,7 @@ def render_clean_video(
         cmd = [
             ffmpeg_cmd(), "-y",
             "-i", str(src),
+            *(["-i", str(text_image)] if text_image is not None else []),
             "-filter_complex", filter_complex,
             "-map", output_label,
             "-map", "[aout]" if sped_up else "0:a?",
@@ -234,20 +247,24 @@ def render_clean_video(
         ]
         return cmd, label
 
-    for attempt_nvenc in ([True, False] if nvenc else [False]):
-        cmd, label = _make_cmd(attempt_nvenc)
-        _log(f"->  Encoder: {label}")
-        _log("->  Dang render video clean...")
-        try:
-            _run_ff(cmd, log_cb)
-            _log(f"✓  Video ready: {dst.stat().st_size/1024/1024:.1f} MB")
-            return meta
-        except RuntimeError as e:
-            if attempt_nvenc:
-                _log("⚠  NVENC that bai, chuyen sang CPU...")
-                _log(f"   Chi tiet: {str(e)[:220]}")
-                dst.unlink(missing_ok=True)
-                continue
-            raise
+    try:
+        for attempt_nvenc in ([True, False] if nvenc else [False]):
+            cmd, label = _make_cmd(attempt_nvenc)
+            _log(f"->  Encoder: {label}")
+            _log("->  Dang render video clean...")
+            try:
+                _run_ff(cmd, log_cb)
+                _log(f"✓  Video ready: {dst.stat().st_size/1024/1024:.1f} MB")
+                return meta
+            except RuntimeError as e:
+                if attempt_nvenc:
+                    _log("⚠  NVENC that bai, chuyen sang CPU...")
+                    _log(f"   Chi tiet: {str(e)[:220]}")
+                    dst.unlink(missing_ok=True)
+                    continue
+                raise
 
-    raise RuntimeError("Khong the render video (ca NVENC lan CPU deu that bai).")
+        raise RuntimeError("Khong the render video (ca NVENC lan CPU deu that bai).")
+    finally:
+        if text_image is not None:
+            text_image.unlink(missing_ok=True)

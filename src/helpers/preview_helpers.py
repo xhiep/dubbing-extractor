@@ -8,6 +8,7 @@ from typing import Optional
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
 from src.utils.cover_band import band_from_percent, top_box_from_percent
+from src.utils.top_box_text import render_top_box_text
 
 
 def format_duration(seconds: float) -> str:
@@ -112,6 +113,7 @@ def render_local_preview_composite(
     band_height_pct: float,
     blur_power: int,
     top_box_pct: Optional[tuple] = None,
+    top_box_text: str = "",
 ) -> Path:
     """Render local preview with subtitle overlay and cover effects."""
     preview_dir = output_dir / "_preview_cache"
@@ -160,10 +162,15 @@ def render_local_preview_composite(
             )
             current_label = "[covered]"
 
+    text_image = None
     if top_box_pct is not None:
         x, y, box_w, box_h = top_box_from_percent(src_w, src_h, *top_box_pct)
         filter_parts.append(f"{current_label}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[topbox]")
         current_label = "[topbox]"
+        text_image = render_top_box_text(top_box_text, box_w, box_h, preview_dir / "top_box_text.png")
+        if text_image is not None:
+            filter_parts.append(f"{current_label}[1:v]overlay={x}:{y}[toptext]")
+            current_label = "[toptext]"
 
     filter_parts.append(
         f"{current_label}subtitles='{escape_sub_path(srt_path)}':force_style='{style}',scale=480:-1[out]"
@@ -173,6 +180,7 @@ def render_local_preview_composite(
         ffmpeg_cmd(), "-y",
         "-ss", f"{max(0.0, timestamp):.2f}",
         "-i", video_path,
+        *(["-i", str(text_image)] if text_image is not None else []),
         "-frames:v", "1",
         "-filter_complex", ";".join(filter_parts),
         "-map", "[out]",

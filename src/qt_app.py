@@ -26,6 +26,7 @@ from .modules.manual_translation import export_source_for_translation, has_pendi
 from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, DEFAULT_TOP_BOX_HEIGHT_PCT
+from .utils.top_box_text import DEFAULT_TOP_BOX_TEXT
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview, subtitle_time
 from .utils.review_table import rows_to_segments, segments_to_rows
@@ -52,6 +53,7 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "band_height_pct": values["cover_band_height_pct"],
         "blur_power": values["blur_power"],
         "top_box_pct": top_box_from_values(values),
+        "top_box_text": values.get("top_box_text", ""),
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
@@ -321,7 +323,7 @@ class StudioWindow(QMainWindow):
             self.top_box_check, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
         signals += [w.currentIndexChanged for w in (self.model, self.cover)]
-        signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text)]
+        signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text, self.top_box_text)]
         for signal in signals:
             signal.connect(lambda *_: self._settings_timer.start())
         # Giọng chỉ lưu khi người dùng tự chọn/gõ: danh sách rỗng (VoiceStudio tắt) không được xóa giọng đã lưu.
@@ -373,6 +375,7 @@ class StudioWindow(QMainWindow):
             "top_box_left_pct": self.top_box_left.value(),
             "top_box_width_pct": self.top_box_width.value(),
             "top_box_height_pct": self.top_box_height.value(),
+            "top_box_text": self.top_box_text.text(),
         }
 
     def closeEvent(self, event) -> None:
@@ -739,7 +742,13 @@ class StudioWindow(QMainWindow):
             spin.setSuffix(" %")
             spin.setEnabled(self.top_box_check.isChecked())
             top_form.addRow(name, spin)
-        self.top_box_check.toggled.connect(lambda on: [spin.setEnabled(on) for spin in top_spins])
+        self.top_box_text = QLineEdit(str(self.config.get("top_box_text", DEFAULT_TOP_BOX_TEXT)))
+        self.top_box_text.setPlaceholderText("Để trống: chỉ tô đen")
+        self.top_box_text.setToolTip("Chữ căn giữa ô đen; từ cuối cùng nằm trên nút đỏ.")
+        self.top_box_text.setEnabled(self.top_box_check.isChecked())
+        top_form.addRow("Chữ trên ô đen", self.top_box_text)
+        self.top_box_check.toggled.connect(
+            lambda on: [widget.setEnabled(on) for widget in (*top_spins, self.top_box_text)])
         layout.addWidget(self.top_box_check)
         layout.addLayout(top_form)
         self.open_preview_button = QPushButton("Xem vùng che")
@@ -759,6 +768,7 @@ class StudioWindow(QMainWindow):
                        self.top_box_height, self.top_box_left, self.top_box_width):
             widget.valueChanged.connect(self._refresh_open_preview)
         self.top_box_check.toggled.connect(self._refresh_open_preview)
+        self.top_box_text.textChanged.connect(self._refresh_open_preview)
         return section
 
     def _build_preview_dialog(self) -> None:
@@ -1140,6 +1150,7 @@ class StudioWindow(QMainWindow):
                 self.cover.currentData(),
                 self.preview_band_bottom.value(), self.preview_band_height.value(), self.preview_power.value(),
                 top_box_pct=top_box_from_values(self._top_box_values()),
+                top_box_text=self.top_box_text.text(),
             )
             pixmap = QPixmap(str(frame))
             self.preview_image.setPixmap(pixmap.scaled(

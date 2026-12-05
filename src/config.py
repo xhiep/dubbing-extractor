@@ -60,6 +60,7 @@ APP_CONFIG_DEFAULTS = {
     "top_box_left_pct": 0.0,
     "top_box_width_pct": 100.0,
     "top_box_height_pct": 8.0,
+    "top_box_text": "LIKE AND SUBSCRIBE",
     "blur_power": 4,
     "subtitle_preset": "Custom",
     "preview_text": "Xem trước phụ đề dòng 1\nDòng 2 sau khi xuống dòng theo cài đặt hiện tại",
