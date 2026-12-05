@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QStyle, QVBoxLayout, QWidget,
 )
 
-from .components.machine_status import collect_machine_status
+from .components.machine_status import GpuSampler, collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
 from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
@@ -230,6 +230,7 @@ class StudioWindow(QMainWindow):
         self.setWindowTitle("Dubbing Extractor")
         self.resize(1360, 880)
         self.setMinimumSize(1080, 720)
+        self._gpu_sampler = GpuSampler()
         self._build()
         self._refresh_machine()
         self.timer = QTimer(self)
@@ -1165,7 +1166,8 @@ class StudioWindow(QMainWindow):
         try:
             import psutil
             import torch
-            values = collect_machine_status(psutil, torch)
+            self._gpu_sampler.refresh()
+            values = collect_machine_status(psutil, torch, self._gpu_sampler.latest)
             self.machine.setText(f"{values['cpu']}   {values['ram']}\n{values['gpu']} · {values['vram']}")
         except Exception:
             self.machine.setText("Machine telemetry unavailable")
