@@ -74,6 +74,11 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
   - CHỦ REPO ĐÃ QUYẾT 2026-12-06: (1) 'Xử lý video' có lồng tiếng KHÔNG tự tạo `video_long_tieng.mp4` (video chỉ tạo lúc Xuất); (2) CÓ làm U5e.
   - Chưa kiểm chứng: dò cảnh khi lồng tiếng sẽ chạy trên video chưa che, có thể lệch nhẹ so với hiện nay. Khớp editor ↔ video xuất chỉ xác nhận ở U7. U4 còn chờ bấm tay.
 - [ ] U6. Mở tab Biên tập sớm sau khi tạo giọng (cho phép mở khi mới có một phần giọng đối với video dài).
+    - Chủ repo chọn 2026-12-06: bản dở CHỈ XEM + NGHE THỬ (chặn sửa/lưu/Xuất), ghi ra FILE RIÊNG `dub_timeline.partial.json`, không đụng `dub_timeline.json`.
+    - [x] U6a (`d200b18`): `audio_dubber.render_dubbed_outputs(partial_every=50, partial_cb)` ghi bản dở (đủ phụ đề cả video, clip chỉ cho câu đã xong, khóa `partial:{done,total}`), xóa khi bản thật ghi xong. `tests/test_dub_partial_timeline.py` (9), mutation 6/6.
+    - [x] U6b (`28641a3`): `workflow.step7_dub/process_video(partial_cb)` chuyển xuống. `tests/test_dub_partial_forwarding.py` (3), mutation 2/2.
+    - [ ] U6c (CHƯA LÀM): `utils/timeline_locator.py`: thêm `PARTIAL_FILENAME = "dub_timeline.partial.json"` (nên import từ `audio_dubber.PARTIAL_TIMELINE_NAME` hoặc đặt hằng ở locator rồi audio_dubber import lại để khỏi lặp); `locate_dub_timeline` ưu tiên `dub_timeline.json`, thiếu thì rơi về bản dở; test thêm vào `tests/test_timeline_locator.py` (viết test trước).
+    - [ ] U6d (CHƯA LÀM): `qt_app.Worker` thêm `partial = Signal(str, int, int)` + truyền `partial_cb=self.partial.emit` vào `process_video`; `TimelineEditor`: khi `path.name` là bản dở thì chỉ đọc (chặn `save`, `_autosave`, `export`, `load_after_processing` không lưu bản dở), thanh trạng thái 'Đang tạo giọng x/y'; chỉ tự nạp lại khi KHÔNG đang phát; xong thì `load_after_processing` nạp bản thật. Test UI cần PySide6 (chờ Windows).
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 
 #### Việc còn mở, KHÔNG nằm trong U (xem PROGRESS.md)
@@ -309,6 +314,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên U6, hết token giữa chừng, nền `28641a3`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên U5e-2'.**
+1. Xong: U6a `d200b18`, U6b `28641a3` (Linux, test thật + mutation). Việc kế tiếp theo đúng thứ tự: **U6c** rồi **U6d** (chi tiết ở mục U6 trong phần U).
+2. U6 dựa trên U5d/U5e mà chủ repo CHƯA bấm tay trên Windows (mục 4 của khối U5e-2 vẫn chờ). Nếu (a) hoặc (c) sai thì sửa U5d trước.
+3. Môi trường test Linux: stub torch/whisper/yt_dlp/winsound/tkinter + PySide6 giả đặt NGOÀI repo; FFmpeg 6.1 cần shim `-/filter_complex` -> `-filter_complex_script` (xem khối U5e-2).
 
 **CẬP NHẬT 2026-12-06 (phiên U5e-2, nhánh `feature/ai-translate-timeline-rework`, nền `19c0110`). Không có code dở. Khối này thay khối "phiên U5c" ngay bên dưới ở các điểm trùng.**
 1. Đầu phiên phát hiện khối "phiên U5c" LỖI THỜI: nó ghi U5d chờ quyết định, nhưng git đã có `5c64aaa` (U5d-1), `f35f914` (U5d-2), `360a38e` (U5d-3), `19c0110` (U5e-1) làm sau khi chủ repo quyết (không tự tạo `video_long_tieng.mp4`; có làm U5e). Đã kiểm chứng lại bằng test thật, KHÔNG code lại. Sau đó làm U5e-2a `372dbf1`, U5e-2b `fb92dd2`.
