@@ -586,6 +586,7 @@ def step7_dub(
     dub_mix_mode: str = "nen_nho",
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
+    render_video: bool = True,
 ) -> Dict[str, Path]:
     """Dub video with Vietnamese voice using VoiceStudio.
 
@@ -607,11 +608,12 @@ def step7_dub(
         dub_mix_mode: Mixing mode (nen_nho or tat_goc)
         output_video_name: Output video filename
         log_cb: Optional callback function for logging progress
+        render_video: False builds voices and timeline only (no MP4)
 
     Returns:
         Dictionary containing:
             - dub_track: Path to dubbed audio track (WAV)
-            - dub_video: Path to final dubbed video (MP4)
+            - dub_video: Path to final dubbed video (MP4), only when render_video
 
     Raises:
         RuntimeError: If TTS synthesis or audio mixing fails
@@ -639,9 +641,11 @@ def step7_dub(
         mix_mode=dub_mix_mode,
         output_video_name=output_video_name,
         log_cb=log_cb,
+        render_video=render_video,
     )
     _log(f"✓  Exported: {dubbed['dub_track'].name}")
-    _log(f"✓  Exported: {dubbed['dub_video'].name}")
+    if "dub_video" in dubbed:
+        _log(f"✓  Exported: {dubbed['dub_video'].name}")
     return dubbed
 
 

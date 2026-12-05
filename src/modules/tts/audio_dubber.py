@@ -533,6 +533,7 @@ def render_dubbed_outputs(
     log_cb: Optional[Callable[[str], None]] = None,
     allow_speedup: bool = False,
     merge_clusters: bool = False,
+    render_video: bool = True,
 ) -> Dict[str, Path]:
     """Render dubbed video with Vietnamese TTS audio mixed with original.
 
@@ -558,6 +559,8 @@ def render_dubbed_outputs(
             and push later clips back)
         merge_clusters: Join adjacent subtitle lines into longer spoken phrases
             (AI or timing based). Default keeps one clip per line.
+        render_video: Mux the dubbed MP4. False builds only voices, dub track, SRT
+            and timeline (the video is made later by the timeline export).
 
     Returns:
         Dictionary containing:
@@ -680,9 +683,10 @@ def render_dubbed_outputs(
     dubbed_video = out_dir / output_video_name
     _log(log_cb, "->  Dang ghep track long tieng...")
     _build_dub_track(placements, total_duration, dub_track, log_cb)
-    _log(log_cb, "->  Dang mux video long tieng...")
     final_source_volume = 0.0 if mix_mode == "tat_goc" else source_volume
-    _mux_dubbed_video(video_path, dub_track, dubbed_video, final_source_volume, dub_volume, log_cb)
+    if render_video:
+        _log(log_cb, "->  Dang mux video long tieng...")
+        _mux_dubbed_video(video_path, dub_track, dubbed_video, final_source_volume, dub_volume, log_cb)
     dub_srt = out_dir / "file_sub_viet_long_tieng.srt"
     write_srt(srt_entries, dub_srt)
     timeline_path = out_dir / "dub_timeline.json"
@@ -703,9 +707,7 @@ def render_dubbed_outputs(
     }, ensure_ascii=False, indent=2), encoding="utf-8")
     _log(log_cb, f"✓  Exported: {timeline_path.name} (chinh sua long tieng)")
     _log(log_cb, f"✓  Exported: {dub_srt.name} (khop timeline long tieng)")
-    return {
-        "dub_track": dub_track,
-        "dub_video": dubbed_video,
-        "timeline": timeline_path,
-        "dub_srt": dub_srt,
-    }
+    result = {"dub_track": dub_track, "timeline": timeline_path, "dub_srt": dub_srt}
+    if render_video:
+        result["dub_video"] = dubbed_video
+    return result
