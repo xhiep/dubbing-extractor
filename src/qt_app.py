@@ -153,6 +153,8 @@ class Worker(QObject):
     log = Signal(str)
     done = Signal(str)
     failed = Signal(str)
+    # U6: (đường dẫn timeline dở, số câu đã có giọng, tổng số câu) — phát khi lồng tiếng ghi bản dở.
+    partial = Signal(str, int, int)
 
     def __init__(self, options):
         super().__init__()
@@ -163,7 +165,11 @@ class Worker(QObject):
 
     def _run(self):
         try:
-            output = process_video(log_cb=self.log.emit, **self.options)
+            output = process_video(
+                log_cb=self.log.emit,
+                partial_cb=lambda path, done, total: self.partial.emit(str(path), int(done), int(total)),
+                **self.options,
+            )
             if output:
                 self.done.emit(output)
             else:
