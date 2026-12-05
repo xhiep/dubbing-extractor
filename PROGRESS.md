@@ -17,6 +17,7 @@
 - [x] C. qt_app.py — điểm dừng review (bật/tắt) + sửa lỗi "Tải" timeline
 - [ ] D. Dọn code UI Tkinter chết
 - [ ] E. Xuất/nhập bản dịch + sửa UI + không gộp câu
+- [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (video 1) khi đã xử lý video 2
 
 ## Chi tiết từng phần
 
@@ -65,6 +66,14 @@
 - [x] E6. Không gộp câu khi lồng tiếng — `render_dubbed_outputs(merge_clusters=False)` mặc định, `_segments_as_clusters`; `True` giữ cách gộp cũ (AI/timing); test trong `tests/test_audio_dubber.py` (TTS/ffmpeg giả, CHƯA chạy VoiceStudio thật)
 - Commit(s) liên quan: E0 95336e3; E1 a4dc685; E2 dbbd17a; E3 dd77c4e; E4 76aba46; E6 2084b67
 
+### F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (2026-12-05) — ĐANG ĐIỀU TRA, CHƯA SỬA CODE
+Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab Chỉnh lồng tiếng bình thường. Dán link 2, xử lý bình thường, nhưng qua tab Chỉnh lồng tiếng thì HÌNH là video 1, còn phụ đề + tiếng đúng video 2.
+- [x] F0. Chủ repo xác nhận: bấm Xử lý link 2 TẢI ĐÚNG video mới nhất → giả thuyết ban đầu (`ytdlp_wrapper.py::download` dùng lại `output/_temp/raw_video.mp4` cũ) đã bị LOẠI, không sửa theo hướng đó.
+- [ ] F1. Nguyên nhân còn lại nằm ở tab Chỉnh lồng tiếng (phụ đề + tiếng đã đúng, chỉ khung hình sai). Cần điều tra: `src/timeline/playback.py::SyncPlaybackEngine.load_media` / `_on_media_status` / `_prime_preview_frame` (đổi `QMediaPlayer.setSource` sang file mới khi player đã primed/pause có thể giữ khung hình cũ), `src/views/timeline_editor.py::load_path` (`initial_video`) và `_on_media_ready` (nạp proxy), `VideoPreviewWidget._on_video_frame`. Việc đầu: thêm log đường dẫn `self.video`, proxy và `playback.current_source` mỗi lần nạp để biết đường dẫn đúng mà hình cũ, hay đường dẫn sai. Cần hỏi chủ repo: khi gặp lỗi, đã bấm nút "Tải" hay chỉ đổi tab?
+- [ ] F2. Lỗi phụ đã thấy trong code (độc lập): `qt_app.py::_switch_page` chỉ gọi `timeline_editor.load()` khi `timeline_editor.project is None` → xử lý video mới xong, tab KHÔNG tự tải timeline mới. Hướng sửa: `TimelineEditor` nhớ thư mục đã tải, tải lại khi `last_render_dir` đổi (lưu bản chưa lưu trước khi nạp mới); logic quyết định tách khỏi Qt để unit test.
+- [ ] F3. Test (unit + chạy thật 2 video liên tiếp trên Windows), commit riêng từng phần, message ghi "[F1]" / "[F2]".
+- Commit(s) liên quan: (chưa có)
+
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
 - [ ] Chạy lại với review_before_dub=False → xác nhận chạy 1 lèo không dừng
@@ -73,6 +82,8 @@
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**ƯU TIÊN (2026-12-05): Phần F. Chưa sửa dòng code nào. Giả thuyết tải nhầm video cũ đã bị loại (F0). Làm tiếp: plan thêm log chẩn đoán cho F1 (`playback.py::load_media`, `timeline_editor.py::load_path`/`_on_media_ready`) → chủ repo chạy 2 video liên tiếp và gửi log → mới sửa. F2 (`qt_app.py::_switch_page`) làm sau. Chỉ làm trên nhánh `feature/ai-translate-timeline-rework`. Phần D chờ sau F.**
 
 **Phiên code tiếp: không còn việc code nào của E. Việc đầu tiên là chủ repo kiểm tra trên Windows (dưới đây); sau đó mới làm Phần D trên nhánh riêng `chore/cleanup-dead-ui`.**
 
