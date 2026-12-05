@@ -1106,6 +1106,10 @@ class StudioWindow(QMainWindow):
         if output:
             save_app_config({"last_render_dir": output})
             self.config["last_render_dir"] = output
+            if self.timeline_editor.load_after_processing(output):
+                # Lượt có lồng tiếng không tạo sẵn video: chỉ cho người dùng bước còn lại.
+                self.status.setText("Đã tạo giọng · mở tab 'Biên tập video' rồi bấm Xuất để tạo video")
+                self.log.append("[INFO] Timeline mới đã nạp ở tab 'Biên tập video'; video chỉ được tạo khi bấm Xuất.")
 
     def _failed(self, message):
         self.status.setText("Xử lý thất bại · xem Nhật ký")

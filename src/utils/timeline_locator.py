@@ -58,6 +58,21 @@ def _newest_dir_with_timeline(output_root: Path, exclude: Optional[Path]) -> Opt
     return max(candidates, key=lambda p: p.stat().st_mtime)
 
 
+def plan_timeline_reload(output_dir: Optional[str], current: Optional[Path]) -> tuple[Optional[Path], bool]:
+    """Sau khi xử lý xong: trả ``(timeline cần nạp hoặc None, có lưu timeline đang mở trước không)``.
+
+    Không lưu khi timeline đang mở chính là file vừa được ghi lại: bản trong bộ nhớ đã cũ,
+    lưu sẽ đè mất kết quả mới.
+    """
+    if not output_dir:
+        return None, False
+    target = Path(output_dir) / TIMELINE_FILENAME
+    if not target.exists():
+        return None, False
+    save_first = current is not None and Path(current).resolve() != target.resolve()
+    return target, save_first
+
+
 def locate_dub_timeline(output_dir: str, output_root: Path) -> TimelineLookup:
     """Look for ``dub_timeline.json`` in ``output_dir``.
 

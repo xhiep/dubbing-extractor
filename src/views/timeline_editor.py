@@ -46,7 +46,7 @@ from PySide6.QtWidgets import (
 
 from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
-from ..utils.timeline_locator import locate_dub_timeline
+from ..utils.timeline_locator import locate_dub_timeline, plan_timeline_reload
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
@@ -1098,6 +1098,22 @@ class TimelineEditor(QWidget):
     def load(self) -> None:
         """Load the latest timeline (silent on failure: also called on tab switch)."""
         self._load(notify=False)
+
+    def load_after_processing(self, output_dir: str) -> bool:
+        """Nạp timeline mà lượt xử lý vừa tạo; trả False nếu lượt đó không tạo timeline."""
+        target, save_first = plan_timeline_reload(output_dir, self.path)
+        if target is None:
+            return False
+        self._autosave_timer.stop()
+        if save_first and self._dirty and self.project:
+            try:
+                save_project(self.project, self.path)
+            except OSError:
+                logger.warning("Không lưu được timeline đang mở: %s", self.path, exc_info=True)
+        self._dirty = False
+        self.playback.pause()
+        self.load_path(target)
+        return True
 
     def _on_load_clicked(self) -> None:
         """Handler of the "Tải" button: same as load() but tells the user why it failed."""
