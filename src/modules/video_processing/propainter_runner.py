@@ -105,7 +105,7 @@ def collect_propainter_frames(output_root: Path, expected: int, dst_dir: Path, l
             tree = "\n".join(str(p.relative_to(output_root)) for p in sorted(Path(output_root).rglob("*"))[:40])
             raise RuntimeError("ProPainter không ghi khung nào ra. Nội dung thư mục output:\n" + tree)
         subprocess.run(
-            [ffmpeg_cmd(), "-y", "-i", str(mp4), "-vsync", "0", "-start_number", "0", str(dst_dir / "%06d.png")],
+            [ffmpeg_cmd(), "-y", "-i", str(mp4), "-start_number", "0", str(dst_dir / "%06d.png")],
             check=True, capture_output=True,
         )
         pngs = sorted(dst_dir.glob("*.png"))
@@ -212,7 +212,7 @@ def _extract_tile_frames(src: Path, start_frame: int, count: int, fps: Fraction,
     cmd = [
         ffmpeg_cmd(), "-y", "-ss", f"{float(start_frame / fps):.6f}", "-i", str(src),
         "-vf", f"crop={tile.w}:{tile.h}:{tile.x}:{tile.y}",
-        "-frames:v", str(count), "-vsync", "0", "-start_number", "0", str(out_dir / "%06d.png"),
+        "-frames:v", str(count), "-start_number", "0", str(out_dir / "%06d.png"),
     ]
     proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
     if proc.returncode != 0:

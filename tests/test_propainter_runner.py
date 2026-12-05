@@ -26,12 +26,14 @@ TOL = 6
 
 
 def _run(cmd):
-    subprocess.run(cmd, check=True, capture_output=True)
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0:
+        raise RuntimeError(f"lệnh lỗi (code {proc.returncode}): {' '.join(map(str, cmd))}\n{proc.stderr[-800:]}")
 
 
 def _decode(video: Path, out: Path):
     out.mkdir(parents=True, exist_ok=True)
-    _run([FF, "-y", "-i", str(video), "-vsync", "0", "-start_number", "0", str(out / "%06d.png")])
+    _run([FF, "-y", "-i", str(video), "-start_number", "0", str(out / "%06d.png")])
     return sorted(out.glob("*.png"))
 
 
