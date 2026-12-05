@@ -159,5 +159,39 @@ class WindowWiringTests(unittest.TestCase):
         self.assertIn("5/10", win.status.text())
 
 
+class LoadButtonDuringNewRunTests(unittest.TestCase):
+    """Lỗi chủ repo báo 2026-12-06: lượt của video 2 chưa chạy xong, bấm 'Tải' lại ra video 1."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.first, self.second = root / "video_1", root / "video_2"
+        for folder, name, clips in ((self.first, "dub_timeline.json", 1), (self.second, PARTIAL_FILENAME, 2)):
+            folder.mkdir()
+            (folder / "file_sub_viet.srt").write_text("1\n00:00:00,000 --> 00:00:01,000\nA\n", encoding="utf-8")
+            save_project(make_project(clips), folder / name)
+        self.editor = TimelineEditor({"last_render_dir": str(self.first)})
+        self.addCleanup(self.editor.deleteLater)
+        self.window = MagicMock(config=self.editor.config, timeline_editor=self.editor)
+        for patcher in (patch.object(te, "MediaPrepWorker", MagicMock()), patch.object(qt_app, "save_app_config")):
+            mock = patcher.start()
+            self.addCleanup(patcher.stop)
+        self.save_config = mock
+
+    def test_load_button_stays_on_the_video_being_processed(self):
+        StudioWindow._on_partial_timeline(self.window, str(self.second / PARTIAL_FILENAME), 1, 9)
+        self.editor._on_load_clicked()
+        self.assertEqual(self.editor.output_dir, self.second)
+
+    def test_folder_is_remembered_across_app_restart(self):
+        StudioWindow._on_partial_timeline(self.window, str(self.second / PARTIAL_FILENAME), 1, 9)
+        self.save_config.assert_called_once_with({"last_render_dir": str(self.second)})
+
+
 if __name__ == "__main__":
     unittest.main()

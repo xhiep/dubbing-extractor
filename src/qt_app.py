@@ -987,6 +987,12 @@ class StudioWindow(QMainWindow):
 
     def _on_partial_timeline(self, path, done, total):
         """U6: lồng tiếng ghi bản dở → cho xem ở tab Biên tập (chỉ đọc), chưa Xuất được."""
+        # Nút 'Tải' ưu tiên last_render_dir: ghi ngay thư mục của lượt đang chạy, không đợi chạy xong,
+        # nếu không nó kéo người dùng về video trước (kể cả sau khi lượt này dừng hoặc mở lại app).
+        folder = str(Path(path).parent)
+        if self.config.get("last_render_dir") != folder:
+            save_app_config({"last_render_dir": folder})
+            self.config["last_render_dir"] = folder
         self.status.setText(f"Đang tạo giọng {done}/{total} · có thể xem trước ở tab 'Biên tập video'")
         self.timeline_editor.on_partial_timeline(path, done, total)
 
