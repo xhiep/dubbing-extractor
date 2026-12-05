@@ -186,6 +186,12 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên L2, commit `a1db1fc`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. Chủ repo chọn: một màn hình, tên 'Biên tập video', thêm nút 'Mở thư mục output'. L2 xong ở Linux: bỏ `_preview_page`, thêm `StudioWindow._preview_section/_build_preview_dialog/_open_preview_dialog`, `TimelineEditor.add_inspector_section`; thứ tự trang = `PAGE_STUDIO, PAGE_EDITOR, PAGE_VOICE, PAGE_LOG`. Test `tests/test_edit_video_tab.py`. Cả bộ: 299 test, 1 lỗi môi trường (`test_open_output...`, FFmpeg 7). Đã chụp màn hình offscreen 1920x1040; CHƯA chạy Windows (L1 và L2).
+2. 'Khung thật' KHÔNG ghép vùng che (timeline xuất từ `project.video`, thiết lập che chỉ áp dụng khi Xử lý video); vùng che xem bằng nút 'Xem vùng che'.
+3. Chủ repo cần thử trên Windows: chỉnh thiết lập -> tắt app -> mở lại; nút 'Xem vùng che' (video có và không lồng tiếng), Lưu SRT; nút Mở thư mục output.
+4. Còn tồn: cột phải tràn ngang 27px ở cửa sổ 1440 (có từ trước). Việc kế tiếp sau khi chủ repo xác nhận: J0.
+
 **CẬP NHẬT 2026-12-05 (phiên L, yêu cầu mới của chủ repo). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Chủ repo xác nhận K5 + sửa lỗi con trỏ bấm tay trên Windows: đúng.
 2. L1 xong ở Linux (commit `3fda3f7`, 295 test, 1 lỗi môi trường `test_open_output...`; CHƯA chạy Windows): `StudioWindow._bind_settings_autosave/_save_settings/closeEvent`; `tests/__init__.py` chuyển CONFIG_FILE sang thư mục tạm; test `tests/test_settings_persist.py`.
