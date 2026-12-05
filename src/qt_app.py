@@ -283,6 +283,77 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
         layout.addLayout(content, 1)
+        self._bind_settings_autosave()
+
+    def _bind_settings_autosave(self) -> None:
+        """Lưu thiết lập ngay khi đổi (trễ một nhịp), không đợi bấm 'Xử lý video'.
+
+        Nối tín hiệu sau khi dựng xong giao diện để việc mở app không tự ghi config.
+        """
+        self._settings_timer = QTimer(self)
+        self._settings_timer.setSingleShot(True)
+        self._settings_timer.setInterval(600)
+        self._settings_timer.timeout.connect(self._save_settings)
+        editor = self.timeline_editor
+        signals = [w.valueChanged for w in (
+            self.speed, self.preview_font_scale, self.preview_font_size, self.preview_margin,
+            self.preview_chars, self.preview_padding, self.preview_cover_offset, self.preview_power,
+            self.preview_sub_offset, self.preview_timing_scale,
+        )]
+        signals += [w.toggled for w in (
+            self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled,
+            editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
+        )]
+        signals += [w.currentIndexChanged for w in (self.model, self.cover)]
+        signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text)]
+        for signal in signals:
+            signal.connect(lambda *_: self._settings_timer.start())
+        # Giọng chỉ lưu khi người dùng tự chọn/gõ: danh sách rỗng (VoiceStudio tắt) không được xóa giọng đã lưu.
+        self.voice.textActivated.connect(self._on_voice_chosen)
+        self.voice.lineEdit().editingFinished.connect(lambda: self._on_voice_chosen(self.voice.currentText()))
+
+    def _on_voice_chosen(self, voice: str) -> None:
+        if voice.strip() and voice != self.config.get("dub_preset_voice"):
+            self.config["dub_preset_voice"] = voice
+            self._settings_timer.start()
+
+    def _save_settings(self) -> None:
+        self._settings_timer.stop()
+        values = {
+            "source_input": self.source.text(),
+            "whisper_model": self.model.currentText(),
+            "cover_mode": self.cover.currentData(),
+            "video_speed": self.speed.value(),
+            "burn_sub": self.burn.isChecked(),
+            "isolate_vocals": self.isolate_vocals.isChecked(),
+            "enable_dub": self.dub.isChecked(),
+            "review_before_dub": self.review_before_dub.isChecked(),
+            "subtitle_font_scale": self.preview_font_scale.value(),
+            "subtitle_font_size": self.preview_font_size.value(),
+            "subtitle_margin_px": self.preview_margin.value(),
+            "srt_max_chars_per_line": self.preview_chars.value(),
+            "blur_padding_px": self.preview_padding.value(),
+            "cover_offset_px": self.preview_cover_offset.value(),
+            "blur_power": self.preview_power.value(),
+            "subtitle_offset_sec": self.preview_sub_offset.value(),
+            "subtitle_timing_scale": self.preview_timing_scale.value(),
+            "ai_translation_enabled": self.ai_enabled.isChecked(),
+            "ai_translation_base_url": self.ai_base_url.text().strip(),
+            "ai_translation_api_key": self.ai_api_key.text(),
+            "ai_translation_model": self.ai_model.text().strip(),
+            "tts_preview_text": self.voice_text.toPlainText(),
+            "dub_preset_voice": self.config.get("dub_preset_voice", ""),
+            "timeline_snap": self.timeline_editor.snap_chk.isChecked(),
+            "timeline_ripple": self.timeline_editor.ripple_chk.isChecked(),
+            "timeline_show_sub": self.timeline_editor.show_sub_chk.isChecked(),
+        }
+        self.config.update(values)
+        save_app_config(values)
+
+    def closeEvent(self, event) -> None:
+        if self._settings_timer.isActive():
+            self._save_settings()
+        super().closeEvent(event)
 
     def _on_timeline_subtitle_style_edited(self, font_size: int, margin_px: int) -> None:
         """Đổi lên/xuống hoặc cỡ chữ ở tab Chỉnh lồng tiếng -> cập nhật ô tab Xem trước (và config qua valueChanged)."""

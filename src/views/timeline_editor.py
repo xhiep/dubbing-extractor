@@ -724,12 +724,13 @@ class TimelineEditor(QWidget):
         mix_bar.setSpacing(6)
         chk_qss = "QCheckBox { font-size:11px; spacing:5px; } QCheckBox::indicator { width:16px; height:16px; border-radius:5px; }"
         self.snap_chk = QCheckBox("Snap")
-        self.snap_chk.setChecked(True)
+        self.snap_chk.setChecked(bool(self.config.get("timeline_snap", True)))
         self.snap_chk.setStyleSheet(chk_qss)
         self.snap_chk.toggled.connect(lambda v: setattr(self.canvas, "snap_enabled", v))
         mix_bar.addWidget(self.snap_chk)
 
         self.ripple_chk = QCheckBox("Ripple")
+        self.ripple_chk.setChecked(bool(self.config.get("timeline_ripple", False)))
         self.ripple_chk.setStyleSheet(chk_qss)
         mix_bar.addWidget(self.ripple_chk)
 
@@ -866,7 +867,7 @@ class TimelineEditor(QWidget):
 
         self.show_sub_chk = QCheckBox("Hiện phụ đề")
         self.show_sub_chk.setAccessibleName("Hiện phụ đề trên video")
-        self.show_sub_chk.setChecked(True)
+        self.show_sub_chk.setChecked(bool(self.config.get("timeline_show_sub", True)))
         self.show_sub_chk.toggled.connect(lambda _v: self._update_sub_overlay(self.playback.playhead_ms))
 
         form.addRow("Bắt đầu (s)", self.start_spin)
@@ -967,6 +968,7 @@ class TimelineEditor(QWidget):
         bottom_l.setSpacing(4)
 
         self.canvas = TimelineCanvas()
+        self.canvas.snap_enabled = self.snap_chk.isChecked()
         self.canvas.setAccessibleName("Canvas timeline đa track")
         bottom_l.addWidget(self.canvas, 1)
 
