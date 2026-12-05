@@ -25,7 +25,7 @@
 - [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ: F1 DONE; F2 hoãn (không tái hiện được)
 - [x] H. Dịch thủ công bằng Gemini khi Google 429 (H1a, H1b, H2 DONE, đã test tay trên Windows)
 - [ ] I. Prompt dịch AI: xưng hô đúng ngữ cảnh + văn phong tiếng Việt (code + test Linux xong; còn chủ repo chạy với Gemini thật)
-- [ ] J. Nhận diện sub gốc chuẩn để làm mờ đúng — J0 DONE (Linux + Windows, 2026-12-05); J1–J6 chưa code
+- [ ] J. Che sub gốc — ĐỔI HƯỚNG 2026-12-05: dải chỉnh tay ngang full, suốt video; code xong (Linux), chờ Windows. Xem 'Bước tiếp theo'
 - [ ] K. Tab Chỉnh lồng tiếng: chỉnh lên/xuống sub Việt, khớp video xuất — K1, K2, K3, K6, K-e DONE (Linux, chờ Windows); K5 làm một phần; còn K4, phần còn lại của K5, K7 (tùy chọn)
 
 - [ ] K1+K3 (một phần của K; K1 test đã pass Windows 32/32, K3 DONE Linux chờ Windows). DONE ở Linux 2026-12-05 (K1a `169a76d`, K1b `ae4acdc` trong patch; chờ Windows): overlay tab Chỉnh lồng tiếng tính lề/cỡ chữ theo kích thước video GỐC. K2–K7 chưa làm
@@ -108,7 +108,7 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 - [x] Chạy thử prompt `huong_dan_cho_AI.txt` bằng một AI độc lập (KHÔNG phải Gemini) trên 6 câu mẫu tự soạn (chạy trước I1b): `import_translation` nhận đủ 6 dòng; xưng hô mẹ/con, "cả nhà ơi", Vương Vĩ, "mười tệ" đúng
 - [ ] Chủ repo chạy với Gemini thật trên file 109 dòng: điền mục BỐI CẢNH VIDEO → dán prompt + JSON → "Nhập bản đã sửa" nhận file → nghe thử lồng tiếng
 
-### J. Nhận diện sub gốc chuẩn để làm mờ đúng (yêu cầu 2026-12-05) — MỚI CÓ PLAN, CHƯA CODE
+### J. Nhận diện sub gốc chuẩn để làm mờ đúng (yêu cầu 2026-12-05) — ĐÃ ĐỔI HƯỚNG, plan J1–J6 dưới đây KHÔNG còn làm (xem 'Bước tiếp theo')
 Yêu cầu của chủ repo: app nhận diện sub gốc chuẩn hơn để vùng làm mờ trùng đúng chỗ + đúng lúc chữ sub gốc hiện trong video.
 Nhánh: `feature/ai-translate-timeline-rework`. File liên quan: `src/modules/workflow.py` (`step4_cover`, `_retime_cover_events`, `_apply_subtitle_timing`), `src/modules/video_processing/subtitle_detector.py` (`detect_sub_events`, `_analyze_sub_band`, `_merge_sub_events`), `src/modules/video_processing/video_encoder.py` (`render_clean_video`, `_build_blur_filter`, `_blur_zone_filter`, `_build_enable_expr`, `_MAX_BETWEEN_TERMS=60`).
 
@@ -203,18 +203,13 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
-**CẬP NHẬT 2026-12-05 (phiên đo hướng "mờ theo timeline sub Việt", nền `924c005`). Chưa sửa code. Mục này thay các khối bên dưới ở điểm trùng.**
-1. Chủ repo đề xuất: bỏ hướng dò thời gian sub gốc, làm mờ theo timeline của text sub Việt. CHỜ chủ repo duyệt plan ở mục 3 trước khi code.
-2. Code hiện tại ĐÃ lấy thời gian từ `segs_vi` (`workflow.py::_retime_cover_events`). Đo bằng ffmpeg 6.1.1 thật (Linux, nền sọc tĩnh, gọi `_apply_subtitle_timing` + `_retime_cover_events` + `render_clean_video`, câu 8–12s, dải truyền tay, KHÔNG chạy detector):
-   - speed 1.0, offset 0: mờ đúng.
-   - speed 1.25: giây gốc 7 bị mờ, giây gốc 11 không mờ → LỖI (`enable` chạy trên thời gian gốc, trước `setpts`).
-   - offset +2s: mờ giây gốc 10–14, tức đi theo sub Việt, không theo sub gốc (đúng/sai tùy ý chủ repo).
-   - 68 câu (>60 khoảng): mờ cả video → LỖI (`video_encoder.py::_build_enable_expr` trả None).
-   - Detector không ra dải nào: `_retime_cover_events` trả [] → không che gì.
-3. Plan đề xuất (thay J1; J3, J4 hoãn):
-   - J1': `workflow.py::step4_cover` / `_retime_cover_events` đổi thời gian sub Việt về thời gian video gốc (`start*video_speed`, `end*video_speed`). Test ffmpeg thật speed 1.0 và 1.25 viết trước, mutation check. Commit `[J1]`.
-   - J2: `video_encoder.py::_build_enable_expr`, `_build_blur_filter`, `_build_blackbar_filter` bỏ nhánh mờ cả video; chia khoảng thành nhiều tầng filter. Test 150 khoảng. Commit `[J2]`.
-4. Câu hỏi đang chờ: (a) khi `subtitle_offset_sec != 0`, mờ theo sub Việt (mặc định đề xuất) hay theo giọng gốc; (b) vị trí dải mờ: giữ detector (mặc định) hay chỉnh tay.
+**CẬP NHẬT 2026-12-05 (phiên dải che chỉnh tay). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. Quyết định của chủ repo (thay mọi plan J1–J6 cũ): dải che NGANG FULL, đặt vừa khít sub gốc, che SUỐT CẢ VIDEO. Chỉ chỉnh vị trí lên/xuống và độ cao. Không dò tự động, không canh theo thời gian sub.
+2. DONE ở Linux (CHƯA chạy Windows): `[J1]` `utils/cover_band.py`, `workflow.step4_cover`, `video_encoder.render_clean_video`, 2 ô 'Dải mờ cách đáy' / 'Độ cao dải mờ' (%), config `cover_band_bottom_pct` / `cover_band_height_pct` (mặc định 5 / 14); `[J2]` giữ `video_goc.*` trong thư mục output, 'Xem vùng che' dựng trên video gốc. Test `tests/test_cover_band.py`, `tests/test_preview_original.py`.
+3. CHƯA kiểm chứng: mọi thứ thuộc giao diện Qt (môi trường này không có PySide6). Chủ repo chạy trên Windows: `venv\Scripts\python.exe -m unittest tests.test_cover_band tests.test_preview_original tests.test_edit_video_tab tests.test_settings_persist tests.test_qt_app tests.test_review_before_dub`, rồi mở app: xử lý 1 video -> 'Xem vùng che' -> chỉnh 2 ô cho khít -> Xử lý lại -> xem video xuất.
+4. Hạn chế: sau một lần chạy xong, đổi dải phải bấm Xử lý và chạy lại TỪ ĐẦU. Đề xuất (chưa được duyệt, chưa code): nút 'Che lại' chỉ chạy lại bước 4–6 từ `video_goc`.
+5. Chưa đổi: vị trí sub Việt vẫn tính theo công thức cũ từ mép dưới dải (đơn vị libass), có thể không nằm giữa dải; chỉnh bằng 'Lệch vị trí phụ đề'. `subtitle_detector.py` và test J0 còn nguyên nhưng pipeline không dùng nữa.
+6. Test Linux phiên này: 222 test, 23 lỗi trùng mốc trước khi sửa (thiếu PySide6, ffmpeg 6.1).
 
 **CẬP NHẬT 2026-12-05 (phiên J0, nền `eed0083`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 0. (cập nhật sau) Windows ĐÃ chạy 18/18 test OK và số đo mốc đã ghi ở 'Số đo MỐC J0 trên Windows' (mục J) — việc 'chạy trên Windows và gửi bảng' ở mục 1 bên dưới ĐÃ XONG, không cần làm lại. Ghi chú: `git am` các patch J0 áp dụng lệch thứ tự (J0d trước J0b/J0c) — nội dung đúng, không cần sửa.
@@ -366,6 +361,7 @@ Cần để ý:
 Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 5 file import `winsound` (test_all_tabs_ui, test_machine_status, test_qt_app, test_timeline_editor_ui, test_vocal_isolator). 3 test trong test_timeline_media.py fail sẵn trên main ở môi trường này. ffmpeg 6.1 ở đây không hiểu `-/filter_complex` (`_build_dub_track`); muốn render thật phải đổi tạm thành `-filter_complex_script` trong script test, không sửa code.
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
+📝 Chốt cách người dùng muốn che (chỉnh tay, suốt video) trước khi cải tiến thuật toán dò: cách đơn giản đã bỏ được cả ba lỗi đo được (lệch khi đổi tốc độ, mờ cả video khi >60 câu, không che khi dò hụt). Công cụ canh vị trí phải xem trên video CHƯA che. Lệnh shell không được chờ stdin (`cat >` không có đầu vào làm treo 10 phút).
 📝 Dữ liệu đáp án phải được kiểm chứng trước khi dùng làm thước đo: lần dựng đầu cho dải chữ 'trên' nằm giữa khung (force_style `Alignment=8` ra giữa, phải dùng 6 theo hệ SSA cũ của ffmpeg) và video dọc bị ngắt 3 dòng vì cỡ chữ theo h/288 quá to; `build_case` giờ chặn đáp án sai vị trí/số dòng. Filter `gradients` không nhận `speed=0` (tối thiểu 1e-5). Mutant sống sót phải được ghi là 'tương đương' chỉ khi giải thích được vì sao (ở đây bước gộp thứ hai bù lại), không được lờ đi. Connector GitHub chỉ-đọc báo 403 khi ghi: kiểm tra quyền ghi sớm, và `git am` phải dùng `--keep-non-patch` để giữ tiền tố `[J0x]`.
 📝 `QTimer.singleShot` trong `__init__` của cửa sổ vẫn chạy ở test sau (deleteLater không được processEvents xử lý) và đọc `output/` thật; lỗi chỉ lộ trên máy có video thật trong `output/`.
 📝 Test Linux nên chạy bằng FFmpeg 7 (`pip install imageio-ffmpeg`, symlink thành `ffmpeg` đầu PATH): 4 lỗi 'môi trường cũ' biến mất, đường xuất thật được kiểm chứng. Thêm thuộc tính mới vào `export()` phải chạy cả bộ test vì fixture dùng project giả `object()`.
