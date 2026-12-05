@@ -9,7 +9,6 @@ import numpy as np
 from PIL import Image
 
 from src.modules import workflow
-from src.utils.inpaint_regions import Box
 
 FF = shutil.which("ffmpeg")
 W, H, FPS, FRAMES = 320, 180, 10, 12
