@@ -5,6 +5,7 @@
 > - Phần D (dọn UI chết) → nhánh riêng `chore/cleanup-dead-ui`, KHÔNG gộp chung với A/B/C
 > - Account/phiên mới: LUÔN `git checkout <đúng nhánh>` + `git pull` TRƯỚC khi đọc tiếp file này
 > - KHÔNG merge `feature/ai-translate-timeline-rework` vào `main` cho tới khi A, B, C đều DONE và pass hết mục "Test end-to-end cuối cùng" bên dưới
+> - 2026-12-05: nhánh feature đã vào `main` (PR #4, trước khi chạy end-to-end). Sau đó nhánh feature được fast-forward lên `main` (c179e49) rồi làm phần I trên nhánh feature; phần I CHƯA vào `main`.
 
 > Quy tắc dùng file này:
 > - Cuối MỖI phiên code (nhất là khi sắp hết token), BẮT BUỘC cập nhật file này trước khi dừng.
@@ -19,6 +20,7 @@
 - [ ] E. Xuất/nhập bản dịch + sửa UI + không gộp câu (chỉ còn E1 chờ Windows)
 - [ ] F. Lỗi tab Chỉnh lồng tiếng hiện video cũ: F1 DONE; F2 hoãn (không tái hiện được)
 - [x] H. Dịch thủ công bằng Gemini khi Google 429 (H1a, H1b, H2 DONE, đã test tay trên Windows)
+- [ ] I. Prompt dịch AI: xưng hô đúng ngữ cảnh + văn phong tiếng Việt (code + test Linux xong; còn chủ repo chạy với Gemini thật)
 
 ## Chi tiết từng phần
 
@@ -83,6 +85,15 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 - 21 test của F1+H1 PASS trên Linux (2026-12-05).
 - [x] H2. Nối vào UI (commit "[H2]"): card "Dịch thủ công bằng AI ngoài (Gemini)" ở tab Xử lý, `qt_app.py::_manual_export` / `_manual_import`, hiện trong `_failed` khi `has_pending_source`, ẩn khi `_start`; test `tests/test_manual_translation_ui.py` 7 pass (Linux offscreen, mutation check bỏ `manual_panel.show()` → 2 test fail). Toàn bộ test: 196, vẫn đúng 5 lỗi môi trường cũ. Chủ repo đã bấm tay trên Windows (2026-12-05): chạy ổn.
 
+### I. Prompt dịch AI — xưng hô + văn phong tiếng Việt (2026-12-05)
+- [x] I1. `src/utils/translation_style.py::VIETNAMESE_STYLE_RULES` (luật dùng chung); `translation_io.py::_GUIDE` + `guide_text()` (`huong_dan_cho_AI.txt`): mục BỐI CẢNH VIDEO, chốt bảng xưng hô trước khi sửa, rà soát lại — 06d2377
+- [x] I2. `translation_io.py::_MANUAL_PROMPT` / `manual_prompt_text` (`prompt_gemini_dich.txt`) dùng cùng bộ luật — 0919017
+- [x] I3. `translator.py::_build_ai_system_prompt`: chèn bộ luật khi ngôn ngữ đích bắt đầu bằng "vi"; giữ xưng hô theo phần ngữ cảnh câu trước; định dạng JSON vẫn ở cuối — 054c6ab
+- [x] I1b. `DUBBING_FIT_RULES`: giới hạn ~4 tiếng/giây chỉ là mức tham khảo, không được làm câu cụt; nói rõ cách trả tiếp khi bị cắt — 83b4693
+- [x] Test (Linux offscreen, 2026-12-05): `tests/test_translation_prompts.py` 6 pass; toàn bộ 202 test, tập lỗi trùng mốc trước khi sửa (5 lỗi môi trường); pyflakes sạch trên các file sửa
+- [x] Chạy thử prompt `huong_dan_cho_AI.txt` bằng một AI độc lập (KHÔNG phải Gemini) trên 6 câu mẫu tự soạn (chạy trước I1b): `import_translation` nhận đủ 6 dòng; xưng hô mẹ/con, "cả nhà ơi", Vương Vĩ, "mười tệ" đúng
+- [ ] Chủ repo chạy với Gemini thật trên file 109 dòng: điền mục BỐI CẢNH VIDEO → dán prompt + JSON → "Nhập bản đã sửa" nhận file → nghe thử lồng tiếng
+
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
 - [ ] Chạy lại với review_before_dub=False → xác nhận chạy 1 lèo không dừng
@@ -91,6 +102,17 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên làm phần I, nhánh `feature/ai-translate-timeline-rework`). Chỉ mục này là việc hiện hành; phần "Ghi chép cũ" bên dưới là lịch sử.**
+1. Phần I: code xong, KHÔNG còn code dở. Chủ repo: `git checkout feature/ai-translate-timeline-rework` + `git pull`, chạy `venv\Scripts\python.exe -m unittest tests.test_translation_prompts tests.test_translation_io tests.test_manual_translation`, rồi mở app bấm "Xuất file để dịch" lại để sinh `huong_dan_cho_AI.txt` mới và thử Gemini thật (dòng cuối của mục I). Ổn thì tick I và tạo PR vào `main`.
+2. Chủ repo chạy bù 5 mục "Test end-to-end cuối cùng" trên Windows (feature + chore đã vào `main` khi chưa test).
+3. D7 (việc code kế tiếp, cần trình plan trước, làm ở nhánh mới tách từ `main`, KHÔNG trên nhánh feature): `src/components/machine_status.py` dòng 4 `import tkinter`, dòng 31 `class MachineStatusPanel(tk.Frame)` (`qt_app.py` chỉ dùng `collect_machine_status`); `src/helpers/preview_helpers.py` dòng 4 `import tkinter as tk` (còn được `qt_app.py` và `views/timeline_editor.py` import, phải xem hàm nào dùng `tk`); tài liệu `CLAUDE.md` dòng 26, `AGENTS.md` dòng 65.
+4. F2: HOÃN, chỉ làm nếu tái hiện được lỗi (plan F2a–F2c ở mục F).
+5. Ý tưởng chưa được yêu cầu, chưa làm: đường API chỉ gửi 4 câu ngữ cảnh trước giữa các batch (`translator.py::_translate_batch`), tăng lên có thể giữ xưng hô ổn hơn; `import_translation` chưa chặn chữ Hán còn sót như `import_manual_translation`.
+
+Test trên Linux: `PYTHONPATH=<thư mục chứa sitecustomize.py stub các module thiếu: torch, torchaudio, whisper, cv2, yt_dlp, winsound, tkinter>:. QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -t .` (cần `pip install PySide6==6.8.3 numpy pillow requests psutil`). Mốc: 202 test, 5 lỗi môi trường (`test_all_tabs_ui::test_tab3...`, `test_timeline_media` x3 do ffmpeg 6.1 `-/filter_complex`, `test_qt_app::test_open_output...`).
+
+### Ghi chép cũ (lịch sử, KHÔNG phải việc tiếp theo)
 
 **CẬP NHẬT 2026-12-05 (phiên Linux, nhánh `feature/ai-translate-timeline-rework`):**
 1. F1: DONE (chủ repo test OK trên Windows 2026-12-05).
@@ -147,6 +169,7 @@ Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 
 
 ## Lesson learned (dồn lại theo thời gian, mới nhất lên đầu)
 <!-- 📝 ... -->
+📝 Luật dùng cho nhiều prompt phải nằm ở một hằng số chung (`translation_style.py`), không chép tay vào từng prompt. Prompt cũng phải được chạy thử: lần chạy bằng AI độc lập cho thấy giới hạn độ dài cứng làm AI cắt cả giới từ. Đầu phiên phải so PROGRESS.md của nhánh feature với `main`: ở đây `main` mới hơn, đọc riêng nhánh feature sẽ làm nhầm F2 đã hoãn.
 📝 Mục "Bước tiếp theo" phải được cập nhật ngay khi thêm phần mới (E đã thêm nhưng mục này vẫn trỏ sang D). Test hành vi gộp câu cần dữ liệu đủ sát nhau để cách gộp cũ thật sự gộp, nếu không test không chứng minh được gì. Test Qt chạy được trên Linux offscreen bằng cách stub `winsound/torch/whisper/cv2/yt_dlp/tkinter` qua `sitecustomize.py` đặt ngoài repo.
 📝 Bảng review: hàm thuần `review_table.py` giữ nguyên giá trị gốc khi ô không bị sửa (ngưỡng > nửa ms, vì ô hiển thị `mm:ss.mmm`), nên mở bảng rồi bấm Tiếp tục không làm lệch timing. Khi `_continue_after_review` bắt đầu gọi `workflow.save_reviewed_segments`, test cũ phải patch `src.qt_app.save_reviewed_segments`. Chạy test Qt phải dùng Python của `venv` (Python hệ thống không có PySide6).
 📝 `process_video` đã có checkpoint theo bước (kèm `segs_vi` dạng JSON) → điểm dừng review chỉ cần 1 cờ `stop_after_translate` + 2 hàm đọc/ghi checkpoint, không cần tách pipeline. Test `process_video` phải patch `_log_runtime_memory`/`release_tts_resources` để không phụ thuộc torch/psutil. Test UI: ô giọng (`voice`) rỗng sẽ làm `_start` thoát sớm — phải `setCurrentText` trước.
