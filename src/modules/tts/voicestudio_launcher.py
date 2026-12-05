@@ -262,3 +262,16 @@ def ensure_voicestudio(
                 log(f"->  Dang cho VoiceStudio... {clock() - started:.0f}s")
                 next_report += 10
         raise RuntimeError(f"VoiceStudio khong san sang sau {timeout:.0f}s tai {api_base}.")
+
+
+def ensure_from_settings(api_base: str = DEFAULT_API_BASE, log_cb: Optional[Callable[[str], None]] = None) -> None:
+    """ensure_voicestudio theo thiết lập đã lưu (đường dẫn exe, bật/tắt tự khởi động)."""
+    from ...config import load_app_config
+
+    settings = load_app_config()
+    ensure_voicestudio(
+        api_base or DEFAULT_API_BASE,
+        executable=str(settings.get("voicestudio_path", "") or ""),
+        autostart=bool(settings.get("voicestudio_autostart", True)),
+        log_cb=log_cb,
+    )

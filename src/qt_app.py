@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 from .components.machine_status import GpuSampler, collect_machine_status
 from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
+from .modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
 from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
@@ -186,6 +187,7 @@ class VoicePreviewWorker(QObject):
         try:
             target = Path(__file__).resolve().parent.parent / "output" / "_preview_cache" / "qt_voice_preview.wav"
             target.parent.mkdir(parents=True, exist_ok=True)
+            ensure_voicestudio_ready("http://127.0.0.1:3900")
             synthesize_voicestudio_speech(
                 text=self.text, out_path=target, mode="preset", engine_mode="voicestudio",
                 remote_api_base="http://127.0.0.1:3900", preset_voice=self.voice,

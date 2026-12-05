@@ -50,7 +50,6 @@ from ..utils.timeline_locator import locate_dub_timeline
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
-    is_voicestudio_available,
     list_preset_voices,
     synthesize_speech as synthesize_voicestudio_speech,
 )
@@ -73,6 +72,7 @@ from ..timeline.commands import (
 )
 from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
 from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
+from ..modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
     SPEED_MAX_SAFE,
@@ -514,8 +514,7 @@ class RegenerateVoiceWorker(QObject):
             out_path = self.dub_dir / out_name
             api_base = str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
             voice = str(self.config.get("dub_preset_voice", "") or "")
-            if not is_voicestudio_available(api_base):
-                raise RuntimeError(f"VoiceStudio chưa sẵn sàng tại {api_base}")
+            ensure_voicestudio_ready(api_base)
             if not voice:
                 voices = list_preset_voices(api_base)
                 voice = voices[0] if voices else ""

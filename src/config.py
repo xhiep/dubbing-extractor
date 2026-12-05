@@ -73,6 +73,8 @@ APP_CONFIG_DEFAULTS = {
     "dub_mode": "preset",
     "dub_backend_mode": "voicestudio",
     "dub_remote_api_base": "http://127.0.0.1:3900",
+    "voicestudio_autostart": True,
+    "voicestudio_path": "",
     "dub_preset_voice": "",
     "dub_ref_audio": "",
     "dub_ref_text": "Day la mau giong de clone.",

@@ -22,6 +22,7 @@ from ..utils.render_preview import keep_original_video
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
+from .tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
@@ -584,6 +585,10 @@ def step7_dub(
     """
     _log = _make_log(log_cb)
     _log("\n" + "="*52 + "\n  BƯỚC 7: LỒNG TIẾNG TIẾNG VIỆT\n" + "="*52)
+
+    # Cùng quy tắc chọn địa chỉ với render_dubbed_outputs.
+    api_base = dub_remote_api_base if "3900" in (dub_remote_api_base or "") else ""
+    ensure_voicestudio_ready(api_base, log_cb)
 
     dubbed = render_dubbed_outputs(
         Path(video_source),
