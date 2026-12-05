@@ -17,6 +17,7 @@ import numpy as np
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from ..transcription.srt_generator import write_srt
 from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
+from ...utils.timeline_locator import PARTIAL_FILENAME
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -516,7 +517,7 @@ def _legacy_tts_files(dub_dir: Path) -> dict[str, Path]:
     return found
 
 
-PARTIAL_TIMELINE_NAME = "dub_timeline.partial.json"
+PARTIAL_TIMELINE_NAME = PARTIAL_FILENAME  # tab Biên tập đọc đúng tên này (utils/timeline_locator.py)
 DEFAULT_PARTIAL_EVERY = 50
 
 
