@@ -51,8 +51,6 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "band_bottom_pct": values["cover_band_bottom_pct"],
         "band_height_pct": values["cover_band_height_pct"],
         "blur_power": values["blur_power"],
-        "logo_box_pct": logo_box_from_values(values),
-        "propainter_dir": values.get("propainter_dir") or None,
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
@@ -60,15 +58,6 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
         "dub_mix_mode": "tat_goc",
     }
-
-
-def logo_box_from_values(values: dict[str, Any]) -> tuple[float, float, float, float] | None:
-    """(x%, y%, rộng%, cao%) của logo cần xoá bằng ProPainter; None khi tính năng đang tắt."""
-    if not values.get("logo_remove_enabled"):
-        return None
-    return tuple(float(values.get(key, default)) for key, default in (
-        ("logo_box_x_pct", 78.0), ("logo_box_y_pct", 2.0), ("logo_box_w_pct", 20.0), ("logo_box_h_pct", 8.0),
-    ))
 
 
 def should_stop_for_review(enable_dub: bool, review_before_dub: bool) -> bool:
@@ -314,10 +303,9 @@ class StudioWindow(QMainWindow):
             self.speed, self.preview_font_scale, self.preview_font_size, self.preview_margin,
             self.preview_chars, self.preview_band_bottom, self.preview_band_height, self.preview_power,
             self.preview_sub_offset, self.preview_timing_scale,
-            self.logo_x, self.logo_y, self.logo_w, self.logo_h,
         )]
         signals += [w.toggled for w in (
-            self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled, self.logo_check,
+            self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled,
             editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
         signals += [w.currentIndexChanged for w in (self.model, self.cover)]
@@ -363,21 +351,8 @@ class StudioWindow(QMainWindow):
             "timeline_ripple": self.timeline_editor.ripple_chk.isChecked(),
             "timeline_show_sub": self.timeline_editor.show_sub_chk.isChecked(),
         }
-        values.update(self._logo_values())
         self.config.update(values)
         save_app_config(values)
-
-    def _logo_values(self) -> dict[str, Any]:
-        return {
-            "logo_remove_enabled": self.logo_check.isChecked(),
-            "logo_box_x_pct": self.logo_x.value(), "logo_box_y_pct": self.logo_y.value(),
-            "logo_box_w_pct": self.logo_w.value(), "logo_box_h_pct": self.logo_h.value(),
-            "propainter_dir": self.config.get("propainter_dir", "tools/ProPainter"),
-        }
-
-    def _logo_pct(self) -> tuple[float, float, float, float] | None:
-        """Ô logo (%) cho khung xem trước; None khi chưa bật xoá logo."""
-        return logo_box_from_values(self._logo_values())
 
     def closeEvent(self, event) -> None:
         if self._settings_timer.isActive():
@@ -491,7 +466,6 @@ class StudioWindow(QMainWindow):
         self.cover.addItem("Làm mờ phụ đề gốc", "blur")
         self.cover.addItem("Thanh đen", "blackbar")
         self.cover.addItem("Giữ phụ đề gốc", "none")
-        self.cover.addItem("Xoá sub gốc bằng ProPainter (rất chậm)", "propainter")
         self.cover.setCurrentIndex(max(0, self.cover.findData(self.config.get("cover_mode", "blur"))))
         self.speed = QDoubleSpinBox()
         self.speed.setRange(0.25, 4.0)
@@ -726,29 +700,6 @@ class StudioWindow(QMainWindow):
         ):
             form.addRow(name, widget)
         layout.addLayout(form)
-
-        self.logo_check = QCheckBox("Xoá logo bằng ProPainter (chậm, cần cài)")
-        self.logo_check.setToolTip(
-            "Chạy trước bước che sub, chỉ trên ô nhỏ quanh logo để vừa VRAM. "
-            "Cài bằng scripts\\install_propainter.ps1. Chỉ dùng cho video của bạn hoặc đã được chủ kênh đồng ý.")
-        self.logo_check.setChecked(bool(self.config.get("logo_remove_enabled", False)))
-        self.logo_x = double_spin(0.0, 100.0, 0.5, "logo_box_x_pct", 78.0)
-        self.logo_y = double_spin(0.0, 100.0, 0.5, "logo_box_y_pct", 2.0)
-        self.logo_w = double_spin(1.0, 100.0, 0.5, "logo_box_w_pct", 20.0)
-        self.logo_h = double_spin(1.0, 100.0, 0.5, "logo_box_h_pct", 8.0)
-        logo_form = QFormLayout()
-        logo_form.setSpacing(6)
-        logo_form.setRowWrapPolicy(QFormLayout.WrapLongRows)
-        for name, spin in (("Logo cách trái", self.logo_x), ("Logo cách trên", self.logo_y),
-                           ("Logo rộng", self.logo_w), ("Logo cao", self.logo_h)):
-            spin.setDecimals(1)
-            spin.setSuffix(" %")
-            spin.setEnabled(self.logo_check.isChecked())
-            logo_form.addRow(name, spin)
-        self.logo_check.toggled.connect(
-            lambda on: [s.setEnabled(on) for s in (self.logo_x, self.logo_y, self.logo_w, self.logo_h)])
-        layout.addWidget(self.logo_check)
-        layout.addLayout(logo_form)
         self.open_preview_button = QPushButton("Xem vùng che")
         self.open_preview_button.setObjectName("secondaryButton")
         self.open_preview_button.setToolTip("Khung FFmpeg kèm vùng che và SRT gốc; dùng được cả khi video không lồng tiếng.")
@@ -762,10 +713,8 @@ class StudioWindow(QMainWindow):
         self._build_preview_dialog()
         for widget in (self.preview_font_scale, self.preview_font_size, self.preview_chars, self.preview_band_bottom,
                        self.preview_band_height, self.preview_power, self.preview_sub_offset,
-                       self.preview_timing_scale, self.preview_margin,
-                       self.logo_x, self.logo_y, self.logo_w, self.logo_h):
+                       self.preview_timing_scale, self.preview_margin):
             widget.valueChanged.connect(self._refresh_open_preview)
-        self.logo_check.toggled.connect(self._refresh_open_preview)
         return section
 
     def _build_preview_dialog(self) -> None:
@@ -917,7 +866,6 @@ class StudioWindow(QMainWindow):
             "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
         }
-        values.update(self._logo_values())
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
             self.status.setText("Nhập nguồn video và chọn giọng khi bật lồng tiếng.")
             return
@@ -1146,7 +1094,6 @@ class StudioWindow(QMainWindow):
                 self._preview_caption(subtitle_time(self.preview_video, self.preview_time.value() / 10, self.preview_meta)),
                 self.cover.currentData(),
                 self.preview_band_bottom.value(), self.preview_band_height.value(), self.preview_power.value(),
-                logo_pct=self._logo_pct(),
             )
             pixmap = QPixmap(str(frame))
             self.preview_image.setPixmap(pixmap.scaled(

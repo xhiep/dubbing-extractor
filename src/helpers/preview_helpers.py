@@ -3,12 +3,11 @@ import json
 import subprocess
 import tkinter as tk
 from pathlib import Path
-from typing import Optional, Sequence
+from typing import Optional
 
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
 from src.utils.cover_band import band_from_percent
-from src.utils.inpaint_regions import box_from_percent
 
 
 def format_duration(seconds: float) -> str:
@@ -112,13 +111,8 @@ def render_local_preview_composite(
     band_bottom_pct: float,
     band_height_pct: float,
     blur_power: int,
-    logo_pct: Optional[Sequence[float]] = None,
 ) -> Path:
-    """Render local preview with subtitle overlay and cover effects.
-
-    ProPainter không chạy được trong khung xem trước, nên ô logo (``logo_pct``) và dải sub của chế độ
-    ``propainter`` chỉ được vẽ khung viền để canh vị trí.
-    """
+    """Render local preview with subtitle overlay and cover effects."""
     preview_dir = output_dir / "_preview_cache"
     preview_dir.mkdir(parents=True, exist_ok=True)
     out_path = preview_dir / "local_preview_rendered.png"
@@ -164,17 +158,6 @@ def render_local_preview_composite(
                 f"{current_label}drawbox=x=0:y={top_y}:w=iw:h={band_h}:color=black:t=fill[covered]"
             )
             current_label = "[covered]"
-
-    outlines = []
-    if cover_mode == "propainter":
-        top_y, bottom_y = band_from_percent(src_h, band_bottom_pct, band_height_pct)
-        outlines.append(f"drawbox=x=0:y={top_y}:w=iw:h={max(2, bottom_y - top_y + 1)}:color=orange@0.95:t=3")
-    if logo_pct is not None:
-        box = box_from_percent(src_w, src_h, *[float(v) for v in logo_pct])
-        outlines.append(f"drawbox=x={box.x}:y={box.y}:w={box.w}:h={box.h}:color=red@0.95:t=3")
-    if outlines:
-        filter_parts.append(f"{current_label}{','.join(outlines)}[outlined]")
-        current_label = "[outlined]"
 
     filter_parts.append(
         f"{current_label}subtitles='{escape_sub_path(srt_path)}':force_style='{style}',scale=480:-1[out]"

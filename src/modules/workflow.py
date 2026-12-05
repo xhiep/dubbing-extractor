@@ -20,13 +20,12 @@ from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import render_clean_video
 from ..utils.render_preview import keep_original_video
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent
-from ..utils.logo_removal import build_removal_boxes, resolve_propainter_dir, resolve_propainter_workers
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
 from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
-from ..config import config, load_app_config
+from ..config import config
 
 
 _CHECKPOINT_NAME = "pipeline_checkpoint.json"
@@ -303,16 +302,6 @@ def step3_translate(
     return segs_vi or []
 
 
-def _propainter_workers_from_config() -> int:
-    return resolve_propainter_workers(load_app_config().get("propainter_workers"))
-
-
-def _make_propainter_runner(propainter_dir, log_cb):
-    from .video_processing.propainter_runner import ProPainterRunner
-    return ProPainterRunner(
-        resolve_propainter_dir(propainter_dir), log_cb=log_cb, workers=_propainter_workers_from_config())
-
-
 def step4_cover(
     raw_video: str,
     out_dir: str,
@@ -322,9 +311,6 @@ def step4_cover(
     log_cb: Optional[Callable[[str], None]] = None,
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
-    logo_box_pct: Optional[tuple] = None,
-    propainter_dir: Optional[str] = None,
-    inpaint_runner: Optional[Callable[..., None]] = None,
 ) -> Dict[str, Any]:
     """Cover original subtitles and render clean video.
 
@@ -340,9 +326,6 @@ def step4_cover(
         log_cb: Optional callback function for logging progress
         band_bottom_pct: Gap between the band and the bottom edge, % of height
         band_height_pct: Band height, % of video height
-        logo_box_pct: (x%, y%, w%, h%) of a logo to remove with ProPainter, or None
-        propainter_dir: ProPainter folder (default tools/ProPainter)
-        inpaint_runner: Replaces the real ProPainter runner (tests only)
 
     Returns:
         Dictionary containing:
@@ -355,7 +338,7 @@ def step4_cover(
     _log = _make_log(log_cb)
     _log("\n" + "="*52 + "\n  BƯỚC 4: CHE PHỤ ĐỀ GỐC\n" + "="*52)
 
-    valid_modes = ["none", "blur", "blackbar", "propainter"]
+    valid_modes = ["none", "blur", "blackbar"]
     if cover_mode not in valid_modes:
         cover_mode = "blur"
 
@@ -363,63 +346,18 @@ def step4_cover(
     out_dir_path = Path(out_dir)
     final_video = out_dir_path / "video_ready.mp4"
 
-    w, h = get_dims(raw_video_path)
+    _, h = get_dims(raw_video_path)
+    band = None if cover_mode == "none" else band_from_percent(h, band_bottom_pct, band_height_pct)
 
-    # ProPainter (tuỳ chọn, chậm): xoá logo và/hoặc dải sub rồi mới che/đổi tốc độ.
-    # Lỗi ở đây KHÔNG làm hỏng cả lượt xử lý: cảnh báo rồi chạy tiếp như chưa xoá.
-    inpaint_band = cover_mode == "propainter"
-    boxes = build_removal_boxes(
-        w, h, logo_pct=logo_box_pct,
-        band_bottom_pct=band_bottom_pct if inpaint_band else None,
-        band_height_pct=band_height_pct if inpaint_band else None,
+    cover_meta = render_clean_video(
+        raw_video_path,
+        final_video,
+        cover_mode,
+        band,
+        log_cb,
+        blur_power=blur_power,
+        video_speed=video_speed,
     )
-    render_src = raw_video_path
-    inpainted_tmp = None
-    if boxes:
-        inpainted_tmp = out_dir_path / "_inpaint_tmp.mp4"
-        try:
-            runner = inpaint_runner
-            if runner is None:
-                runner = _make_propainter_runner(propainter_dir, log_cb)
-            from .video_processing.propainter_runner import InpaintRegion, inpaint_video_regions
-            inpaint_video_regions(
-                raw_video_path, inpainted_tmp, [InpaintRegion(box) for box in boxes], runner, log_cb=log_cb)
-            render_src = inpainted_tmp
-        except Exception as exc:  # noqa: BLE001 - lỗi model/GPU/thiếu cài đều chỉ cảnh báo
-            Path(inpainted_tmp).unlink(missing_ok=True)
-            inpainted_tmp = None
-            hint = " Chạy scripts\\install_propainter.ps1 để cài." if isinstance(exc, FileNotFoundError) else ""
-            _log(f"⚠  ProPainter không chạy được, bỏ qua bước xoá: {exc}{hint}")
-            if inpaint_band:
-                _log("⚠  Chuyển sang làm mờ để vẫn che được sub gốc.")
-                cover_mode = "blur"
-                inpaint_band = False
-
-    # Sau khi ProPainter đã xoá dải sub thì không che thêm nữa (chỉ đổi tốc độ nếu cần).
-    render_mode = "none" if inpaint_band else cover_mode
-    band = None if render_mode == "none" else band_from_percent(h, band_bottom_pct, band_height_pct)
-
-    try:
-        cover_meta = render_clean_video(
-            render_src,
-            final_video,
-            render_mode,
-            band,
-            log_cb,
-            blur_power=blur_power,
-            video_speed=video_speed,
-        )
-    finally:
-        if inpainted_tmp is not None:
-            Path(inpainted_tmp).unlink(missing_ok=True)
-    if inpaint_band:
-        # Sub Việt vẫn đặt theo dải đã xoá, nên ghi toạ độ dải vào meta như khi làm mờ.
-        top_y, bottom_y = band_from_percent(h, band_bottom_pct, band_height_pct)
-        cover_meta.update({
-            "mode": "propainter", "applied": True,
-            "subtitle_top_y": top_y, "subtitle_bottom_y": bottom_y,
-            "cover_top_y": top_y, "cover_bottom_y": bottom_y, "region_count": 1,
-        })
     keep_original_video(raw_video_path, out_dir_path)
 
     return {
@@ -685,8 +623,6 @@ def process_video(
     stop_after_translate: bool = False,
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
-    logo_box_pct: Optional[tuple] = None,
-    propainter_dir: Optional[str] = None,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -762,7 +698,6 @@ def process_video(
                 raw_video, out_dir, cover_mode,
                 blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
                 band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
-                logo_box_pct=logo_box_pct, propainter_dir=propainter_dir,
             )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             srt_path = step5_export(

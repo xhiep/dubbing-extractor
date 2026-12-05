@@ -42,5 +42,5 @@ bin/
 # Temp
 .tmp/
 
-# ProPainter cai rieng (scripts/install_propainter.ps1)
+# Thu muc cong cu cai rieng tren may (vd. ProPainter cu), khong commit
 tools/
