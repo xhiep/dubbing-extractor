@@ -276,7 +276,31 @@ def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]
     return clusters
 
 
+_MAX_MIX_INPUTS = 400  # mỗi lệnh ffmpeg trộn tối đa ngần này đầu vào (Windows giới hạn ~32.7K ký tự/dòng lệnh)
+
+
 def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
+    """Trộn các đoạn thoại vào một track; nhiều đoạn thì trộn theo đợt rồi trộn các đợt lại."""
+    if len(segment_files) <= _MAX_MIX_INPUTS:
+        return _mix_dub_segments(segment_files, total_duration, out_path, log_cb)
+
+    ordered = sorted(segment_files, key=lambda item: item[1])
+    batches = [ordered[i:i + _MAX_MIX_INPUTS] for i in range(0, len(ordered), _MAX_MIX_INPUTS)]
+    _log(log_cb, f"->  Nhieu doan ({len(ordered)}): tron theo {len(batches)} dot de khong vuot gioi han dong lenh...")
+    with tempfile.TemporaryDirectory(prefix="dub_mix_", dir=ordered[0][0].parent) as tmp:
+        parts: list[tuple[Path, float]] = []
+        for number, batch in enumerate(batches, start=1):
+            origin_ms = max(0, int(round(batch[0][1] * 1000)))
+            origin = origin_ms / 1000.0
+            end = max(start + probe_duration(path) for path, start in batch)
+            part = Path(tmp) / f"part_{number:03d}.wav"
+            relative = [(path, max(0.0, start - origin)) for path, start in batch]
+            _mix_dub_segments(relative, max(end - origin, 0.1), part, log_cb)
+            parts.append((part, origin))
+        return _build_dub_track(parts, total_duration, out_path, log_cb)
+
+
+def _mix_dub_segments(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
     ff = ffmpeg_cmd()
     work_dir = segment_files[0][0].parent
     cmd = [
