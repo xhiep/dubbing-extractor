@@ -42,6 +42,8 @@ class MapRectTests(unittest.TestCase):
         first = map_rect((0, 0, 100, 101), (640, 360), view)
         second = map_rect((0, 101, 100, 101), (640, 360), view)
         self.assertEqual(first[1] + first[3], second[1])
+        both = map_rect((0, 0, 100, 202), (640, 360), view)
+        self.assertEqual(second[1] + second[3], both[1] + both[3])
 
 
 if __name__ == "__main__":
