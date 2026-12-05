@@ -69,10 +69,16 @@
 ### F. Lỗi tab Chỉnh lồng tiếng hiện video cũ (2026-12-05) — NGUYÊN NHÂN ĐÃ XÁC ĐỊNH, F1 ĐÃ SOẠN CODE NHƯNG CHƯA CHẠY THẬT
 Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab Chỉnh lồng tiếng bình thường. Dán link 2, xử lý bình thường, nhưng HÌNH là video 1 còn phụ đề + tiếng đúng video 2. Chủ repo xác nhận thêm: ngay trong thư mục output của link 2, video lồng tiếng và sub đúng link 2 nhưng hình là link 1 → lỗi sinh ra lúc xử lý, KHÔNG phải ở tab Chỉnh lồng tiếng.
 - [x] F0. Chủ repo xác nhận thư mục output của link 2 mang hình video 1 → giả thuyết `ytdlp_wrapper.py::download` dùng lại `output/_temp/raw_video.mp4` cũ (yt-dlp bỏ qua tải khi file đích đã có) ĐÚNG HƯỚNG. Ghi chú: bản PROGRESS trước ghi nhầm là đã loại giả thuyết này.
-- [ ] F1. Code sửa đã soạn, CHƯA chạy thật trên repo: `ytdlp_wrapper.py::clean_stale_downloads` xóa `raw_video*`/`audio_raw*` cũ trước khi tải (không xóa được thì báo lỗi rõ, không dùng lại file cũ); `workflow.py` khối finally log cảnh báo khi không xóa hết `_temp`; test `tests/test_stale_download_cleanup.py` (4 test; trên scaffold test tải bằng yt-dlp giả FAIL khi bỏ lệnh dọn, PASS khi có). Còn lại: chạy test trên repo thật + xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xem hình đúng → mới tick F1 và commit "[F1]".
+- [ ] F1. Code ĐÃ COMMIT e7ececa (`ytdlp_wrapper.py::clean_stale_downloads` gọi ở dòng ~440 trong `download()`, `workflow.py` finally log cảnh báo, `tests/test_stale_download_cleanup.py`). Đã kiểm chứng (2026-12-05, Linux, nhánh feature): 4 test PASS; mutation check (bỏ dòng gọi `clean_stale_downloads`) → test `test_second_download_returns_new_video_not_the_stale_one` FAIL ("VIDEO CU" vs "VIDEO MOI") nên test có giá trị. Còn lại, CHỈ làm được trên Windows (yt-dlp thật): xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xem hình đúng → mới tick F1.
 - [ ] F2. Lỗi phụ đã thấy trong code (độc lập): `qt_app.py::_switch_page` chỉ gọi `timeline_editor.load()` khi `timeline_editor.project is None` → xử lý video mới xong, tab KHÔNG tự tải timeline mới. Hướng sửa: `TimelineEditor` nhớ thư mục đã tải, tải lại khi `last_render_dir` đổi (lưu bản chưa lưu trước khi nạp mới); logic quyết định tách khỏi Qt để unit test.
 - [ ] F3. Test (unit + chạy thật 2 video liên tiếp trên Windows), commit riêng từng phần, message ghi "[F1]" / "[F2]".
-- Commit(s) liên quan: (chưa có)
+- Commit(s) liên quan: F1 e7ececa; F2 chưa có
+
+### H. Dịch thủ công bằng AI ngoài (Gemini) khi Google 429 — GHI BÙ 2026-12-05 (commit đã có trong git nhưng trước đó chưa được ghi ở đây)
+- [x] H1a. `src/utils/translation_io.py::export_for_manual_translation` / `import_manual_translation` (đủ id, text không rỗng, không còn chữ Hán, khóa thời gian theo bản nhận dạng, thêm dấu kết câu); `tests/test_manual_translation.py` — fc2c558
+- [x] H1b. `src/modules/manual_translation.py::export_source_for_translation` / `import_translation_to_checkpoint` (nhập bản Gemini vào checkpoint bước 2 → ghi `segs_vi`, `current_step=3`, lần Xử lý sau chạy từ bước 4, lỗi thì giữ checkpoint) ; `tests/test_manual_translation_workflow.py` — 234fd18
+- 21 test của F1+H1 PASS trên Linux (2026-12-05).
+- [ ] H2. CHƯA nối vào UI: grep `src` cho thấy `qt_app.py` chưa gọi `manual_translation` (chỉ có 2 hàm trong `translation_io.py`). Cần nút xuất/nhập ở tab Xử lý khi bước 3 dừng vì Google 429 — chưa có plan.
 
 ## Test end-to-end cuối cùng (chỉ làm sau khi A,B,C,D đều DONE)
 - [ ] Chạy video thật, enable_dub=True, review_before_dub=True → xác nhận dừng đúng chỗ, bảng review hiện đúng, tiếp tục chạy hết
@@ -82,6 +88,12 @@ Triệu chứng (chủ repo báo): nhập link 1, xử lý bình thường, tab 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-05 (phiên Linux, nhánh `feature/ai-translate-timeline-rework`):**
+1. F1: code đã commit và test Linux pass (xem dòng F1). Việc còn lại là kiểm chứng 2 link thật trên Windows — Claude KHÔNG làm được ở sandbox. Chủ repo: `venv\Scripts\python.exe -m unittest tests.test_stale_download_cleanup`, rồi xử lý link 1 → link 2, mở `video_ready.mp4` của link 2.
+2. F2 (việc code tiếp theo): `src/qt_app.py::_switch_page` (dòng ~298-301) chỉ gọi `timeline_editor.load()` khi `project is None`. Hướng: `TimelineEditor` nhớ thư mục output đã tải (`_loaded_dir`), `_switch_page` tải lại khi `config['last_render_dir']` đổi; nếu `_dirty` thì lưu bản cũ trước khi nạp mới (`views/timeline_editor.py` ~918-919, `_load` ~937). Logic quyết định (tải lại hay không) tách thành hàm thuần ở `src/utils/timeline_locator.py` để unit test không cần Qt. Commit "[F2]" riêng.
+3. H2: nối `manual_translation` vào UI (chưa có plan, hỏi chủ repo muốn nút ở đâu).
+4. Baseline test Linux hiện tại: 189 test, 5 lỗi môi trường có sẵn (`test_all_tabs_ui::tab3...`, `test_timeline_media` x3 do ffmpeg 6.1 không hiểu `-/filter_complex`, `test_qt_app::test_open_output...` do `os.startfile`/đường dẫn Windows). Chạy test: `PYTHONPATH=<thư mục chứa sitecustomize.py stub torch/whisper/cv2/yt_dlp/winsound/tkinter>:. QT_QPA_PLATFORM=offscreen python -m unittest discover -s tests -t .` (cần `pip install PySide6==6.8.3 numpy pillow requests psutil`).
 
 **ƯU TIÊN (2026-12-05): Phần F1. Code sửa (`ytdlp_wrapper.py::clean_stale_downloads`, `workflow.py` finally, `tests/test_stale_download_cleanup.py`) đã soạn nhưng CHƯA chạy test/CHƯA chạy thật trên repo. Việc tiếp: `venv\Scripts\python.exe -m unittest tests.test_stale_download_cleanup` → xử lý 2 link liên tiếp, mở `video_ready.mp4` của link 2 xác nhận hình đúng → tick F1, commit "[F1]". Sau đó F2 (`qt_app.py::_switch_page` không tự tải lại timeline). Chỉ làm trên nhánh `feature/ai-translate-timeline-rework`. Phần D chờ sau F.**
 
