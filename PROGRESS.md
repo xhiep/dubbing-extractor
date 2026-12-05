@@ -294,6 +294,12 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U4b). Khối này thay khối "phiên U4a" ngay bên dưới ở các điểm trùng.**
+1. U4a: 13 test OK trên Windows (chủ repo chạy). Chưa bấm tay.
+2. U4b: giọng lưu ở `dub_segments/tts_<20 ký tự đầu khoá>_raw.wav` + `.key`; hai câu giống nhau dùng chung file. File cũ `seg_NNNN_raw.wav` có `.key` khớp được CHÉP sang tên mới (giữ file cũ). Test `tests/test_dub_tts_reuse.py` (11) OK ở Linux, chờ Windows.
+3. Chưa làm: file từ nút 'Tạo lại giọng' (`seg_ID_raw_<giờ>.wav`) không có `.key`, nên chạy lại lồng tiếng không dùng bản đó.
+4. Việc kế tiếp: U4c — lưu chữ đã dùng tạo giọng cho từng clip và đánh dấu clip lệch. Còn mở: `render_dubbed_outputs` luôn ghi đè `dub_timeline.json`.
+
 **CẬP NHẬT 2026-12-06 (phiên U4a, nhánh `feature/ai-translate-timeline-rework`, nền `b8c3e2a`). Khối này thay khối "phiên U3" ngay bên dưới ở các điểm trùng.**
 1. U3: 38 test OK trên Windows (chủ repo chạy), đã push. Chưa bấm tay video không tiếng.
 2. Chủ repo đồng ý làm U4 theo thứ tự U4a → U4b → U4c.
