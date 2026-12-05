@@ -980,6 +980,7 @@ class StudioWindow(QMainWindow):
         self._run_worker(options)
 
     def _run_worker(self, options):
+        self._editor_auto_opened = False
         self.worker = Worker(options)
         self.worker.log.connect(self.log.append)
         self.worker.partial.connect(self._on_partial_timeline)
@@ -997,6 +998,10 @@ class StudioWindow(QMainWindow):
             self.config["last_render_dir"] = folder
         self.status.setText(f"Đang tạo giọng {done}/{total} · có thể xem trước ở tab 'Biên tập video'")
         self.timeline_editor.on_partial_timeline(path, done, total)
+        # Tự sang tab Biên tập một lần mỗi lượt, chỉ khi tab đó đã thật sự nạp bản dở của lượt này.
+        if not self._editor_auto_opened and self.timeline_editor.path == Path(path):
+            self._editor_auto_opened = True
+            self._switch_page(PAGE_EDITOR)
 
     def _show_review_table(self, segs_vi):
         """Fill the review table; rows with ratio-fallback timing get a yellow background."""
