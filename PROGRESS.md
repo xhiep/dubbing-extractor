@@ -186,6 +186,12 @@ Hệ quả phụ: công thức tự động `font_size = h*0.030*scale` (khi "C�
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-05 (phiên L, yêu cầu mới của chủ repo). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
+1. Chủ repo xác nhận K5 + sửa lỗi con trỏ bấm tay trên Windows: đúng.
+2. L1 xong ở Linux (commit `3fda3f7`, 295 test, 1 lỗi môi trường `test_open_output...`; CHƯA chạy Windows): `StudioWindow._bind_settings_autosave/_save_settings/closeEvent`; `tests/__init__.py` chuyển CONFIG_FILE sang thư mục tạm; test `tests/test_settings_persist.py`.
+3. L2 CHƯA code: gộp tab 'Xem trước' (`qt_app.py::_preview_page`) vào tab 'Chỉnh lồng tiếng' (`views/timeline_editor.py`) và đổi tên tab. ĐANG CHỜ chủ repo chọn bố cục. Lưu ý: tab Xem trước còn dùng được khi video KHÔNG lồng tiếng (không có `dub_timeline.json`), không được làm mất chức năng này.
+4. J0 hoãn sau L2.
+
 **CẬP NHẬT 2026-12-05 (phiên K5 khung từ file xuất, commit `b06e079`). Không có code dở. Mục này thay các khối bên dưới ở điểm trùng.**
 1. Đã xong (Linux): khung soi lại lấy từ chính file đã xuất. Với FFmpeg 7.0.2: 291 test, 1 lỗi môi trường (`test_qt_app::test_open_output...`, `os.startfile`). Với FFmpeg 6.1.1: thêm 4 lỗi cũ do `-/filter_complex`. Đã chạy một lần xuất thật qua `TimelineEditor.export()`, hộp thoại hiện đúng chữ. Windows (2026-12-05, chủ repo, sau pull `7516ea7`): 3 module `test_timeline_exported_frame`, `test_timeline_real_frame`, `test_timeline_burn_flag` 20/20 OK; bấm tay trong app: CHƯA có kết quả.
 2. Chủ repo chạy: `venv\Scripts\python.exe -m unittest tests.test_timeline_exported_frame tests.test_timeline_real_frame tests.test_timeline_burn_flag`, rồi bấm tay: tab Chỉnh lồng tiếng, tick ghi phụ đề -> Xuất -> hộp thoại 'Khung từ file đã xuất' phải hiện; bỏ tick -> không hiện.
