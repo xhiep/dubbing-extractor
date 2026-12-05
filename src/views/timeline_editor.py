@@ -49,7 +49,8 @@ from PySide6.QtWidgets import (
 
 from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
-from ..utils.timeline_locator import PARTIAL_FILENAME, locate_dub_timeline, plan_timeline_reload
+from ..utils.timeline_locator import PARTIAL_FILENAME, TIMELINE_FILENAME, locate_dub_timeline, plan_timeline_reload
+from ..timeline.live_edits import EDITS_FILENAME, apply_edits, diff_edits, load_edits, save_edits
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
@@ -600,7 +601,9 @@ class TimelineEditor(QWidget):
         self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ bên ngoài
         self._dirty = False
         # U6d: bản timeline dở (đang tạo giọng) chỉ để xem + nghe thử, không ghi file.
-        self._read_only = False
+        self._read_only = False  # đang mở bản dở: không ghi vào file đó, không Xuất
+        self._live_base: dict = {}  # bản dở đúng như lượt lồng tiếng ghi, để tính chỉnh sửa
+        self._app_sections: list[QWidget] = []
         self._render_meta: dict[str, Any] = {}
         # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
         self._probed_video_dims: tuple[int, int] | None = None
@@ -1094,6 +1097,7 @@ class TimelineEditor(QWidget):
     def add_inspector_section(self, widget: QWidget) -> None:
         """Thêm một nhóm thiết lập do cửa sổ chính quản lý vào cuối cột bên phải."""
         self._insp_layout.insertWidget(self._insp_layout.count() - 1, widget)
+        self._app_sections.append(widget)
 
     def _bind_shortcuts(self) -> None:
         bindings = (
@@ -1121,8 +1125,19 @@ class TimelineEditor(QWidget):
         self.status.setText(text)
         self.statusChanged.emit(text)
 
+    def _store_live_edits(self) -> None:
+        """Bản dở: lưu NGAY chỉnh sửa ra file riêng (bản dở mới có thể tới bất kỳ lúc nào)."""
+        if not self.project or not self.output_dir:
+            return
+        try:
+            save_edits(self.output_dir, diff_edits(self._live_base, self.project.to_dict()))
+        except OSError as exc:
+            logger.warning("Không lưu được chỉnh sửa trong %s", self.output_dir, exc_info=True)
+            self._set_status(f"Không lưu được chỉnh sửa: {exc}")
+
     def _mark_dirty(self) -> None:
         if self._read_only:
+            self._store_live_edits()
             return
         self._dirty = True
         self._autosave_timer.start()
@@ -1135,8 +1150,8 @@ class TimelineEditor(QWidget):
             self._set_status("Auto saved")
 
     def _on_command_stack_changed(self) -> None:
-        self.undo_btn.setEnabled(self.commands.can_undo and not self._read_only)
-        self.redo_btn.setEnabled(self.commands.can_redo and not self._read_only)
+        self.undo_btn.setEnabled(self.commands.can_undo)
+        self.redo_btn.setEnabled(self.commands.can_redo)
         self._update_sub_overlay(self.playback.playhead_ms)
 
     # --- Load / Save / Export ---
@@ -1170,8 +1185,10 @@ class TimelineEditor(QWidget):
         target = Path(path)
         if not target.exists():
             return
-        if not self.playback.playing:
+        if not self.playback.playing and not self.canvas.is_dragging:
             position = int(self.playback.playhead_ms)
+            same_run = self._read_only and self.path is not None and Path(self.path) == target
+            selected = set(self.canvas.selected_ids) if same_run else set()
             self._autosave_timer.stop()
             # Cùng thư mục = chính timeline mà lượt này đang ghi lại: bản trong bộ nhớ đã cũ, lưu sẽ đè kết quả mới.
             same_folder = self.path is not None and Path(self.path).resolve().parent == target.resolve().parent
@@ -1184,8 +1201,12 @@ class TimelineEditor(QWidget):
             self.load_path(target)
             if self.project is not None:
                 self.playback.seek(min(position, self.duration_ms))
+                kept = [cid for cid in selected if self.project.dub_track.clip_by_id(cid)]
+                if kept:
+                    self.canvas.selected_ids = set(kept)
+                    self._populate_inspector(self.project.dub_track.clip_by_id(kept[0]))
         if self._read_only:
-            self._set_status(f"Đang tạo giọng {done}/{total} · chỉ xem + nghe thử")
+            self._set_status(f"Đang tạo giọng {done}/{total} · chỉnh được câu đã có giọng")
 
     def _on_load_clicked(self) -> None:
         """Handler of the "Tải" button: same as load() but tells the user why it failed."""
@@ -1213,9 +1234,29 @@ class TimelineEditor(QWidget):
             if self._prep_worker:
                 self._prep_worker.cancel()
             project, migrated = load_project(path, backup_v1=True)
+            read_only = path.name == PARTIAL_FILENAME
+            live_base: dict = {}
+            locked_subs: set[int] = set()
+            edits = load_edits(path.parent)
+            if read_only:
+                live_base = project.to_dict()
+                locked_subs = {s.id for s in project.subtitles if s.clip_id is None}
+                if edits:
+                    project = Project.from_dict(apply_edits(live_base, edits))
+                project.dub_track.id_floor = 1_000_000
+            elif edits and path.name == TIMELINE_FILENAME and not (path.parent / PARTIAL_FILENAME).exists():
+                # Lượt lồng tiếng đã xong: nhập nốt chỉnh sửa vào bản thật rồi bỏ file chỉnh sửa.
+                project = Project.from_dict(apply_edits(project.to_dict(), edits))
+                save_project(project, path)
+                (path.parent / EDITS_FILENAME).unlink(missing_ok=True)
             self.project = project
             self.path = path
-            self._read_only = path.name == PARTIAL_FILENAME
+            self._read_only = read_only
+            self._live_base = live_base
+            self.canvas.locked_sub_ids = locked_subs
+            self.commands.guard = (
+                (lambda: [s.to_dict() for s in project.subtitles if s.id in locked_subs]) if locked_subs else None
+            )
             self.output_dir = path.parent
             self.video = self.output_dir / project.video if project.video else None
             video_dur_ms = int(round(probe_duration(self.video) * 1000)) if self.video and self.video.exists() else 0
@@ -1290,7 +1331,7 @@ class TimelineEditor(QWidget):
             note = " (đã migrate v1→v2 & sao lưu .bak)" if migrated else ""
             self._apply_read_only_state()
             if self._read_only:
-                self._set_status(f"Bản đang tạo giọng · chỉ xem + nghe thử ({len(clips)} clip đã có giọng)")
+                self._set_status(f"Bản đang tạo giọng · chỉnh được {len(clips)} câu đã có giọng")
             else:
                 self._set_status(f"Đã tải {len(clips)} clip{note}")
 
@@ -1350,7 +1391,8 @@ class TimelineEditor(QWidget):
         if not self.project or not self.path:
             return self._set_status("Hãy tải timeline")
         if self._read_only:
-            return self._set_status("Bản đang tạo giọng chỉ để xem, không lưu được")
+            self._store_live_edits()
+            return self._set_status("Đã lưu chỉnh sửa; sẽ gộp khi tạo giọng xong")
         save_project(self.project, self.path)
         self._dirty = False
         self._autosave_timer.stop()
@@ -1569,6 +1611,8 @@ class TimelineEditor(QWidget):
         self._set_status(f"Auto-fit xong ({res.fitted_count} vừa, {res.borrowed_count} mượn khoảng trống{extra})")
 
     def add_marker(self) -> None:
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới thêm marker được")
         if not self.project:
             return
         cmd = make_add_marker_command(self.project, self.playback.playhead_ms, label="M")
@@ -1577,16 +1621,12 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def undo(self) -> None:
-        if self._read_only:
-            return
         cmd = self.commands.undo()
         if cmd:
             self._after_model_edit()
             self._set_status(f"Hoàn tác: {cmd.description}")
 
     def redo(self) -> None:
-        if self._read_only:
-            return
         cmd = self.commands.redo()
         if cmd:
             self._after_model_edit()
@@ -1717,6 +1757,9 @@ class TimelineEditor(QWidget):
             self.sub_start_spin.setValue(sub.start_ms / 1000.0)
             self.sub_end_spin.setValue(sub.end_ms / 1000.0)
             _set_text_if_changed(self.sub_text_edit, sub.text)
+        editable_sub = not (sub and sub.id in self.canvas.locked_sub_ids)
+        for widget in (self.sub_start_spin, self.sub_end_spin, self.sub_text_edit):
+            widget.setEnabled(editable_sub)
         self._inspector_guard = False
 
     def _on_inspector_changed(self) -> None:
@@ -1774,7 +1817,7 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def _on_mix_changed(self) -> None:
-        if self._inspector_guard or not self.project:
+        if self._inspector_guard or not self.project or self._read_only:
             return
         self.project.source_volume = self.a1_vol.value() / 100.0
         self.project.music_volume = self.music_vol.value() / 100.0
@@ -1784,7 +1827,7 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def _on_track_flags_changed(self) -> None:
-        if self._inspector_guard or not self.project:
+        if self._inspector_guard or not self.project or self._read_only:
             return
         self.project.dub_track.mute = self.track_mute_chk.isChecked()
         self.project.dub_track.solo = self.track_solo_chk.isChecked()
@@ -1824,12 +1867,14 @@ class TimelineEditor(QWidget):
         """Bật/tắt các nút ghi theo cờ chỉ đọc (bản dở); gọi sau mỗi lần nạp timeline."""
         locked = self._read_only
         self.export_btn.setEnabled(not locked)
-        self.regen_btn.setEnabled(not locked)
-        self.undo_btn.setEnabled(self.commands.can_undo and not locked)
-        self.redo_btn.setEnabled(self.commands.can_redo and not locked)
-        self.commands.locked = locked
-        self.canvas.read_only = locked
-        self.insp_scroll.setEnabled(not locked)
+        self.regen_btn.setEnabled(True)
+        self.undo_btn.setEnabled(self.commands.can_undo)
+        self.redo_btn.setEnabled(self.commands.can_redo)
+        # Thiết lập cho cả video thì chờ bản thật.
+        whole_video = [self.a1_vol, self.music_vol, self.a2_vol, self.ducking_chk,
+                       self.track_mute_chk, self.track_solo_chk, *self._app_sections]
+        for widget in whole_video:
+            widget.setEnabled(not locked)
 
     def _sync_cover_form(self) -> None:
         """Nạp các ô vùng che từ ``render_meta``; chỉ cho sửa khi video nền chưa che (che lúc Xuất)."""
@@ -2022,8 +2067,6 @@ class TimelineEditor(QWidget):
 
     # --- P1 Regenerate One Voice ---
     def regenerate_selected_voice(self) -> None:
-        if self._read_only:
-            return self._set_status("Chờ tạo giọng xong mới tạo lại giọng được")
         clip = self._primary_selected()
         if not clip or not self.output_dir:
             return self._set_status("Chọn clip trước khi tạo lại giọng")
@@ -2040,7 +2083,7 @@ class TimelineEditor(QWidget):
         self._regen_worker.start()
 
     def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
-        self.regen_btn.setEnabled(not self._read_only)
+        self.regen_btn.setEnabled(True)
         if not self.project or not self.output_dir:
             return
         clip = self.project.dub_track.clip_by_id(clip_id)
@@ -2062,5 +2105,5 @@ class TimelineEditor(QWidget):
         self._set_status(f"Đã tạo lại giọng clip #{clip_id}")
 
     def _on_regen_failed(self, err: str) -> None:
-        self.regen_btn.setEnabled(not self._read_only)
+        self.regen_btn.setEnabled(True)
         self._set_status(f"Tạo lại giọng lỗi: {err}")

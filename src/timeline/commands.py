@@ -23,8 +23,8 @@ class CommandStack:
         self.redo_stack: list[Command] = []
         self.max_history = max(1, int(max_history))
         self.on_change: Callable[[], None] | None = None
-        # U6d: khoá khi timeline chỉ để xem (bản dở) — mọi lệnh sửa/hoàn tác bị bỏ qua.
-        self.locked = False
+        # U6e: ảnh chụp phần không được đổi (câu chưa có giọng); lệnh nào làm nó đổi thì bị huỷ.
+        self.guard: Callable[[], object] | None = None
 
     @property
     def can_undo(self) -> bool:
@@ -41,9 +41,11 @@ class CommandStack:
             self.on_change()
 
     def execute(self, command: Command) -> None:
-        if self.locked:
-            return
+        before = self.guard() if self.guard else None
         command.apply()
+        if self.guard and self.guard() != before:
+            command.revert()
+            return
         self.undo_stack.append(command)
         if len(self.undo_stack) > self.max_history:
             self.undo_stack.pop(0)
@@ -52,7 +54,7 @@ class CommandStack:
             self.on_change()
 
     def undo(self) -> Command | None:
-        if self.locked or not self.undo_stack:
+        if not self.undo_stack:
             return None
         command = self.undo_stack.pop()
         command.revert()
@@ -62,7 +64,7 @@ class CommandStack:
         return command
 
     def redo(self) -> Command | None:
-        if self.locked or not self.redo_stack:
+        if not self.redo_stack:
             return None
         command = self.redo_stack.pop()
         command.apply()

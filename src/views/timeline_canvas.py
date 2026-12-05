@@ -74,11 +74,15 @@ class TimelineCanvas(QWidget):
         self._snap_points: list[int] = []
         self._snap_guide_ms: int | None = None
         # U6d: chỉ xem (bản dở) — bấm vào clip/sub chỉ dời con trỏ, không kéo/cắt được.
-        self.read_only: bool = False
+        self.locked_sub_ids: set[int] = set()  # phụ đề của câu chưa có giọng
 
         self.setMinimumHeight(258)
         self.setMouseTracking(True)
         self.setFocusPolicy(Qt.StrongFocus)
+
+    @property
+    def is_dragging(self) -> bool:
+        return bool(getattr(self, "_mode", ""))
 
     def set_project(self, project: Project | None, duration_ms: int) -> None:
         self.project = project
@@ -412,7 +416,7 @@ class TimelineCanvas(QWidget):
         if event.button() != Qt.LeftButton:
             return
         mode, item_id = self._hit_test(event.position())
-        if self.read_only and mode:
+        if mode.startswith("sub_") and item_id in self.locked_sub_ids:
             mode, item_id = "scrub", -1
         self._mode = mode
         self._drag_start_x = event.position().x()

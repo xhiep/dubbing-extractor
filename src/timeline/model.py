@@ -169,6 +169,8 @@ class Track:
     clips: list[Clip] = field(default_factory=list)
     mute: bool = False
     solo: bool = False
+    # Không lưu ra file. Đặt khi sửa bản dở để mảnh tách không trùng số với câu sắp được tạo giọng.
+    id_floor: int = 0
 
     def clip_by_id(self, clip_id: int) -> Clip | None:
         for clip in self.clips:
@@ -177,7 +179,7 @@ class Track:
         return None
 
     def next_clip_id(self) -> int:
-        return max((clip.id for clip in self.clips), default=0) + 1
+        return max(self.id_floor, max((clip.id for clip in self.clips), default=0)) + 1
 
     def sorted_clips(self) -> list[Clip]:
         return sorted(self.clips, key=lambda c: (c.start_ms, c.id))

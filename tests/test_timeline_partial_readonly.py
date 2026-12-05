@@ -41,10 +41,10 @@ class PartialReadOnlyTests(unittest.TestCase):
     def test_partial_is_read_only_and_actions_are_disabled(self):
         e = self.open(self.partial)
         self.assertTrue(e._read_only)
-        for button in (e.export_btn, e.regen_btn, e.undo_btn, e.redo_btn):
+        for button in (e.export_btn, e.undo_btn, e.redo_btn):
             self.assertFalse(button.isEnabled())
         self.assertFalse(e.cover_group.isEnabled())
-        self.assertIn("chỉ xem", e.status.text().lower())
+        self.assertIn("đã có giọng", e.status.text())
 
     def test_real_timeline_is_editable(self):
         e = self.open(self.real)
@@ -73,10 +73,6 @@ class PartialReadOnlyTests(unittest.TestCase):
             with patch.object(te, "ExportWorker") as export_worker:
                 e.export()
             export_worker.assert_not_called()
-            with patch.object(e, "_primary_selected", return_value=MagicMock(id=1)), \
-                    patch.object(te, "RegenerateVoiceWorker") as regen_worker:
-                e.regenerate_selected_voice()
-            regen_worker.assert_not_called()
             e.undo()
             e.redo()
         save.assert_not_called()
