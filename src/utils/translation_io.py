@@ -70,34 +70,38 @@ QUY TẮC BẮT BUỘC
 _MANUAL_PROMPT = """PROMPT DỊCH PHỤ ĐỀ LỒNG TIẾNG SANG TIẾNG VIỆT
 (Dán toàn bộ nội dung này vào Gemini, rồi đính kèm hoặc dán nội dung file {file_name})
 
-BỐI CẢNH VIDEO (bạn điền trước khi dán, bỏ trống nếu không biết):
-Thể loại / nhân vật / quan hệ giữa họ / bối cảnh: ........
+BỐI CẢNH VIDEO (bạn điền trước khi dán; bỏ trống thì AI tự suy ra từ nội dung):
+- Thể loại, nội dung chính: ........
+- Nhân vật (tên, giới tính, tuổi, quan hệ với nhau): ........
+- Xưng hô muốn dùng (ví dụ: chủ nuôi xưng "mình", gọi khán giả là "mọi người"): ........
 
-Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng. File JSON có {count} dòng; mỗi dòng
+Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng tiếng Việt. File JSON có {count} dòng; mỗi dòng
 gồm "id", "start", "end", "original" (câu gốc, thường là tiếng Trung) và "text" (đang để trống).
 Hãy dịch "original" sang tiếng Việt và điền vào "text".
 
 CÁCH LÀM
-1. Đọc toàn bộ file trước để nắm mạch truyện, cảm xúc và quan hệ giữa các nhân vật, rồi mới dịch.
-2. Xưng hô tự nhiên, đúng ngữ cảnh (tôi/bạn, anh/em, cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...)
-   và nhất quán xuyên suốt, không đổi ngôi giữa chừng.
-3. Dịch thoát ý bằng văn nói tiếng Việt tự nhiên, gãy gọn; không dịch từng chữ một, không dùng từ
-   Hán Việt nặng nề khi đã có từ thuần Việt thông dụng.
-4. Mỗi câu phải đọc kịp trong khung thời gian (end - start): ngắn gọn, bỏ chữ thừa nhưng không mất ý.
-5. Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
-   Mỗi "text" kết thúc bằng dấu . ! ? hoặc …
-6. Tên riêng: dùng MỘT cách phiên âm duy nhất cho cả file. Số, đơn vị, ngày tháng viết theo cách
-   đọc tự nhiên bằng tiếng Việt.
-7. Tiếng đệm, tiếng cười, từ cảm thán: dịch ngắn gọn, nhưng "text" vẫn phải có chữ (không để trống).
+1. Đọc toàn bộ file trước, nắm mạch truyện, cảm xúc và chốt bảng xưng hô giữa các nhân vật
+   (tự ghi nhớ, KHÔNG in ra). Mục BỐI CẢNH VIDEO ở trên nếu đã điền thì phải làm theo.
+2. Dịch từng dòng theo các yêu cầu dưới đây.
+3. Trước khi trả kết quả, đọc lại toàn bộ "text" từ đầu đến cuối như đang nghe lồng tiếng: chỗ nào xưng hô
+   lệch hoặc nghe như máy dịch thì viết lại.
 
-QUY TẮC BẮT BUỘC (vi phạm một điều là app từ chối file)
+{style_rules}
+
+ĐỌC KỊP KHI LỒNG TIẾNG
+- Mỗi câu phải đọc kịp khung thời gian (end - start), ước lượng khoảng 4 tiếng cho mỗi giây.
+  Dài quá thì bỏ chữ thừa, không bỏ ý và không đổi xưng hô.
+- Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
+- Một câu trải qua nhiều dòng: viết sao cho đọc liền các dòng vẫn xuôi và cùng một cách xưng hô.
+
+QUY TẮC BẮT BUỘC (vi phạm thì app từ chối file hoặc lồng tiếng sai)
 - Giữ nguyên "id", "start", "end", "original" của mọi dòng; chỉ điền "text".
 - Đúng {count} dòng, id từ 1 đến {count}: KHÔNG gộp, KHÔNG tách, KHÔNG xóa, KHÔNG thêm dòng;
   nội dung của dòng nào ở lại đúng dòng đó.
-- "text" không để trống và không còn chữ Hán.
+- "text" không để trống, không còn chữ Hán, và kết thúc bằng dấu . ! ? hoặc …
 - CHỈ trả về JSON cùng cấu trúc với file đầu vào, không giải thích, không thêm chữ nào khác.
-- Nếu câu trả lời bị cắt giữa chừng, gõ "tiếp tục từ id N" để Gemini trả nốt phần còn lại,
-  rồi ghép các phần thành MỘT danh sách JSON duy nhất trước khi nhập vào app.
+- Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả nốt phần còn lại,
+  giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
 """
 
 
@@ -145,7 +149,7 @@ def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, P
 
 def manual_prompt_text(count: int, file_name: str = MANUAL_EXPORT_FILE_NAME) -> str:
     """Prompt to paste into an external AI (Gemini) together with the exported file."""
-    return _MANUAL_PROMPT.format(file_name=file_name, count=count)
+    return _MANUAL_PROMPT.format(file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES)
 
 
 def export_for_manual_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:

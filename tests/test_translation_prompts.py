@@ -38,5 +38,19 @@ class EditingGuideTests(unittest.TestCase):
         self.assertIn("đúng 2 dòng, id từ 1 đến 2", self.guide)
 
 
+class ManualGeminiPromptTests(unittest.TestCase):
+    def test_exported_prompt_contains_shared_rules_and_context_form(self):
+        source = [{"start": seg["start"], "end": seg["end"], "text": seg["original"]} for seg in SEGS]
+        with tempfile.TemporaryDirectory() as temp:
+            _json_path, prompt_path = tio.export_for_manual_translation(source, Path(temp))
+            prompt = prompt_path.read_text(encoding="utf-8")
+        self.assertIn(VIETNAMESE_STYLE_RULES, prompt)
+        for fragment in ("BỐI CẢNH VIDEO", "Xưng hô muốn dùng", "KHÔNG in ra", "tiếp tục từ id N",
+                         "Đúng 2 dòng, id từ 1 đến 2"):
+            self.assertIn(fragment, prompt)
+        for placeholder in ("{count}", "{file_name}", "{style_rules}"):
+            self.assertNotIn(placeholder, prompt)
+
+
 if __name__ == "__main__":
     unittest.main()
