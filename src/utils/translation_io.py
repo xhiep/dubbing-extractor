@@ -14,6 +14,7 @@ from typing import Callable, Optional, Sequence
 
 from .review_table import rows_to_segments
 from .text_utils import ensure_sentence_end
+from .translation_style import VIETNAMESE_STYLE_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -27,19 +28,43 @@ _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 _GUIDE = """HƯỚNG DẪN CHO AI SỬA BẢN DỊCH (dán nội dung này kèm file {file_name})
 
-Bạn là biên tập viên phụ đề lồng tiếng. Hãy sửa trường "text" (tiếng Việt) cho đúng nghĩa
-với "original" (tiếng gốc), tự nhiên khi đọc thành tiếng và đủ ngắn để đọc kịp khung thời gian.
+BỐI CẢNH VIDEO (bạn điền trước khi dán; bỏ trống thì AI tự suy ra từ nội dung):
+- Thể loại, nội dung chính: ........
+- Nhân vật (tên, giới tính, tuổi, quan hệ với nhau): ........
+- Xưng hô muốn dùng (ví dụ: chủ nuôi xưng "mình", gọi khán giả là "mọi người"): ........
+
+Bạn là biên tập viên phụ đề lồng tiếng tiếng Việt. Hãy sửa trường "text" (tiếng Việt) cho đúng nghĩa
+với "original" (tiếng gốc), đúng xưng hô theo ngữ cảnh, đúng văn phong tiếng Việt và đủ ngắn để đọc kịp
+khung thời gian. "text" hiện tại thường là bản máy dịch nên hay sai xưng hô và cứng câu chữ: đừng chỉ vá
+vài từ, hãy hiểu "original" rồi viết lại. Dòng nào đã đúng và tự nhiên thì giữ nguyên.
+
+CÁCH LÀM
+1. Đọc toàn bộ file trước, nắm mạch truyện và chốt bảng xưng hô giữa các nhân vật (tự ghi nhớ, KHÔNG in ra).
+   Mục BỐI CẢNH VIDEO ở trên nếu đã điền thì phải làm theo.
+2. Sửa "text" từng dòng theo các yêu cầu dưới đây.
+3. Trước khi trả kết quả, đọc lại toàn bộ "text" từ đầu đến cuối như đang nghe lồng tiếng: chỗ nào xưng hô
+   lệch hoặc nghe như máy dịch thì viết lại.
+
+{style_rules}
+
+ĐỌC KỊP KHI LỒNG TIẾNG
+- Mỗi câu phải đọc kịp khung thời gian (end - start), ước lượng khoảng 4 tiếng cho mỗi giây.
+  Dài quá thì bỏ chữ thừa, không bỏ ý và không đổi xưng hô.
+- Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
+- Một câu trải qua nhiều dòng: viết sao cho đọc liền các dòng vẫn xuôi và cùng một cách xưng hô.
 
 QUY TẮC BẮT BUỘC
 1. Giữ nguyên "id" của mọi dòng.
 2. KHÔNG gộp câu, KHÔNG tách câu, KHÔNG xóa dòng, KHÔNG thêm dòng. File có {count} dòng,
    kết quả phải có đúng {count} dòng, id từ 1 đến {count}.
 3. Nội dung của dòng nào ở lại đúng dòng đó, không chuyển chữ sang dòng khác.
-4. Mỗi "text" không được để trống và phải kết thúc bằng dấu chấm câu (. ! ? …).
+4. Mỗi "text" không được để trống, không còn chữ Hán, và phải kết thúc bằng dấu chấm câu (. ! ? …).
 5. Không sửa "original".
 6. Thời gian "start"/"end" có dạng phút:giây.mili (ví dụ "01:02.345"). Nên giữ nguyên.
    Nếu buộc phải sửa: end lớn hơn start, và các dòng không được chồng thời gian lên nhau.
 7. CHỈ trả về JSON (cùng cấu trúc với file đầu vào), không giải thích, không thêm chữ nào khác.
+8. Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả nốt phần còn lại,
+   giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
 """
 
 _MANUAL_PROMPT = """PROMPT DỊCH PHỤ ĐỀ LỒNG TIẾNG SANG TIẾNG VIỆT
@@ -82,6 +107,11 @@ def _format_time(seconds: float) -> str:
     return f"{minutes:02d}:{millis // 1000:02d}.{millis % 1000:03d}"
 
 
+def guide_text(count: int, file_name: str = EXPORT_FILE_NAME) -> str:
+    """Instructions for the external AI that corrects an existing translation."""
+    return _GUIDE.format(file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES)
+
+
 def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:
     """Write the editable JSON and the instructions for the external AI.
 
@@ -109,7 +139,7 @@ def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, P
     json_path = out_dir / EXPORT_FILE_NAME
     json_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     guide_path = out_dir / GUIDE_FILE_NAME
-    guide_path.write_text(_GUIDE.format(file_name=EXPORT_FILE_NAME, count=len(rows)), encoding="utf-8")
+    guide_path.write_text(guide_text(len(rows)), encoding="utf-8")
     return json_path, guide_path
 
 
