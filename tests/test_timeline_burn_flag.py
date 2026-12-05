@@ -47,6 +47,31 @@ class BurnFlagTests(unittest.TestCase):
         self.assertFalse(_exported_burn_flag(win))
         win.deleteLater()
 
+    def test_timeline_checkbox_starts_from_config(self):
+        for value in (False, True):
+            win = _win({"burn_sub": value})
+            self.assertEqual(win.timeline_editor.burn_sub_check.isChecked(), value)
+            win.deleteLater()
+
+    def test_ticking_in_timeline_tab_updates_studio_tab_and_export(self):
+        win = _win({"burn_sub": False})
+        win.timeline_editor.burn_sub_check.setChecked(True)
+        self.assertTrue(win.burn.isChecked())
+        self.assertTrue(win.config["burn_sub"])
+        self.assertTrue(_exported_burn_flag(win))
+        win.timeline_editor.burn_sub_check.setChecked(False)
+        self.assertFalse(win.burn.isChecked())
+        self.assertFalse(_exported_burn_flag(win))
+        win.deleteLater()
+
+    def test_ticking_in_studio_tab_updates_timeline_checkbox(self):
+        win = _win({"burn_sub": False})
+        win.burn.setChecked(True)
+        self.assertTrue(win.timeline_editor.burn_sub_check.isChecked())
+        win.burn.setChecked(False)
+        self.assertFalse(win.timeline_editor.burn_sub_check.isChecked())
+        win.deleteLater()
+
 
 if __name__ == "__main__":
     unittest.main()

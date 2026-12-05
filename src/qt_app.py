@@ -277,6 +277,8 @@ class StudioWindow(QMainWindow):
             _w.valueChanged.connect(self._sync_timeline_subtitle_style)
         self._sync_timeline_subtitle_style()
         self.timeline_editor.subtitleStyleEdited.connect(self._on_timeline_subtitle_style_edited)
+        self.burn.toggled.connect(self.timeline_editor.set_burn_sub)
+        self.timeline_editor.burnSubEdited.connect(self.burn.setChecked)
         self.pages.addWidget(self.timeline_editor)
         self.pages.addWidget(self._activity_page())
         content.addWidget(self.pages, 1)
@@ -397,8 +399,6 @@ class StudioWindow(QMainWindow):
         self.speed.setSuffix(" x")
         self.burn = QCheckBox("Ghi phụ đề Việt vào video xuất")
         self.burn.setChecked(bool(self.config.get("burn_sub", False)))
-        # Tab Chỉnh lồng tiếng đọc cờ này từ self.config lúc xuất.
-        self.burn.toggled.connect(lambda checked: self.config.__setitem__("burn_sub", checked))
         self.isolate_vocals = QCheckBox("Tách nhạc nền trước khi nhận dạng giọng")
         self.isolate_vocals.setChecked(bool(self.config.get("isolate_vocals", True)))
         fields = (

@@ -506,6 +506,7 @@ class TimelineEditor(QWidget):
 
     statusChanged = Signal(str)
     subtitleStyleEdited = Signal(int, int)  # (cỡ chữ, lề lên/xuống) do người dùng chỉnh ở tab này
+    burnSubEdited = Signal(bool)  # người dùng bật/tắt ghi sub vào video ở tab này
 
     def __init__(self, config: dict, parent=None) -> None:
         super().__init__(parent)
@@ -889,6 +890,11 @@ class TimelineEditor(QWidget):
         sub_form.addRow("Nâng sub lên", self.sub_margin_spin)
         sub_form.addRow("Cỡ chữ", self.sub_fontsize_spin)
         sub_form.addRow("", self.sub_style_reset_btn)
+        self.burn_sub_check = QCheckBox("Ghi phụ đề Việt vào video xuất")
+        self.burn_sub_check.setChecked(bool(self.config.get("burn_sub", False)))
+        self.burn_sub_check.setToolTip("Tắt: video xuất không có chữ, chỉnh vị trí/cỡ sub không ảnh hưởng file video.")
+        self.burn_sub_check.toggled.connect(self._on_burn_sub_toggled)
+        sub_form.addRow(self.burn_sub_check)
         insp_l.addLayout(sub_form)
 
         self.sub_text_edit = QPlainTextEdit()
@@ -1180,7 +1186,7 @@ class TimelineEditor(QWidget):
             self.video,
             self.output_dir,
             self.project,
-            burn_sub=bool(self.config.get("burn_sub", False)),
+            burn_sub=self.burn_sub_check.isChecked(),
             cover_meta=cover_meta,
             subtitle_font_scale=self._sub_font_scale,
             subtitle_font_size=self._sub_font_size,
@@ -1550,6 +1556,17 @@ class TimelineEditor(QWidget):
         finally:
             self._style_guard = False
         self._on_sub_style_changed()
+
+    def _on_burn_sub_toggled(self, checked: bool) -> None:
+        self.config["burn_sub"] = checked
+        self.burnSubEdited.emit(checked)
+
+    def set_burn_sub(self, checked: bool) -> None:
+        """Nhận trạng thái từ tab Xử lý; không phát lại burnSubEdited."""
+        self.burn_sub_check.blockSignals(True)
+        self.burn_sub_check.setChecked(checked)
+        self.burn_sub_check.blockSignals(False)
+        self.config["burn_sub"] = checked
 
     def set_subtitle_style(
         self,
