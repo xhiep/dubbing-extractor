@@ -77,7 +77,7 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
     - Chủ repo chọn 2026-12-06: bản dở CHỈ XEM + NGHE THỬ (chặn sửa/lưu/Xuất), ghi ra FILE RIÊNG `dub_timeline.partial.json`, không đụng `dub_timeline.json`.
     - [x] U6a (`d200b18`): `audio_dubber.render_dubbed_outputs(partial_every=50, partial_cb)` ghi bản dở (đủ phụ đề cả video, clip chỉ cho câu đã xong, khóa `partial:{done,total}`), xóa khi bản thật ghi xong. `tests/test_dub_partial_timeline.py` (9), mutation 6/6.
     - [x] U6b (`28641a3`): `workflow.step7_dub/process_video(partial_cb)` chuyển xuống. `tests/test_dub_partial_forwarding.py` (3), mutation 2/2.
-    - [ ] U6c (CHƯA LÀM): `utils/timeline_locator.py`: thêm `PARTIAL_FILENAME = "dub_timeline.partial.json"` (nên import từ `audio_dubber.PARTIAL_TIMELINE_NAME` hoặc đặt hằng ở locator rồi audio_dubber import lại để khỏi lặp); `locate_dub_timeline` ưu tiên `dub_timeline.json`, thiếu thì rơi về bản dở; test thêm vào `tests/test_timeline_locator.py` (viết test trước).
+    - [x] U6c (`13389cc`, chủ repo chạy Windows 2026-12-06: `test_timeline_locator` + `test_dub_partial_timeline` 22/22 OK): `PARTIAL_FILENAME` định nghĩa ở `utils/timeline_locator.py` (`audio_dubber.PARTIAL_TIMELINE_NAME` import lại); `locate_dub_timeline` ưu tiên `dub_timeline.json`, thiếu thì rơi về bản dở; `TimelineLookup.is_partial`. `plan_timeline_reload` CỐ Ý không đổi (chỉ trỏ bản thật). Mutation 5/5.
     - [ ] U6d (CHƯA LÀM): `qt_app.Worker` thêm `partial = Signal(str, int, int)` + truyền `partial_cb=self.partial.emit` vào `process_video`; `TimelineEditor`: khi `path.name` là bản dở thì chỉ đọc (chặn `save`, `_autosave`, `export`, `load_after_processing` không lưu bản dở), thanh trạng thái 'Đang tạo giọng x/y'; chỉ tự nạp lại khi KHÔNG đang phát; xong thì `load_after_processing` nạp bản thật. Test UI cần PySide6 (chờ Windows).
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 
@@ -314,6 +314,17 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên U6c, nền `13389cc`). Không có code dở. Khối này đứng trên khối 'phiên U6' bên dưới.**
+1. Xong: U6c `13389cc` (xem mục U6). Việc kế tiếp: **U6d** (chưa làm dòng code nào).
+2. Plan U6d (đã đọc `timeline_editor.py`, `qt_app.py`):
+   - `qt_app.Worker`: thêm `partial = Signal(str, int, int)`, truyền `partial_cb=lambda p, d, t: self.partial.emit(str(p), d, t)` vào `process_video`; nối tới `TimelineEditor` ở chỗ tạo Worker (`qt_app.py` ~dòng 975).
+   - `TimelineEditor`: cờ chỉ đọc đặt trong `load_path` khi `path.name == PARTIAL_FILENAME` (hoặc `lookup.is_partial` từ `_load`). Chặn MỌI chỗ ghi file: `save_project(` ở `_autosave` (~1129), `load_after_processing` save_first (~1151), `_on_media_ready` (~1287, tự ghi mốc cảnh), `_on_scenes_ready` (~1310), `save` (~1316); `_mark_dirty` không đặt dirty khi chỉ đọc.
+   - Tắt nút Xuất, 'Tạo lại giọng' (`regen_btn`), undo/redo, nhóm `cover_group`; `timeline_canvas.py` KHÔNG có cờ chỉ đọc nên phải thêm để chặn kéo thả clip/sub.
+   - Trạng thái 'Đang tạo giọng x/y'; chỉ tự nạp lại bản dở khi `not playback.playing`; khi xong `load_after_processing` nạp bản THẬT và không lưu bản dở.
+   - Test UI viết trước, chạy bằng PySide6 thật (offscreen); mutation check.
+3. Môi trường test Linux (cập nhật): cài được `PySide6-Essentials` + `PySide6-Addons` bằng pip, chạy `QT_QPA_PLATFORM=offscreen`; stub `torch/whisper/yt_dlp/winsound/tkinter` + shim `ffmpeg` (`-/filter_complex` -> `-filter_complex_script`) đặt NGOÀI repo. Với PySide6 thật: 173 test Qt, 172 pass; 1 fail `test_qt_app...test_open_output_passes_runtime_paths_to_resolver` (`C:\temp` vs `C:/temp`, fail cả ở commit gốc, chỉ do khác biệt Windows/Linux). `test_timeline_cover_edit_ui` (U5e-2b) 4/4 pass với PySide6 thật. Toàn suite (không PySide6 thật) 436 test, 0 lỗi thật.
+4. Mục 4 của khối 'phiên U5e-2' (bấm tay (a)–(d) trên Windows) VẪN chờ chủ repo.
 
 **CẬP NHẬT 2026-12-06 (phiên U6, hết token giữa chừng, nền `28641a3`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên U5e-2'.**
 1. Xong: U6a `d200b18`, U6b `28641a3` (Linux, test thật + mutation). Việc kế tiếp theo đúng thứ tự: **U6c** rồi **U6d** (chi tiết ở mục U6 trong phần U).
