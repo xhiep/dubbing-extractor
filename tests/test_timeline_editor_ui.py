@@ -5,7 +5,7 @@ import time
 import unittest
 from pathlib import Path
 
-from PySide6.QtCore import QSize
+from PySide6.QtCore import QPoint, QRect, QSize
 from PySide6.QtGui import QImage, QPainter
 from PySide6.QtWidgets import QApplication
 
@@ -412,6 +412,30 @@ class TimelineEditorUITests(unittest.TestCase):
             ed.playback.unload()
             ed.deleteLater()
             self.app.processEvents()
+
+
+    def test_inspector_rows_do_not_overlap_when_panel_is_short(self):
+        editor = TimelineEditor({})
+        # Cùng cỡ ô số như stylesheet toàn app, trên panel thấp.
+        editor.setStyleSheet("QAbstractSpinBox { padding:8px 30px 8px 14px; min-height:20px; }")
+        editor.setFixedSize(1000, 600)  # app ép cỡ như vậy, không theo minimum của layout
+        editor.show()
+        editor.insp_warning.setText("Tràn cửa sổ subtitle (đỏ)")
+        editor.insp_warning.show()
+        for _ in range(10):
+            QApplication.processEvents()
+
+        widgets = [getattr(editor, name) for name in (
+            "insp_header", "insp_warning", "text_edit", "regen_btn", "start_spin", "target_end_lbl",
+            "speed_spin", "vol_spin", "mute_clip_chk", "sub_insp_header", "sub_start_spin",
+            "sub_end_spin", "show_sub_chk", "sub_text_edit",
+        )]
+        rects = [QRect(w.mapTo(editor, QPoint(0, 0)), w.size()) for w in widgets]
+        for index, rect in enumerate(rects):
+            for other in rects[index + 1:]:
+                self.assertFalse(rect.intersects(other), f"{rect} overlaps {other}")
+        self.assertGreater(editor.insp_scroll.verticalScrollBar().maximum(), 0)
+        editor.close()
 
 
 if __name__ == "__main__":

@@ -1,6 +1,7 @@
 """CapCut-style multi-track dubbing timeline editor (Qt shell + domain delegation)."""
 from __future__ import annotations
 
+import logging
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -27,8 +28,10 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QListView,
+    QMessageBox,
     QPlainTextEdit,
     QPushButton,
+    QScrollArea,
     QScrollBar,
     QSlider,
     QSpinBox,
@@ -39,6 +42,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
+from ..utils.timeline_locator import locate_dub_timeline
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
     is_voicestudio_available,
@@ -83,6 +87,9 @@ from ..timeline.proxy import detect_scene_cuts, ensure_preview_proxy, get_cached
 from .timeline_canvas import TimelineCanvas
 
 import threading
+
+
+logger = logging.getLogger(__name__)
 
 
 class VideoPreviewWidget(QWidget):
@@ -502,7 +509,7 @@ class TimelineEditor(QWidget):
         header.addWidget(self.status)
 
         for label, slot, obj, name in (
-            ("Tải", self.load, "secondaryButton", "Tải timeline"),
+            ("Tải", self._on_load_clicked, "secondaryButton", "Tải timeline"),
             ("Auto-fit", self.autofit_all, "secondaryButton", "Auto-fit toàn bộ clip"),
             ("Lưu", self.save, "secondaryButton", "Lưu timeline"),
             ("Xuất", self.export, "primaryButton", "Xuất video lồng tiếng"),
@@ -692,9 +699,25 @@ class TimelineEditor(QWidget):
         # Right panel: inspector
         insp_box = QFrame()
         insp_box.setObjectName("glassPanel")
-        insp_l = QVBoxLayout(insp_box)
-        insp_l.setContentsMargins(12, 12, 12, 12)
-        insp_l.setSpacing(8)
+        insp_outer = QVBoxLayout(insp_box)
+        insp_outer.setContentsMargins(6, 6, 6, 6)
+        # Cuộn khi panel thấp, thay vì để Qt ép các ô đè lên nhau.
+        self.insp_scroll = QScrollArea()
+        self.insp_scroll.setWidgetResizable(True)
+        self.insp_scroll.setFrameShape(QFrame.NoFrame)
+        self.insp_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.insp_scroll.viewport().setAutoFillBackground(False)
+        insp_outer.addWidget(self.insp_scroll)
+        insp_body = QWidget()
+        insp_body.setObjectName("inspectorBody")
+        insp_body.setStyleSheet(
+            "#inspectorBody { background:transparent; }"
+            "QAbstractSpinBox { min-height:18px; padding:3px 30px 3px 10px; border-radius:10px; }"
+            "QAbstractSpinBox:focus { padding:2px 29px 2px 9px; }"
+        )
+        insp_l = QVBoxLayout(insp_body)
+        insp_l.setContentsMargins(6, 6, 6, 6)
+        insp_l.setSpacing(6)
 
         self.insp_header = QLabel("Chưa chọn clip")
         self.insp_header.setStyleSheet("font-weight:700;")
@@ -799,6 +822,8 @@ class TimelineEditor(QWidget):
         self.sub_text_edit.textChanged.connect(self._on_sub_inspector_changed)
         insp_l.addWidget(self.sub_text_edit)
         insp_l.addStretch()
+        self.insp_scroll.setWidget(insp_body)
+        insp_body.setAutoFillBackground(False)  # setWidget() tự bật nền đục
         top_split.addWidget(insp_box)
         top_split.setSizes([205, 650, 250])
 
@@ -902,14 +927,29 @@ class TimelineEditor(QWidget):
 
     # --- Load / Save / Export ---
     def load(self) -> None:
+        """Load the latest timeline (silent on failure: also called on tab switch)."""
+        self._load(notify=False)
+
+    def _on_load_clicked(self) -> None:
+        """Handler of the "Tải" button: same as load() but tells the user why it failed."""
+        self._load(notify=True)
+
+    def _load(self, notify: bool) -> None:
         root = Path(__file__).resolve().parents[2] / "output"
         output_dir = resolve_latest_srt_output(self.config.get("last_render_dir", ""), root)
-        if not output_dir:
-            return self._set_status("Chưa có output")
-        path = Path(output_dir) / "dub_timeline.json"
-        if not path.exists():
-            return self._set_status("Thiếu dub_timeline.json")
-        self.load_path(path)
+        lookup = locate_dub_timeline(output_dir, root)
+        if not lookup.found:
+            self._report_missing_timeline(lookup.short, lookup.message, lookup.searched, notify)
+            return
+        self.load_path(lookup.path)
+
+    def _report_missing_timeline(self, short: str, message: str, searched: Path | None, notify: bool) -> None:
+        # Header has little room: keep the status short, full text goes to tooltip/dialog/log.
+        logger.warning("Không tải được timeline: %s (đường dẫn đã tìm: %s)", message.splitlines()[0], searched)
+        self._set_status(short)
+        self.status.setToolTip(message)
+        if notify:
+            QMessageBox.information(self, "Chưa có timeline lồng tiếng", message)
 
     def load_path(self, path: Path) -> None:
         try:

@@ -1,4 +1,5 @@
 """Rate-limit regression tests for Google translation."""
+import json
 import unittest
 from unittest.mock import patch
 
@@ -17,6 +18,36 @@ class _Response:
 
     def json(self):
         return self.payload
+
+
+def _three_sentence_segment():
+    times = [(10.0, 10.5), (10.5, 11.0), (11.2, 11.6), (11.6, 12.0), (12.5, 12.8), (12.8, 13.0)]
+    return {
+        "start": 10.0, "end": 13.0, "text": "abcdef",
+        "words": [{"word": char, "start": a, "end": b} for char, (a, b) in zip("abcdef", times)],
+    }
+
+
+def _ai_reply(*texts):
+    """AI JSON reply with one sentence per segment, in order."""
+    return json.dumps({"segments": [
+        {"id": number, "sentences": [{"text": text, "src_word_start": 0, "src_word_end": 0}]}
+        for number, text in enumerate(texts)
+    ]}, ensure_ascii=False)
+
+
+_AI_ENV = {
+    "AI_TRANSLATION_ENABLED": "true",
+    "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1",
+    "AI_TRANSLATION_API_KEY": "test-key",
+    "AI_TRANSLATION_MODEL": "test-model",
+}
+
+
+def _ai_response(content):
+    response = unittest.mock.Mock()
+    response.json.return_value = {"choices": [{"message": {"content": content}}]}
+    return response
 
 
 class TranslatorTests(unittest.TestCase):
@@ -111,10 +142,7 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(result[0]["text"], "mot")
 
     def test_ai_uses_openai_compatible_endpoint_and_preserves_segments(self):
-        response = unittest.mock.Mock()
-        response.json.return_value = {
-            "choices": [{"message": {"content": f"mot{translator._SEGMENT_SEPARATOR}hai"}}]
-        }
+        response = _ai_response(_ai_reply("mot", "hai"))
         with patch.dict("os.environ", {
             "AI_TRANSLATION_BASE_URL": "http://localhost:20128/v1/",
             "AI_TRANSLATION_API_KEY": "test-key",
@@ -128,7 +156,7 @@ class TranslatorTests(unittest.TestCase):
 
         self.assertEqual(post.call_args.args[0], "http://localhost:20128/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer test-key")
-        self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
+        self.assertEqual([segment["text"] for segment in result], ["mot.", "hai."])
 
     def test_ai_retries_transient_completion_failure(self):
         response = unittest.mock.Mock()
@@ -156,7 +184,7 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual([segment["text"] for segment in result], ["mot", "hai"])
 
     def test_ai_prompt_covers_pronouns_punctuation_and_batch_context(self):
-        prompt = translator._build_ai_system_prompt("vi", "[[[DUBBING_SEGMENT_SPLIT]]]")
+        prompt = translator._build_ai_system_prompt("vi")
         self.assertIn("XƯNG HÔ", prompt)
         self.assertIn("NGẮT NGHỈ", prompt)
         self.assertIn("dấu phẩy", prompt)
@@ -167,13 +195,8 @@ class TranslatorTests(unittest.TestCase):
         def fake_post(_url, headers=None, json=None, timeout=None):
             user_msg = json["messages"][1]["content"]
             seen_users.append(user_msg)
-            body = user_msg.split("[NỘI DUNG CẦN DỊCH — TRẢ VỀ ĐÚNG CÁC ĐOẠN NÀY]\n")[-1]
-            count = len(body.split(translator._SEGMENT_SEPARATOR))
-            resp = unittest.mock.Mock()
-            resp.json.return_value = {
-                "choices": [{"message": {"content": translator._SEGMENT_SEPARATOR.join(f"vi_{i}" for i in range(count))}}]
-            }
-            return resp
+            count = user_msg.count("### SEGMENT ")
+            return _ai_response(_ai_reply(*[f"vi_{i}" for i in range(count)]))
 
         segs = [{"start": float(i), "end": float(i + 0.8), "text": f"line_{i}"} for i in range(52)]
         with patch.dict("os.environ", {
@@ -188,6 +211,122 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(len(seen_users), 2)
         self.assertIn("[NGỮ CẢNH CÁC CÂU TRƯỚC", seen_users[1])
         self.assertIn("vi_49", seen_users[1])
+
+    def test_maps_three_sentences_from_word_timestamps(self):
+        result = translator._map_sentences_to_timing(_three_sentence_segment(), [
+            {"text": "Một", "src_word_start": 0, "src_word_end": 1},
+            {"text": "Hai?", "src_word_start": 2, "src_word_end": 3},
+            {"text": "Ba", "src_word_start": 4, "src_word_end": 5},
+        ])
+
+        self.assertEqual([item["text"] for item in result], ["Một.", "Hai?", "Ba."])
+        self.assertEqual([item["original"] for item in result], ["ab", "cd", "ef"])
+        self.assertEqual([(item["start"], item["end"]) for item in result], [(10.0, 11.0), (11.2, 12.0), (12.5, 13.0)])
+        self.assertEqual({item["timing_source"] for item in result}, {"word_map"})
+
+    def test_bad_word_mapping_falls_back_to_character_ratio(self):
+        good = _three_sentence_segment()
+        cases = {
+            "out of range": (good, [(0, 1), (2, 99)]),
+            "overlap": (good, [(0, 3), (2, 5)]),
+            "reversed": (good, [(1, 0), (2, 5)]),
+            "negative": (good, [(-1, 1), (2, 5)]),
+            "not int": (good, [("0", 1), (2, 5)]),
+            "missing": (good, [(None, None), (2, 5)]),
+            "no words": ({**good, "words": []}, [(0, 1), (2, 5)]),
+            "broken word": ({**good, "words": [{}] * 6}, [(0, 1), (2, 5)]),
+        }
+        for name, (segment, ranges) in cases.items():
+            with self.subTest(name):
+                result = translator._map_sentences_to_timing(segment, [
+                    {"text": text, "src_word_start": first, "src_word_end": last}
+                    for text, (first, last) in zip(["aa", "bbbbbbbb"], ranges)
+                ])
+
+                self.assertEqual({item["timing_source"] for item in result}, {"ratio_fallback"})
+                self.assertEqual(result[0]["start"], 10.0)
+                self.assertAlmostEqual(result[0]["end"], 10.0 + 3.0 * 3 / 12)
+                self.assertEqual(result[1]["start"], result[0]["end"])
+                self.assertAlmostEqual(result[1]["end"], 13.0)
+
+    def test_maps_real_whisper_segment_to_full_window(self):
+        segment = {"start": 0.0, "end": 0.68, "text": "我叫陈宇", "words": [
+            {"word": "我", "start": 0.0, "end": 0.24}, {"word": "叫", "start": 0.24, "end": 0.36},
+            {"word": "陈", "start": 0.36, "end": 0.52}, {"word": "宇", "start": 0.52, "end": 0.68},
+        ]}
+
+        result = translator._map_sentences_to_timing(
+            segment, [{"text": "Tôi là Trần Vũ", "src_word_start": 0, "src_word_end": 3}],
+        )
+
+        self.assertEqual(result, [{
+            "start": 0.0, "end": 0.68, "original": "我叫陈宇",
+            "text": "Tôi là Trần Vũ.", "timing_source": "word_map",
+        }])
+
+    def test_ai_splits_segment_into_timed_sentences_and_resumes(self):
+        content = json.dumps({"segments": [{"id": 0, "sentences": [
+            {"text": "Một", "src_word_start": 0, "src_word_end": 1},
+            {"text": "Hai", "src_word_start": 2, "src_word_end": 3},
+            {"text": "Ba", "src_word_start": 4, "src_word_end": 5},
+        ]}]}, ensure_ascii=False)
+        segment = _three_sentence_segment()
+        progress = []
+        with patch.dict("os.environ", _AI_ENV), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", return_value=_ai_response(f"```json\n{content}\n```")) as post:
+            result = translator.translate([segment], progress_cb=lambda items: progress.extend(items))
+            saved = json.loads(json.dumps(progress))
+            resumed = translator.translate([segment], initial_translations=saved)
+
+        self.assertEqual(post.call_count, 1)
+        self.assertIn("[0]a [1]b [2]c", post.call_args.kwargs["json"]["messages"][1]["content"])
+        self.assertEqual([item["text"] for item in result], ["Một.", "Hai.", "Ba."])
+        self.assertEqual((result[0]["start"], result[-1]["end"]), (10.0, 13.0))
+        self.assertEqual(resumed, result)
+
+    def test_ai_wrong_indices_use_ratio_fallback(self):
+        content = json.dumps({"segments": [{"id": 0, "sentences": [
+            {"text": "Một", "src_word_start": 0, "src_word_end": 50},
+            {"text": "Hai", "src_word_start": "x"},
+        ]}]}, ensure_ascii=False)
+        with patch.dict("os.environ", _AI_ENV), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", return_value=_ai_response(content)):
+            result = translator.translate([_three_sentence_segment()])
+
+        self.assertEqual([item["timing_source"] for item in result], ["ratio_fallback"] * 2)
+        self.assertEqual((result[0]["start"], result[-1]["end"]), (10.0, 13.0))
+
+    def test_unusable_ai_reply_falls_back_to_google_without_splitting(self):
+        for content in ("not json", "{broken", '{"segments": 5}', '{"segments": []}', "[1]"):
+            with self.subTest(content), patch.dict("os.environ", _AI_ENV), \
+                    patch.object(translator.time, "sleep"), \
+                    patch.object(translator.requests, "post", return_value=_ai_response(content)), \
+                    patch.object(translator.requests, "get", return_value=_Response()):
+                result = translator.translate([{"start": 0.0, "end": 1.0, "text": "hello"}])
+
+                self.assertEqual(result, [{"start": 0.0, "end": 1.0, "original": "hello", "text": "vi:hello"}])
+
+    def test_segment_skipped_by_ai_is_translated_by_google(self):
+        with patch.dict("os.environ", _AI_ENV), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", return_value=_ai_response(_ai_reply("mot"))), \
+                patch.object(translator.requests, "get", return_value=_Response(payload=[[["hai"]]])):
+            result = translator.translate([
+                {"start": 0.0, "end": 1.0, "text": "one"},
+                {"start": 1.0, "end": 2.0, "text": "two"},
+            ])
+
+        self.assertEqual([item["text"] for item in result], ["mot.", "hai"])
+        self.assertNotIn("timing_source", result[1])
+
+    def test_end_punctuation_is_added_only_when_requested(self):
+        clean = translator._clean_translated_line
+        self.assertEqual(clean("Xin chào"), "Xin chào")
+        self.assertEqual(clean("Xin chào", ensure_end_punct=True), "Xin chào.")
+        self.assertEqual(clean("Xin chào ,", ensure_end_punct=True), "Xin chào.")
+        for done in ("Đi đi!", "Ai đó?", "Thôi…", "Rồi.", 'Anh bảo "đi."'):
+            self.assertEqual(clean(done, ensure_end_punct=True), done)
+        self.assertEqual(clean("  ", ensure_end_punct=True), "")
+        self.assertEqual(clean(" , ", ensure_end_punct=True), "")
 
 
 if __name__ == "__main__":
