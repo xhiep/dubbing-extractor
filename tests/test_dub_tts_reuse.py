@@ -26,6 +26,10 @@ class TtsReuseTests(unittest.TestCase):
     def tearDown(self):
         self._tmp.cleanup()
 
+    def _raw_files(self, result):
+        clips = json.loads(result["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
+        return [self.out / "dub_segments" / c["raw_audio"] for c in clips]
+
     def _run(self, segments=SEGMENTS, voice="v1", boom_on=None, hard_kill=False, kill_before_key=False):
         spoken = []
 
@@ -81,9 +85,10 @@ class TtsReuseTests(unittest.TestCase):
         self.assertEqual(len(spoken), 4)
 
     def test_missing_or_empty_file_is_spoken_again(self):
-        self._run()
-        (self.out / "dub_segments" / "seg_0002_raw.wav").unlink()
-        (self.out / "dub_segments" / "seg_0004_raw.wav").write_bytes(b"")
+        _s, _l, res = self._run()
+        files = self._raw_files(res)
+        files[1].unlink()
+        files[3].write_bytes(b"")
         spoken, _l, _r = self._run()
         self.assertEqual(spoken, ["Câu hai.", "Câu bốn."])
 
@@ -96,33 +101,63 @@ class TtsReuseTests(unittest.TestCase):
         self.assertIsNotNone(res2)
 
     def test_file_left_half_written_by_a_killed_run_is_never_trusted(self):
-        # lần 1 xong cụm 3 với chữ A; lần 2 sửa thành B, ghi dở file rồi bị giết; lần 3 quay lại chữ A.
+        # lần 1 xong cụm 3 với chữ A; lần 2 sửa thành B, ghi dở file rồi bị giết; lần 3 vẫn chữ B.
         a = [dict(s) for s in SEGMENTS]
         b = [dict(s) for s in SEGMENTS]
         b[2]["text"] = "Câu ba khác."
         self._run(a)
         spoken, _l, _r = self._run(b, boom_on=0, hard_kill=True)
         self.assertEqual(spoken, [])
-        spoken2, _l, _r = self._run(a)
-        self.assertEqual(spoken2, ["Câu ba."], "file dở của lần bị giết bị tin nhầm")
+        spoken2, _l, _r = self._run(b)
+        self.assertEqual(spoken2, ["Câu ba khác."], "file dở của lần bị giết bị tin nhầm")
+        spoken3, _l, _r = self._run(a)
+        self.assertEqual(spoken3, [], "giọng của chữ A phải còn nguyên")
 
     def test_finished_file_without_key_is_not_mixed_up_with_old_text(self):
-        # lần 2 đọc xong cụm 3 (chữ B) nhưng bị giết trước khi ghi .key; lần 3 dùng chữ A:
-        # file giờ là giọng của B, nên tuyệt đối không được dùng lại cho A.
+        # lần 2 đọc xong cụm 3 (chữ B) nhưng bị giết trước khi ghi .key: B phải đọc lại,
+        # còn giọng của A nằm ở file khác nên dùng lại được.
         a = [dict(s) for s in SEGMENTS]
         b = [dict(s) for s in SEGMENTS]
         b[2]["text"] = "Câu ba khác."
         self._run(a)
         self._run(b, kill_before_key=True)
         spoken, _l, _r = self._run(a)
-        self.assertEqual(spoken, ["Câu ba."])
+        self.assertEqual(spoken, [])
+        spoken_b, _l, _r = self._run(b)
+        self.assertEqual(spoken_b, ["Câu ba khác."])
 
     def test_progress_is_kept_when_run_stops_midway(self):
         first, _l, res = self._run(boom_on=2)
         self.assertIsNone(res)
         self.assertEqual(first, ["Câu một.", "Câu hai."])
         keys = sorted(p.name for p in (self.out / "dub_segments").glob("*.key"))
-        self.assertEqual(keys, ["seg_0001_raw.key", "seg_0002_raw.key"])
+        self.assertEqual(len(keys), 2)
+
+    def test_inserting_a_line_only_speaks_the_new_one(self):
+        self._run()
+        inserted = [dict(s) for s in SEGMENTS]
+        inserted.insert(1, {"start": 1.1, "end": 1.4, "text": "Câu chen."})
+        spoken, _l, _r = self._run(inserted)
+        self.assertEqual(spoken, ["Câu chen."])
+
+    def test_deleting_a_line_speaks_nothing(self):
+        self._run()
+        spoken, _l, res = self._run(SEGMENTS[1:])
+        self.assertEqual(spoken, [])
+        self.assertEqual(len(self._raw_files(res)), 3)
+
+    def test_old_numbered_files_are_reused_and_left_in_place(self):
+        _s, _l, res = self._run()
+        old = []
+        for number, path in enumerate(self._raw_files(res), start=1):
+            target = path.with_name(f"seg_{number:04d}_raw.wav")
+            path.rename(target)
+            path.with_suffix(".key").rename(target.with_suffix(".key"))
+            old.append(target)
+        spoken, _l, res2 = self._run(SEGMENTS[1:])
+        self.assertEqual(spoken, [])
+        self.assertTrue(all(p.exists() for p in old), "timeline cũ vẫn cần file cũ")
+        self.assertTrue(all(p.name.startswith("tts_") and p.exists() for p in self._raw_files(res2)))
 
 if __name__ == "__main__":
     unittest.main()

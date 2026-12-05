@@ -497,6 +497,25 @@ def _tts_reusable(raw_wav: Path, key: str) -> bool:
         return False
 
 
+def _tts_raw_path(dub_dir: Path, key: str) -> Path:
+    """Tên file giọng theo nội dung: chèn/xoá dòng không làm lệch file của các câu khác."""
+    return dub_dir / f"tts_{key[:20]}_raw.wav"
+
+
+def _legacy_tts_files(dub_dir: Path) -> dict[str, Path]:
+    """Giọng đã tạo theo cách đặt tên cũ (seg_NNNN_raw.wav), tra theo dấu .key."""
+    found: dict[str, Path] = {}
+    for key_file in dub_dir.glob("seg_*_raw.key"):
+        wav = key_file.with_suffix(".wav")
+        try:
+            key = key_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if _tts_reusable(wav, key):
+            found[key] = wav
+    return found
+
+
 def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
@@ -575,16 +594,21 @@ def render_dubbed_outputs(
     srt_entries: list[dict] = []
     scene_cuts: list[int] = []
     reused = 0
+    legacy_files = _legacy_tts_files(dub_dir)
     cursor = 0.0
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
         target_start = float(seg["start"])
         target_end = max(target_start + 0.1, float(seg["end"]))
         start = max(target_start, cursor)
-        raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         api_base = remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
         tts_key = _tts_key(text, "preset", preset_voice, api_base)
+        raw_wav = _tts_raw_path(dub_dir, tts_key)
+        if not _tts_reusable(raw_wav, tts_key) and tts_key in legacy_files:
+            _tts_key_path(raw_wav).unlink(missing_ok=True)
+            shutil.copy2(legacy_files[tts_key], raw_wav)  # giữ file cũ cho timeline cũ
+            _write_tts_key(raw_wav, tts_key)
         if _tts_reusable(raw_wav, tts_key):
             reused += 1
             if reused == 1 or reused % 500 == 0:
