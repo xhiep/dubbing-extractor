@@ -17,7 +17,7 @@ from .transcription.whisper_engine import transcribe
 from .transcription.translator import translate
 from .transcription.srt_generator import write_srt, parse_srt
 from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
-from .video_processing.video_encoder import render_clean_video
+from .video_processing.video_encoder import clamp_band, render_clean_video
 from ..utils.render_preview import keep_original_video, ORIGINAL_STEM
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
 from .video_processing.subtitle_burner import burn_subtitle
@@ -403,6 +403,55 @@ def step4_cover(
     }
 
 
+def step4_defer_cover(
+    raw_video: str,
+    out_dir: str,
+    cover_mode: str = "blur",
+    blur_power: int = 4,
+    video_speed: float = 1.0,
+    log_cb: Optional[Callable[[str], None]] = None,
+    band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
+    band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
+) -> Dict[str, Any]:
+    """Bước 4 của lượt có lồng tiếng: chuẩn bị video nền CHƯA che; việc che dời sang lúc Xuất.
+
+    Video nền là bản gốc giữ trong thư mục output; đổi tốc độ thì dựng thêm ``video_nen.mp4``.
+    ``cover_meta`` vẫn mang vị trí dải che để sub Việt nằm đúng chỗ như khi che ở bước 4.
+
+    Returns:
+        Cùng khoá với :func:`step4_cover`: ``final_video`` và ``cover_meta``.
+    """
+    _log = _make_log(log_cb)
+    _log("\n" + "="*52 + "\n  BƯỚC 4: CHUẨN BỊ VIDEO NỀN (che sub gốc lúc Xuất)\n" + "="*52)
+
+    if cover_mode not in ("none", "blur", "blackbar"):
+        cover_mode = "blur"
+    original = keep_original_video(Path(raw_video), Path(out_dir))
+    _w, h = get_dims(original)
+
+    base = original
+    if abs(float(video_speed or 1.0) - 1.0) > 0.001:
+        base = Path(out_dir) / "video_nen.mp4"
+        render_clean_video(original, base, "none", None, log_cb, blur_power=blur_power, video_speed=video_speed)
+
+    top_y = bottom_y = None
+    if cover_mode != "none":
+        top_y, bottom_y = clamp_band(h, band_from_percent(h, band_bottom_pct, band_height_pct))
+    _log(f"✓  Video nền: {base.name} (chưa che)")
+    return {
+        "final_video": str(base),
+        "cover_meta": {
+            "mode": cover_mode,
+            "video_speed": float(video_speed or 1.0),
+            "subtitle_top_y": top_y,
+            "subtitle_bottom_y": bottom_y,
+            "cover_top_y": top_y,
+            "cover_bottom_y": bottom_y,
+            "cover_at_export": True,
+        },
+    }
+
+
 def step5_export(
     segs_vi: list,
     out_dir: str,
@@ -492,6 +541,8 @@ def step5_export(
                 "band_height_pct": band_height_pct,
                 "top_box_pct": None if top_box_pct is None else list(top_box_pct),
                 "top_box_text": top_box_text,
+                # True: video nền chưa che, bước Xuất của tab Biên tập phải che.
+                "cover_at_export": cover_meta.get("cover_at_export") is True,
             },
             ensure_ascii=False,
             indent=2,
@@ -713,6 +764,11 @@ def process_video(
         state, resume_notes = apply_resume_check(state)
         for note in resume_notes:
             _log(f"⚠  {note}")
+        if (not enable_dub and state["current_step"] >= 4
+                and (state.get("cover_meta") or {}).get("cover_at_export") is True):
+            # Lượt trước có lồng tiếng nên video nền chưa che; không lồng tiếng thì phải che ngay.
+            _log("⚠  Lượt trước chưa che sub gốc (để dành lúc Xuất); lượt này không lồng tiếng nên làm lại từ bước 4.")
+            state["current_step"] = 3  # bước 4 chạy lại sẽ ghi đè final_video / cover_meta / srt_path
         if state["current_step"]:
             _log(f"↻  Tiep tuc tu buoc {state['current_step'] + 1}; giu nguyen file da xu ly.")
         raw_video = state.get("raw_video")
@@ -768,12 +824,19 @@ def process_video(
             return str(Path(out_dir).resolve())
 
         if state["current_step"] < 4:
-            result4 = step4_cover(
-                raw_video, out_dir, cover_mode,
-                blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
-                band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
-                top_box_pct=top_box_pct, top_box_text=top_box_text,
-            )
+            if enable_dub:
+                result4 = step4_defer_cover(
+                    raw_video, out_dir, cover_mode,
+                    blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
+                    band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
+                )
+            else:
+                result4 = step4_cover(
+                    raw_video, out_dir, cover_mode,
+                    blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
+                    band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
+                    top_box_pct=top_box_pct, top_box_text=top_box_text,
+                )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             srt_path = step5_export(
                 segs_vi, out_dir, title, cover_meta, raw_video,
@@ -788,9 +851,8 @@ def process_video(
             state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)
 
-        # Bước 6: Burn sub (optional). Dubbing starts from the clean video so
-        # its subtitles can be burnt again with the shifted voice timeline.
-        dub_video_source = final_video
+        # Bước 6: Burn sub (optional). Lượt có lồng tiếng không tạo video ở đây: che sub gốc,
+        # ghi sub Việt và trộn giọng đều làm lúc Xuất ở tab Biên tập.
         if burn_sub and segs_vi and srt_path and not enable_dub:
             burned = step6_burn(
                 final_video, srt_path, cover_meta, out_dir,
@@ -807,8 +869,8 @@ def process_video(
                 if parsed:
                     dub_segments = parsed
 
-            dubbed = step7_dub(
-                dub_video_source, dub_segments, out_dir,
+            step7_dub(
+                final_video, dub_segments, out_dir,
                 dub_mode=dub_mode,
                 dub_backend_mode=dub_backend_mode,
                 dub_remote_api_base=dub_remote_api_base,
@@ -818,16 +880,10 @@ def process_video(
                 dub_voice_volume=dub_voice_volume,
                 dub_source_volume=dub_source_volume,
                 dub_mix_mode=dub_mix_mode,
-                output_video_name="video_long_tieng.mp4",
                 log_cb=log_cb,
+                render_video=False,
             )
-            if burn_sub and dubbed.get("dub_srt"):
-                step6_burn(
-                    str(dubbed["dub_video"]), str(dubbed["dub_srt"]), cover_meta, out_dir,
-                    subtitle_font_scale=subtitle_font_scale, subtitle_font_size=subtitle_font_size,
-                    subtitle_margin_px=subtitle_margin_px,
-                    output_video_name="video_sub_viet_long_tieng.mp4", log_cb=log_cb,
-                )
+            _log("→  Chưa tạo file video. Mở tab 'Biên tập video', chỉnh sub / giọng rồi bấm Xuất.")
 
         state["current_step"] = 5
         _save_checkpoint(source_input, state)

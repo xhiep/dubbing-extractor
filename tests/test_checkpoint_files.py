@@ -63,7 +63,7 @@ class ResumeStepForTests(unittest.TestCase):
         self.final.unlink()
         new_step, notes = resume_step_for(self.state(4))
         self.assertEqual(new_step, 3)
-        self.assertIn("video đã che sub", notes[0])
+        self.assertIn("video nền của bước 4", notes[0])
 
     def test_missing_final_video_without_translation_goes_to_zero(self):
         self.final.unlink()
@@ -185,7 +185,7 @@ class ProcessVideoResumeTests(unittest.TestCase):
                 step.assert_not_called()
             s4.assert_called_once()
             s5.assert_called_once()
-            self.assertTrue(any("Không còn video đã che sub" in line for line in logs), logs)
+            self.assertTrue(any("Không còn video nền của bước 4" in line for line in logs), logs)
 
 
 if __name__ == "__main__":

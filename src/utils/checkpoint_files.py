@@ -41,8 +41,8 @@ def resume_step_for(
         return 0, [f"Không còn file audio ({state.get('raw_audio') or 'không ghi đường dẫn'}); xử lý lại từ đầu."]
     if step >= 4 and not _present(state.get("final_video"), exists):
         if state.get("segs_vi"):
-            return 3, [f"Không còn video đã che sub ({state.get('final_video') or 'không ghi đường dẫn'}); giữ bản dịch, làm lại từ bước 4."]
-        return 0, [f"Không còn video đã che sub ({state.get('final_video') or 'không ghi đường dẫn'}) và không có bản dịch; xử lý lại từ đầu."]
+            return 3, [f"Không còn video nền của bước 4 ({state.get('final_video') or 'không ghi đường dẫn'}); giữ bản dịch, làm lại từ bước 4."]
+        return 0, [f"Không còn video nền của bước 4 ({state.get('final_video') or 'không ghi đường dẫn'}) và không có bản dịch; xử lý lại từ đầu."]
     return step, []
 
 
