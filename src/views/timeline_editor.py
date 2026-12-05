@@ -21,7 +21,9 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
     QCheckBox,
     QDoubleSpinBox,
     QFormLayout,
@@ -69,7 +71,7 @@ from ..timeline.commands import (
     make_trim_clip_command,
     make_trim_subtitle_command,
 )
-from ..timeline.export import export_timeline_project
+from ..timeline.export import export_timeline_project, render_export_preview_frame
 from ..timeline.subtitles import subtitle_at
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
@@ -455,6 +457,26 @@ class ExportWorker(QObject):
                 subtitle_margin_px=self.subtitle_margin_px,
             )
             self.done.emit(res)
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class RealFrameWorker(QObject):
+    """Dựng 'khung thật' bằng FFmpeg ở luồng nền."""
+
+    done = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__()
+        self._args, self._kwargs = args, kwargs
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="timeline-real-frame", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            self.done.emit(str(render_export_preview_frame(*self._args, **self._kwargs)))
         except Exception as exc:
             self.failed.emit(str(exc))
 
@@ -896,6 +918,12 @@ class TimelineEditor(QWidget):
         self.burn_sub_check.setToolTip("Tắt: video xuất không có chữ, chỉnh vị trí/cỡ sub không ảnh hưởng file video.")
         self.burn_sub_check.toggled.connect(self._on_burn_sub_toggled)
         sub_form.addRow(self.burn_sub_check)
+        self.real_frame_btn = QPushButton("Khung thật")
+        self.real_frame_btn.setToolTip("Dựng khung tại vị trí đang dừng bằng FFmpeg, đúng như video xuất.")
+        self.real_frame_btn.clicked.connect(self.show_real_frame)
+        sub_form.addRow(self.real_frame_btn)
+        self._real_frame_dialog: Optional[QDialog] = None
+        self._real_frame_label: Optional[QLabel] = None
         insp_l.addLayout(sub_form)
 
         self.sub_text_edit = QPlainTextEdit()
@@ -1197,6 +1225,47 @@ class TimelineEditor(QWidget):
         self._export_worker.done.connect(self._on_export_done)
         self._export_worker.failed.connect(self._on_export_failed)
         self._export_worker.start()
+
+    def show_real_frame(self) -> None:
+        if not self.project or not self.output_dir or not self.video or not self.video.exists():
+            return self._set_status("Hãy tải timeline có video nguồn")
+        self.playback.pause()
+        ms = int(self.playback.playhead_ms)
+        self.real_frame_btn.setEnabled(False)
+        self._set_status("Đang dựng khung thật…")
+        self._real_frame_worker = RealFrameWorker(
+            self.video,
+            ms / 1000.0,
+            subtitle_at(self.project.subtitles, ms) or "",
+            self.output_dir / "_timeline_cache",
+            self.burn_sub_check.isChecked(),
+            load_render_meta(str(self.output_dir)),
+            font_scale=self._sub_font_scale,
+            font_size_override=self._sub_font_size,
+            margin_offset=self._sub_margin_px,
+        )
+        self._real_frame_worker.done.connect(self._on_real_frame_done)
+        self._real_frame_worker.failed.connect(self._on_real_frame_failed)
+        self._real_frame_worker.start()
+
+    def _on_real_frame_done(self, path: str) -> None:
+        self.real_frame_btn.setEnabled(True)
+        if self._real_frame_dialog is None:
+            self._real_frame_dialog = QDialog(self)
+            self._real_frame_dialog.setWindowTitle("Khung thật (như video xuất)")
+            self._real_frame_label = QLabel()
+            self._real_frame_label.setAlignment(Qt.AlignCenter)
+            QVBoxLayout(self._real_frame_dialog).addWidget(self._real_frame_label)
+        pixmap = QPixmap(path)
+        self._real_frame_label.setPixmap(pixmap.scaled(960, 720, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self._real_frame_dialog.adjustSize()
+        self._real_frame_dialog.show()
+        self._real_frame_dialog.raise_()
+        self._set_status("Đã dựng khung thật")
+
+    def _on_real_frame_failed(self, err: str) -> None:
+        self.real_frame_btn.setEnabled(True)
+        self._set_status(f"Không dựng được khung thật: {err}")
 
     def _on_export_done(self, result: dict) -> None:
         self.export_btn.setEnabled(True)

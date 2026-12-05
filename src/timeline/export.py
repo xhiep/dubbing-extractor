@@ -10,8 +10,12 @@ from typing import Callable, Optional
 
 from ..modules.transcription.srt_generator import write_srt
 from ..modules.tts.audio_dubber import _atempo_chain, _build_dub_track, _mux_dubbed_video
-from ..modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, ffprobe_cmd, probe_duration
-from ..modules.video_processing.subtitle_burner import burn_subtitle
+from ..modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, ffprobe_cmd, get_dims, probe_duration
+from ..modules.video_processing.subtitle_burner import (
+    build_burn_force_style,
+    burn_subtitle,
+    compute_subtitle_layout,
+)
 from .model import Clip, Project
 
 
@@ -146,6 +150,48 @@ def build_subtitle_srt_segments(
         for clip in (fallback_clips or [])
         if (clip.text or "").strip()
     ]
+
+
+def render_export_preview_frame(
+    video_path: Path,
+    time_sec: float,
+    text: str,
+    cache_dir: Path,
+    burn_sub: bool,
+    cover_meta: Optional[dict] = None,
+    font_scale: float = 1.0,
+    font_size_override: int = 0,
+    margin_offset: int = 0,
+) -> Path:
+    """Dựng một khung đúng như file xuất sẽ có: cùng ``write_srt`` + ``burn_subtitle`` style.
+
+    Raises:
+        RuntimeError: Nếu FFmpeg không dựng được khung (vd. thời điểm ngoài video).
+    """
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out_path = cache_dir / "real_frame.png"
+    out_path.unlink(missing_ok=True)
+    cmd = [ffmpeg_cmd(), "-y", "-ss", f"{max(0.0, time_sec):.3f}", "-i", str(video_path)]
+    if burn_sub and text.strip():
+        srt_path = cache_dir / "real_frame.srt"
+        write_srt([{"start": 0.0, "end": 3600.0, "text": text}], srt_path)
+        meta = cover_meta or {}
+        layout = compute_subtitle_layout(
+            get_dims(video_path)[1],
+            meta.get("subtitle_top_y"),
+            meta.get("subtitle_bottom_y"),
+            font_scale=font_scale,
+            font_size_override=font_size_override,
+            margin_offset=margin_offset,
+        )
+        style = build_burn_force_style(layout["font_size"], layout["margin_v"])
+        escaped = str(srt_path).replace("\\", "\\\\").replace(":", "\\:")
+        cmd += ["-vf", f"subtitles='{escaped}':force_style='{style}'"]
+    cmd += ["-frames:v", "1", "-update", "1", str(out_path)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0 or not out_path.exists():
+        raise RuntimeError(f"FFmpeg không dựng được khung:\n{(proc.stderr or '')[-500:]}")
+    return out_path
 
 
 def export_timeline_project(
