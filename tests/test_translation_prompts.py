@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from src.modules.transcription import translator
 from src.utils import translation_io as tio
 from src.utils.translation_style import VIETNAMESE_STYLE_RULES
 
@@ -50,6 +51,21 @@ class ManualGeminiPromptTests(unittest.TestCase):
             self.assertIn(fragment, prompt)
         for placeholder in ("{count}", "{file_name}", "{style_rules}"):
             self.assertNotIn(placeholder, prompt)
+
+
+class ApiSystemPromptTests(unittest.TestCase):
+    def test_vietnamese_target_gets_shared_rules_before_output_format(self):
+        for lang in ("vi", "VI", "vi-VN"):
+            prompt = translator._build_ai_system_prompt(lang)
+            self.assertIn(VIETNAMESE_STYLE_RULES, prompt, lang)
+        self.assertIn("tiếp tục đúng cặp xưng hô", prompt)
+        # Định dạng JSON phải vẫn là chỉ dẫn cuối cùng để app đọc được câu trả lời.
+        self.assertLess(prompt.index(VIETNAMESE_STYLE_RULES), prompt.index("ĐỊNH DẠNG ĐẦU RA"))
+        self.assertTrue(prompt.endswith('{"segments":[{"id":0,"sentences":[{"text":"...",'
+                                        '"src_word_start":0,"src_word_end":3}]}]}'))
+
+    def test_other_target_language_has_no_vietnamese_style_block(self):
+        self.assertNotIn(VIETNAMESE_STYLE_RULES, translator._build_ai_system_prompt("en"))
 
 
 if __name__ == "__main__":

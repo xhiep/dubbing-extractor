@@ -12,6 +12,7 @@ logger = logging.getLogger(__name__)
 
 from ...config import config
 from ...utils.text_utils import ensure_sentence_end, normalize_line
+from ...utils.translation_style import VIETNAMESE_STYLE_RULES
 
 _BATCH_SIZE = 50
 _REQUEST_INTERVAL_SECONDS = 0.26
@@ -110,12 +111,16 @@ def _map_sentences_to_timing(segment: dict, sentences: list[dict]) -> list[dict]
 
 
 def _build_ai_system_prompt(target_lang: str) -> str:
+    vietnamese = target_lang.strip().lower().startswith("vi")
+    style_block = f"{VIETNAMESE_STYLE_RULES}\n\n" if vietnamese else ""
     return (
         f"Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng video sang ngôn ngữ '{target_lang}'.\n"
+        f"{style_block}"
         "Quy tắc bắt buộc:\n"
         "1. Đọc toàn bộ các câu liên tiếp để nắm mạch truyện, sắc thái cảm xúc và mối quan hệ giữa các nhân vật.\n"
         "2. XƯNG HÔ NHẤT QUÁN: Chọn cặp đại từ xưng hô tự nhiên và đúng ngữ cảnh (ví dụ: tôi/bạn, anh/em, "
-        "cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...) và giữ đồng bộ xuyên suốt giữa các câu liên tiếp, không nhảy ngôi.\n"
+        "cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...) và giữ đồng bộ xuyên suốt giữa các câu liên tiếp, không nhảy ngôi. "
+        "Nếu có phần ngữ cảnh các câu trước, tiếp tục đúng cặp xưng hô đã dùng ở đó, trừ khi rõ ràng là sai.\n"
         "3. NGẮT NGHỈ & DẤU CÂU CHUẨN LỒNG TIẾNG: Đặt dấu phẩy (,), dấu chấm (.), dấu hỏi (?), dấu chấm than (!) "
         "hợp lý theo nhịp nói và từng cụm ý trong mỗi câu để TTS đọc có nhịp thở tự nhiên, không nuốt chữ, không ngắt gãy giữa cụm từ.\n"
         "4. TÁCH/GỌN CÂU VỪA NHỊP VIDEO: Dịch văn nói gãy gọn, súc tích, tránh câu rườm rà dài hơn khẩu hình và thời lượng gốc.\n"
