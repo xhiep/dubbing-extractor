@@ -10,7 +10,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from PySide6.QtCore import QPoint, QRect
-from PySide6.QtGui import QColor, QFont, QFontInfo, QImage, QRegion
+from PySide6.QtGui import QColor, QFont, QFontInfo, QFontMetricsF, QImage, QPainterPath, QRegion
 from PySide6.QtWidgets import QApplication, QWidget
 
 from src.modules.video_processing import subtitle_burner as burner
@@ -20,11 +20,26 @@ from src.views.timeline_editor import TimelineEditor
 RESOLUTIONS = ((1920, 1080), (1280, 720), (1080, 1920))
 MARGIN_OFFSETS = (-20, 0, 60)
 FONT_SIZE = 20  # đủ nhỏ để chữ mẫu nằm trên một dòng cả ở video dọc
-WORD = "HELLO"  # không có nét thòng/dấu: đáy pixel = đường chân chữ
+WORD = "HELLO"  # không có nét thòng/dấu
 SENTENCE = "Hôm nay mình sẽ nấu món canh chua cá thật ngon cho cả nhà ăn nhé."
-# Số đo font Arial / Liberation Sans, tính theo chiều cao ô chữ (ascent + descent = 2288 đơn vị).
-DESCENT = 434 / 2288
-CAP_HEIGHT = 1409 / 2288
+
+
+def _glyph_metrics(text: str):
+    """(đáy ô chữ -> đáy nét, chiều cao nét) theo tỉ lệ ô chữ, đọc từ font đậm đang có trên máy.
+
+    Arial (Windows) và Liberation Sans (Linux) trùng bề rộng chữ nhưng KHÔNG trùng hình nét,
+    nên không được ghi cứng số đo của một font.
+    """
+    font = QFont("Arial")
+    font.setBold(True)
+    font.setPixelSize(1000)
+    font.setHintingPreference(QFont.PreferNoHinting)
+    metrics = QFontMetricsF(font)
+    path = QPainterPath()
+    path.addText(0, 0, font, text)  # gốc tại đường chân chữ, y dương đi xuống
+    ink = path.boundingRect()
+    cell = metrics.ascent() + metrics.descent()
+    return (metrics.descent() - ink.bottom()) / cell, ink.height() / cell
 
 
 def _gray_bbox(width: int, height: int, data: bytes):
@@ -104,15 +119,16 @@ class BurnGoldenTests(unittest.TestCase):
         return burner.project_layout_to_frame(layout, *size)
 
     def test_export_matches_shared_geometry(self):
+        ink_gap, ink_height = _glyph_metrics(WORD)
         for size in RESOLUTIONS:
             for offset in MARGIN_OFFSETS:
                 with self.subTest(size=size, offset=offset):
                     view = self._view(size, FONT_SIZE, offset)
                     _, top, _, bottom = self._burned_bbox(size, WORD, FONT_SIZE, offset)
                     cell = view["font_cell_px"]
-                    expected_bottom = size[1] - view["margin_bottom_px"] - cell * DESCENT
+                    expected_bottom = size[1] - view["margin_bottom_px"] - cell * ink_gap
                     self.assertAlmostEqual(bottom, expected_bottom, delta=2)
-                    self.assertAlmostEqual(bottom - top, cell * CAP_HEIGHT, delta=max(2, cell * 0.04))
+                    self.assertAlmostEqual(bottom - top, cell * ink_height, delta=max(2, cell * 0.02))
 
     def test_overlay_matches_export(self):
         for size in RESOLUTIONS:
