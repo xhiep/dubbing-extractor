@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional
 
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
-from src.modules.video_processing.subtitle_burner import compute_subtitle_layout
+from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
 from src.utils.ui_helpers import expand_band_from_center, shift_band
 
 
@@ -132,18 +132,7 @@ def render_local_preview_composite(
     )
 
     srt_path = write_preview_srt(preview_text, output_dir)
-    style = (
-        f"FontName=Arial,"
-        f"FontSize={layout['font_size']},"
-        f"PrimaryColour=&H00FFFFFF,"
-        f"OutlineColour=&H00000000,"
-        f"BackColour=&H60000000,"
-        f"Bold=1,"
-        f"Outline=2,"
-        f"Shadow=1,"
-        f"Alignment=2,"
-        f"MarginV={layout['margin_v']}"
-    )
+    style = build_burn_force_style(layout["font_size"], layout["margin_v"])
 
     filter_parts = []
     current_label = "[0:v]"

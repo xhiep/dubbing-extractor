@@ -6,6 +6,13 @@ from typing import Optional, Callable
 
 logger = logging.getLogger(__name__)
 
+# Hệ tọa độ libass khi đọc SRT: header ASS do ffmpeg sinh ra có PlayRes 384x288 và MarginL/R = 10.
+# FontSize/MarginV/Outline trong force_style là đơn vị của hệ này, KHÔNG phải pixel video.
+SRT_PLAY_RES_X = 384
+SRT_PLAY_RES_Y = 288
+SRT_DEFAULT_MARGIN_X = 10
+BURN_OUTLINE = 2
+
 from .ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from .video_encoder import _has_nvenc, _build_enc_args, _run_ff
 from ...utils.file_utils import safe_path
@@ -55,6 +62,41 @@ def compute_subtitle_layout(
     return {
         "margin_v": margin_v,
         "font_size": font_size,
+    }
+
+def build_burn_force_style(font_size: int, margin_v: int) -> str:
+    """``force_style`` dùng chung cho video xuất và khung xem trước FFmpeg."""
+    return (
+        f"FontName=Arial,"
+        f"FontSize={font_size},"
+        f"PrimaryColour=&H00FFFFFF,"
+        f"OutlineColour=&H00000000,"
+        f"BackColour=&H60000000,"
+        f"Bold=1,"
+        f"Outline={BURN_OUTLINE},"
+        f"Shadow=1,"
+        f"Alignment=2,"
+        f"MarginV={margin_v}"
+    )
+
+def project_layout_to_frame(layout: dict, frame_width: float, frame_height: float) -> dict:
+    """Đổi kết quả ``compute_subtitle_layout`` (đơn vị libass) ra pixel của một khung hình.
+
+    Khung có thể là video gốc hoặc vùng video đang hiển thị (cùng tỉ lệ khung).
+
+    Returns:
+        ``font_cell_px``: chiều cao ô chữ (ascent + descent, cũng là khoảng cách giữa hai dòng);
+        ``margin_bottom_px``: từ đáy khung tới đáy ô chữ dòng cuối;
+        ``wrap_width_px``: bề rộng tối đa của một dòng trước khi libass ngắt;
+        ``outline_px``: độ dày viền.
+    """
+    scale = frame_height / SRT_PLAY_RES_Y
+    text_area = (SRT_PLAY_RES_X - 2 * SRT_DEFAULT_MARGIN_X) / SRT_PLAY_RES_X
+    return {
+        "font_cell_px": layout["font_size"] * scale,
+        "margin_bottom_px": layout["margin_v"] * scale,
+        "wrap_width_px": frame_width * text_area,
+        "outline_px": BURN_OUTLINE * scale,
     }
 
 def burn_subtitle(
@@ -113,18 +155,7 @@ def burn_subtitle(
     
     # Escape SRT path for ffmpeg
     srt_esc = str(srt).replace("\\", "\\\\").replace(":", "\\:")
-    style = (
-        f"FontName=Arial,"
-        f"FontSize={font_size},"
-        f"PrimaryColour=&H00FFFFFF,"
-        f"OutlineColour=&H00000000,"
-        f"BackColour=&H60000000,"
-        f"Bold=1,"
-        f"Outline=2,"
-        f"Shadow=1,"
-        f"Alignment=2,"
-        f"MarginV={margin_v}"
-    )
+    style = build_burn_force_style(font_size, margin_v)
     
     nvenc = _has_nvenc()
     enc_args, label = _build_enc_args(nvenc)
