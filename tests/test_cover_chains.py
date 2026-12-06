@@ -1,7 +1,9 @@
 """U5c-1: chuỗi filter che dùng chung cho video xuất và 'Khung thật'."""
 import unittest
 
-from src.modules.video_processing.video_encoder import build_cover_chains, clamp_band
+import subprocess
+from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd
+from src.modules.video_processing.video_encoder import boxblur_radii, build_cover_chains, clamp_band
 from src.timeline.cover_at_export import cover_geometry
 from src.utils.cover_band import cover_settings_from_meta
 
@@ -32,6 +34,19 @@ class BuildCoverChainsTests(unittest.TestCase):
     def test_clamp_band_stays_inside_frame(self):
         self.assertEqual(clamp_band(360, (-5, 9999)), (0, 359))
         self.assertEqual(clamp_band(360, (500, 10)), (358, 359))
+
+    def test_boxblur_radii_valid_for_odd_and_small_heights_in_ffmpeg(self):
+        ff = ffmpeg_cmd()
+        for band_h in (2, 3, 4, 24, 25):
+            luma_r, chroma_r = boxblur_radii(band_h)
+            self.assertLess(luma_r, max(1, band_h // 2))
+            chains, out = build_cover_chains("blur", (10, 10 + band_h - 1), 4, None, False)
+            res = subprocess.run(
+                [ff, "-y", "-loglevel", "error", "-f", "lavfi", "-i", "color=c=gray:s=320x176:d=0.1",
+                 "-filter_complex", ";".join(chains), "-map", out, "-frames:v", "1", "-f", "null", "-"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(res.returncode, 0, f"band_h={band_h}: {res.stderr}")
 
 
 class CoverGeometryTests(unittest.TestCase):

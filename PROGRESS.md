@@ -328,6 +328,10 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (sửa bug `boxblur` radius khi dải che lẻ/hẹp).**
+- Root cause của `test_tab1_preview_real_ffmpeg_frame_and_srt_save` (fail từ trước U4): ở video nhỏ hoặc dải che lẻ (vd `320x176`, `band_h=25`), `(band_h - 1) // 2 = 12` nhưng FFmpeg `boxblur` yêu cầu `luma_radius < band_h // 2` (`< 12`).
+- Đã tách `video_encoder.boxblur_radii(band_h)` (`luma_r = min(25, max(0, band_h // 2 - 1))`, `chroma_r = min(25, max(0, (band_h // 2) // 2 - 1))`) dùng chung cho `_blur_band_filter` và `preview_helpers.render_local_preview_composite`. Đã test FFmpeg thật `band_h` 2..25 + `test_all_tabs_ui` (7/7 OK) + `test_cover_chains` (9/9 OK) + `test_real_frame_cover` (8/8 OK) + `test_editor_export_golden` (2/2 OK).
+
 **CẬP NHẬT 2026-12-06 (phiên U11+U7 Windows, nền `ab02a6b`). Không có code dở, cây làm việc sạch.**
 1. Đã hoàn tất kiểm chứng U11 trên Windows thật và hoàn tất **U7**:
    - Sửa `tests/test_timeline_partial_readonly.py` (`test_partial_is_read_only_and_actions_are_disabled` bị fail sau U11c vì `Project` 0 clip + chưa khoá nay là "bản xem trước" mở phụ đề → khoá điểm khoá bằng `lock_subtitle_edits` + thêm test riêng cho bản xem trước).

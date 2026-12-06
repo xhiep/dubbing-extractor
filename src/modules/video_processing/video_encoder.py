@@ -36,13 +36,19 @@ def _build_enc_args(use_nvenc: bool) -> tuple:
         "libx264 CPU",
     )
 
+def boxblur_radii(band_h: int) -> tuple[int, int]:
+    """Bán kính boxblur hợp lệ cho FFmpeg (luôn < nửa kích thước mặt phẳng Y/UV kể cả khi band_h lẻ)."""
+    luma_r = min(25, max(0, band_h // 2 - 1))
+    chroma_r = min(25, max(0, (band_h // 2) // 2 - 1))
+    return luma_r, chroma_r
+
+
 def _blur_band_filter(top_y: int, band_h: int, blur_power: int) -> tuple[str, str]:
     """Làm mờ một dải ngang hết khung, suốt cả video.
 
     Trả về (filter_complex_string, output_label).
     """
-    luma_r = min(25, max(1, (band_h - 1) // 2))
-    chroma_r = min(25, max(1, (band_h // 2 - 1) // 2))
+    luma_r, chroma_r = boxblur_radii(band_h)
     parts = [
         "[0:v]split=2[base][src]",
         f"[src]crop=iw:{band_h}:0:{top_y},boxblur=luma_radius={luma_r}:luma_power={blur_power}:"

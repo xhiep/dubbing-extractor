@@ -7,6 +7,7 @@ from typing import Optional
 
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
+from src.modules.video_processing.video_encoder import boxblur_radii
 from src.utils.cover_band import band_from_percent, top_box_from_percent
 from src.utils.top_box_text import render_top_box_text
 
@@ -146,8 +147,7 @@ def render_local_preview_composite(
 
         if cover_mode == "blur":
             power = max(1, min(10, blur_power))
-            luma_r = min(25, max(1, (band_h - 1) // 2))
-            chroma_r = min(25, max(1, (band_h // 2 - 1) // 2))
+            luma_r, chroma_r = boxblur_radii(band_h)
             filter_parts.append(f"{current_label}split=2[base][src]")
             filter_parts.append(
                 f"[src]crop=iw:{band_h}:0:{top_y},"
