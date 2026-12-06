@@ -16,6 +16,7 @@ logger = logging.getLogger(__name__)
 from ...config import config
 from ..video_processing.ffmpeg_wrapper import LOCAL_FFMPEG
 from ...utils.progress import ProgressReporter
+from . import whisper_chunks
 
 _active_model = None
 _WHISPER_FRAMES_PER_SEC = 100  # thanh tiến độ của Whisper đếm frame mel 10ms
@@ -149,6 +150,77 @@ def _tighten_segment_timing(seg: dict) -> dict:
     return updated
 
 
+def _transcribe_once(model, audio_input, kwargs: dict) -> dict:
+    """Một lần gọi Whisper; bản whisper cũ không nhận một số tham số thì bỏ đi và thử lại."""
+    try:
+        return model.transcribe(audio_input, **kwargs)
+    except TypeError:
+        kwargs.pop("word_timestamps", None)
+        kwargs.pop("condition_on_previous_text", None)
+        return model.transcribe(audio_input, **kwargs)
+
+
+def _load_samples(audio: Path):
+    """Nạp audio 16 kHz mono để cắt đoạn; không nạp được (file lạ, thiếu ffmpeg) -> None."""
+    try:
+        samples = whisper.load_audio(str(audio))
+        return samples if len(samples) > 0 else None
+    except Exception:
+        return None
+
+
+def _quiet_cut_points(samples, hop_sec: float = 0.5) -> list[float]:
+    """Điểm lặng (giây) từ năng lượng RMS mỗi nửa giây; không tính được thì không có điểm nào."""
+    try:
+        import numpy as np
+
+        hop = int(whisper_chunks.SAMPLE_RATE * hop_sec)
+        usable = (len(samples) // hop) * hop
+        if usable <= 0:
+            return []
+        frames = np.asarray(samples[:usable], dtype=np.float32).reshape(-1, hop)
+        energies = np.sqrt((frames * frames).mean(axis=1)).tolist()
+        return whisper_chunks.quiet_points(energies, hop_sec)
+    except Exception:
+        return []
+
+
+def _run_chunked(model, audio: Path, samples, plan, model_name: str, kwargs: dict, log_cb=None) -> tuple[list, str]:
+    """Nhận dạng từng đoạn, ghi tiến độ sau mỗi đoạn; chạy lại thì bỏ qua đoạn đã xong."""
+    def _log(message):
+        if log_cb:
+            log_cb(message)
+
+    progress_path = audio.with_name("whisper_progress.json")
+    key = whisper_chunks.make_progress_key(audio, model_name, kwargs.get("language"), plan)  # ngôn ngữ do người dùng đặt
+    done = whisper_chunks.load_progress(progress_path, key)
+    if done:
+        _log(f"->  Tiep tuc Whisper: da co {len(done)}/{len(plan)} doan tu lan chay truoc")
+    language = kwargs.get("language") or "?"
+    rate = whisper_chunks.SAMPLE_RATE
+    for index, (start, end) in enumerate(plan):
+        if index in done:
+            continue
+        _log(f"->  Whisper doan {index + 1}/{len(plan)} ({start / 60:.1f}-{end / 60:.1f} phut)")
+        result = _transcribe_once(model, samples[int(start * rate):int(end * rate)], kwargs)
+        done[index] = [_tighten_segment_timing(seg) for seg in result.get("segments", [])]
+        if result.get("language") and not kwargs.get("language"):
+            kwargs["language"] = result["language"]  # cố định ngôn ngữ từ đoạn đầu cho mọi đoạn sau
+            language = result["language"]
+        try:
+            whisper_chunks.save_progress(progress_path, key, done)
+        except Exception as exc:  # không lưu được tiến độ thì vẫn nhận dạng tiếp
+            _log(f"! Khong luu duoc tien do Whisper ({exc})")
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    merged = whisper_chunks.merge_chunk_results((plan[i][0], done[i]) for i in range(len(plan)))
+    try:
+        progress_path.unlink()
+    except OSError:
+        pass
+    return merged, language
+
+
 def _run_transcription(audio: Path, model_name: str, device: str, use_fp16: bool, log_cb=None) -> list:
     def _log(message):
         if log_cb:
@@ -176,15 +248,22 @@ def _run_transcription(audio: Path, model_name: str, device: str, use_fp16: bool
         if config["source_language"]:
             kwargs["language"] = config["source_language"]
 
+        samples = _load_samples(audio)
+        plan = []
+        if samples is not None:
+            seconds = len(samples) / whisper_chunks.SAMPLE_RATE
+            plan = whisper_chunks.plan_chunks(seconds)
+            if len(plan) > 1:
+                plan = whisper_chunks.plan_chunks(seconds, cut_points=_quiet_cut_points(samples))
+
         with _whisper_progress(log_cb):
-            try:
-                result = model.transcribe(str(audio), **kwargs)
-            except TypeError:
-                kwargs.pop("word_timestamps", None)
-                kwargs.pop("condition_on_previous_text", None)
-                result = model.transcribe(str(audio), **kwargs)
-        segments = [_tighten_segment_timing(seg) for seg in result.get("segments", [])]
-        _log(f"->  {len(segments)} cau | ngon ngu: {result.get('language', '?')}")
+            if len(plan) > 1:
+                segments, language = _run_chunked(model, audio, samples, plan, model_name, kwargs, log_cb)
+            else:
+                result = _transcribe_once(model, str(audio), kwargs)
+                segments = [_tighten_segment_timing(seg) for seg in result.get("segments", [])]
+                language = result.get("language", "?")
+        _log(f"->  {len(segments)} cau | ngon ngu: {language}")
         return segments
 
 
