@@ -12,6 +12,7 @@ from typing import Optional
 
 from ..utils.timeline_locator import PARTIAL_FILENAME
 from .model import Project, SubtitleItem, Track, save_project
+from .subtitle_edits import preview_rows
 
 
 def _has_voices(path: Path) -> bool:
@@ -35,12 +36,11 @@ def write_preview_timeline(out_dir: Path, video: Path, segments: Optional[list])
         video_ref = os.path.relpath(Path(video).resolve(), out_dir.resolve())
     except ValueError:  # Windows: khác ổ đĩa
         video_ref = str(Path(video).resolve())
-    subtitles = []
-    for segment in segments or []:
-        start_ms, end_ms = int(round(float(segment["start"]) * 1000)), int(round(float(segment["end"]) * 1000))
-        text = str(segment.get("text", "")).strip()
-        if text and end_ms > start_ms:
-            subtitles.append(SubtitleItem(id=len(subtitles) + 1, start_ms=start_ms, end_ms=end_ms, text=text))
+    # id phụ đề do preview_rows đặt: U11 dựa vào đó để áp chỉnh sửa về đúng câu.
+    subtitles = [
+        SubtitleItem(id=row["id"], start_ms=row["start_ms"], end_ms=row["end_ms"], text=row["text"])
+        for row in preview_rows(segments)
+    ]
     project = Project(video=video_ref, tracks=[Track("A2", "dub", [])], subtitles=subtitles)
     temp = target.with_suffix(".json.part")
     save_project(project, temp)
