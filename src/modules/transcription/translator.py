@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from typing import Optional, Callable, List, Dict, Any
 
 import requests
@@ -19,7 +20,7 @@ _REQUEST_INTERVAL_SECONDS = 0.26
 _MAX_RATE_LIMIT_RETRIES = 3
 _REQUEST_TIMEOUT_SECONDS = 15
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
-_AI_REQUEST_TIMEOUT_SECONDS = 90
+_AI_REQUEST_TIMEOUT_SECONDS = 180
 _AI_REQUEST_RETRIES = 2
 _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
@@ -165,6 +166,21 @@ def _retry_delay_seconds(exc: BaseException, attempt: int) -> float:
     return min(max(backoff, asked), _AI_RETRY_AFTER_MAX_SECONDS)
 
 
+def _format_ai_error(exc: BaseException) -> str:
+    """Short, user-readable AI failure reason without leaking headers or keys."""
+    if isinstance(exc, requests.Timeout):
+        return f"timeout {_AI_REQUEST_TIMEOUT_SECONDS}s"
+    if isinstance(exc, requests.HTTPError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return f"HTTP {status}" if status is not None else "HTTP error"
+    if isinstance(exc, requests.exceptions.JSONDecodeError):
+        return "phan hoi khong phai JSON"
+    if isinstance(exc, requests.RequestException):
+        return f"loi ket noi ({type(exc).__name__})"
+    detail = str(exc).strip()
+    return f"{type(exc).__name__}: {detail[:120]}" if detail else type(exc).__name__
+
+
 def _post_ai_chat(
     system_prompt: str,
     user_content: str,
@@ -186,14 +202,23 @@ def _post_ai_chat(
                 json={
                     "model": model,
                     "temperature": 0.2,
+                    "stream": False,
                     "messages": [
                         {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_content},
                     ],
                 },
-                timeout=_AI_REQUEST_TIMEOUT_SECONDS,
+                timeout=(10, _AI_REQUEST_TIMEOUT_SECONDS),
             )
             response.raise_for_status()
+            headers = getattr(response, "headers", None)
+            content_type = (
+                next((v for k, v in headers.items() if str(k).lower() == "content-type"), "")
+                if isinstance(headers, Mapping)
+                else ""
+            )
+            if isinstance(content_type, str) and "text/event-stream" in content_type.lower():
+                raise ValueError("AI endpoint returned text/event-stream instead of JSON")
             choice = response.json()["choices"][0]
             content = choice["message"]["content"]
             if not isinstance(content, str) or not content.strip():
@@ -251,7 +276,7 @@ def _extract_global_context(
     except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
         logger.warning("Pass 1 global context failed; continuing without it: %s", exc)
         if log_cb:
-            log_cb("! Pass 1 lay ngu canh toan video loi; van tiep tuc dich tung nhom.")
+            log_cb(f"! Pass 1 lay ngu canh toan video loi ({_format_ai_error(exc)}); van tiep tuc dich tung nhom.")
         return ""
 
 
@@ -487,7 +512,7 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
             except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
                 logger.warning("AI translation failed; falling back to Google: %s", exc)
                 if log_cb:
-                    log_cb("! Dich AI loi; chuyen sang Google cho nhom hien tai.")
+                    log_cb(f"! Dich AI loi ({_format_ai_error(exc)}); chuyen sang Google cho nhom hien tai.")
         if split is None:
             translated, failed = _translate_with_retry(source, target_lang)
             split = [_clean_translated_line(item) for item in translated.split(_SEGMENT_SEPARATOR)]

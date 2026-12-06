@@ -369,6 +369,70 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual(clean("  ", ensure_end_punct=True), "")
         self.assertEqual(clean(" , ", ensure_end_punct=True), "")
 
+    def test_ai_requests_non_streaming_json_and_rejects_sse_response(self):
+        seen_payloads = []
+
+        def sse_or_json(_url, headers=None, json=None, timeout=None):
+            seen_payloads.append(json)
+            if json.get("stream") is not False:
+                resp = unittest.mock.Mock()
+                resp.headers = {"content-type": "text/event-stream"}
+                resp.json.side_effect = requests.exceptions.JSONDecodeError("Expecting value", "data: {}", 0)
+                return resp
+            resp = _ai_response(_ai_reply("mot"))
+            resp.headers = {"content-type": "application/json"}
+            return resp
+
+        with patch.dict("os.environ", _AI_ENV), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", side_effect=sse_or_json):
+            result = translator.translate([{"start": 0.0, "end": 1.0, "text": "one"}])
+
+        self.assertEqual(seen_payloads[0].get("stream"), False)
+        self.assertEqual([item["text"] for item in result], ["mot."])
+
+        # Nếu proxy vẫn trả về SSE bất chấp stream=False, phải báo rõ text/event-stream.
+        sse_resp = unittest.mock.Mock()
+        sse_resp.headers = {"Content-Type": "text/event-stream; charset=utf-8"}
+        sse_resp.json.side_effect = AssertionError("should fail before json()")
+        with patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", return_value=sse_resp):
+            with self.assertRaisesRegex(ValueError, "text/event-stream"):
+                translator._post_ai_chat("sys", "user", ("http://api", "key", "model"), retries=0)
+
+    def test_pass1_and_batch_errors_report_reason_to_log_cb_without_api_key(self):
+        secret_key = "sk-secret-key-do-not-leak"
+        env = {**_AI_ENV, "AI_TRANSLATION_API_KEY": secret_key}
+
+        # Pass 1 timeout -> log_cb phải nêu rõ timeout; Batch lỗi HTTP 400 -> log_cb phải nêu HTTP 400.
+        http_err_resp = unittest.mock.Mock()
+        http_err_resp.status_code = 400
+        http_err = requests.HTTPError(f"400 Bad Request for {secret_key}", response=http_err_resp)
+
+        def fake_post(_url, headers=None, json=None, timeout=None):
+            user_msg = json["messages"][1]["content"]
+            if "### SEGMENT " not in user_msg:
+                raise requests.ReadTimeout("timed out")
+            raise http_err
+
+        logs = []
+        segs = [{"start": float(i), "end": float(i + 0.5), "text": f"line_{i}"} for i in range(52)]
+        with patch.dict("os.environ", env), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", side_effect=fake_post), \
+                patch.object(translator.requests, "get", return_value=_Response(
+                    payload=[[[translator._SEGMENT_SEPARATOR.join(f"g{i}" for i in range(50))]]],
+                )):
+            # Batch 2 trả 2 câu để hoàn tất
+            with patch.object(translator.requests, "get", side_effect=[
+                _Response(payload=[[[translator._SEGMENT_SEPARATOR.join(f"g{i}" for i in range(50))]]]),
+                _Response(payload=[[[translator._SEGMENT_SEPARATOR.join(["g50", "g51"])]]]),
+            ]):
+                translator.translate(segs, log_cb=logs.append)
+
+        joined = "\n".join(logs)
+        self.assertTrue(any("Pass 1" in line and "timeout" in line.lower() for line in logs), logs)
+        self.assertTrue(any("Dich AI loi" in line and "HTTP 400" in line for line in logs), logs)
+        self.assertNotIn(secret_key, joined)
+
 
 if __name__ == "__main__":
     unittest.main()
