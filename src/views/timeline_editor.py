@@ -1210,6 +1210,20 @@ class TimelineEditor(QWidget):
             self._dirty = False
             self._set_status("Auto saved")
 
+    def flush_pending(self) -> None:
+        """Ghi NGAY mọi chỉnh sửa còn chờ timer (autosave 1,2s, vùng che 0,3s); gọi khi đóng app."""
+        if self._cover_timer.isActive():
+            self._flush_cover_edit()
+        self._autosave_timer.stop()
+        if self._dirty and self.project and self.path and not self._read_only:
+            try:
+                save_project(self.project, self.path)
+            except OSError as exc:
+                logger.warning("Không lưu được timeline khi đóng: %s", self.path, exc_info=True)
+                self._set_status(f"Không lưu được chỉnh sửa: {exc}")
+                return
+            self._dirty = False
+
     def _on_command_stack_changed(self) -> None:
         self.undo_btn.setEnabled(self.commands.can_undo)
         self.redo_btn.setEnabled(self.commands.can_redo)

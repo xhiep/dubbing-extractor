@@ -445,6 +445,9 @@ class StudioWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         if self._settings_timer.isActive():
             self._save_settings()
+        editor = getattr(self, "timeline_editor", None)
+        if editor is not None:
+            editor.flush_pending()  # chỉnh sửa tab Biên tập còn chờ timer không được mất khi đóng
         super().closeEvent(event)
 
     def _on_timeline_subtitle_style_edited(self, font_size: int, margin_px: int) -> None:
