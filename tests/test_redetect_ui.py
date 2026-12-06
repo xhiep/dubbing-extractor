@@ -248,6 +248,49 @@ class RedetectUITests(unittest.TestCase):
             self.editor.redetect_range(3000, 7000)
         self.assertEqual(seen, [("http://localhost:20128/v1", "key-ui", "model-ui")])
 
+    # ---- Y3c: log hiện ra Nhật ký để biết AI/model nào chạy ----
+    def _logs(self):
+        lines = []
+        self.editor.logMessage.connect(lines.append)
+        return lines
+
+    def test_start_is_logged_with_engine_model_and_audio(self):
+        self._audio()
+        lines = self._logs()
+        self.editor.settings_provider = lambda: (None, "AI gemini-x · Whisper medium")
+        self._start()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("[INFO] Nhận diện lại: bắt đầu 00:03.000 → 00:07.000"))
+        self.assertIn("audio_giong_noi.wav", lines[0])
+        self.assertIn("AI gemini-x · Whisper medium", lines[0])
+
+    def test_config_error_is_logged_as_error(self):
+        self._audio()
+        lines = self._logs()
+        self.editor.settings_provider = lambda: ("Bật dịch AI cần Endpoint, API key và Model.", "")
+        self._start()
+        self.assertEqual(lines, ["[ERROR] Nhận diện lại: Bật dịch AI cần Endpoint, API key và Model."])
+
+    def test_worker_progress_reaches_status_and_log_including_google_fallback(self):
+        lines = self._logs()
+        self.editor._on_redetect_progress("! Dich AI loi (timeout); chuyen sang Google cho nhom hien tai.")
+        self.assertIn("chuyen sang Google", self.editor.status.text())
+        self.assertEqual(lines, ["[INFO] Nhận diện lại: ! Dich AI loi (timeout); chuyen sang Google cho nhom hien tai."])
+
+    def test_failure_and_result_are_logged(self):
+        self._audio()
+        lines = self._logs()
+        self._start()
+        self.editor._on_redetect_failed("hết VRAM")
+        self.assertEqual(lines[-1], "[ERROR] Nhận diện lại: lỗi: hết VRAM")
+        self._start()
+        self.editor._on_redetect_done([])
+        self.assertIn("không nghe thấy lời nào", lines[-1])
+        self._start()
+        seg = {"start": 3.5, "end": 5.0, "text": "Xin chào", "original": "hello"}
+        self.editor._on_redetect_done([seg])
+        self.assertIn("nghe được 1 câu, thêm 1 phụ đề", lines[-1])
+
 
 class RedetectWorkerTests(unittest.TestCase):
     @classmethod

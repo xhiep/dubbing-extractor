@@ -673,6 +673,7 @@ class TimelineEditor(QWidget):
     """Multi-track timeline editor mounted by StudioWindow."""
 
     statusChanged = Signal(str)
+    logMessage = Signal(str)  # Y3c: dòng cho tab Nhật ký của cửa sổ chính
     subtitleStyleEdited = Signal(int, int)  # (cỡ chữ, lề lên/xuống) do người dùng chỉnh ở tab này
     burnSubEdited = Signal(bool)  # người dùng bật/tắt ghi sub vào video ở tab này
 
@@ -1249,6 +1250,16 @@ class TimelineEditor(QWidget):
     def _set_status(self, text: str) -> None:
         self.status.setText(text)
         self.statusChanged.emit(text)
+
+    def _log_redetect(self, text: str, level: str = "INFO") -> None:
+        """Y3c: ghi 'Nhận diện lại' vào Nhật ký (giao diện) và logger để biết AI/model/Whisper nào đã chạy."""
+        line = f"[{level}] Nhận diện lại: {text}"
+        getattr(logger, "error" if level == "ERROR" else "info")(line)
+        self.logMessage.emit(line)
+
+    def _on_redetect_progress(self, text: str) -> None:
+        self._set_status(text)
+        self._log_redetect(text)
 
     def _store_live_edits(self) -> None:
         """Bản dở: lưu NGAY chỉnh sửa ra file riêng (bản dở mới có thể tới bất kỳ lúc nào)."""
@@ -1925,6 +1936,7 @@ class TimelineEditor(QWidget):
         if self.settings_provider is not None:  # Y3: dùng đúng AI/model/Whisper đang chọn, lỗi thì dừng hẳn
             error, label = self.settings_provider()
             if error:
+                self._log_redetect(error, "ERROR")
                 return self._set_status(error)
         scale, offset, speed = timing_params(self._render_meta)
         self._redetect_job = (start_ms, end_ms, (scale, offset, speed))
@@ -1939,7 +1951,11 @@ class TimelineEditor(QWidget):
         self.redetect_btn.setEnabled(False)
         via = f" · {label}" if label else ""
         self._set_status(f"Đang nhận diện lại {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}{via}…")
-        worker.progress.connect(self._set_status)
+        self._log_redetect(
+            f"bắt đầu {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)} (audio {audio.name}) · "
+            f"{label or 'dùng cấu hình sẵn có'}"
+        )
+        worker.progress.connect(self._on_redetect_progress)
         worker.done.connect(self._on_redetect_done)
         worker.failed.connect(self._on_redetect_failed)
         worker.start()
@@ -1951,6 +1967,7 @@ class TimelineEditor(QWidget):
 
     def _on_redetect_failed(self, err: str) -> None:
         self._finish_redetect()
+        self._log_redetect(f"lỗi: {err}", "ERROR")
         self._set_status(f"Nhận diện lại lỗi: {err}")
 
     def _on_redetect_done(self, segments: list) -> None:
@@ -1963,6 +1980,7 @@ class TimelineEditor(QWidget):
         span = f"{format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}"
         if not rows:
             why = "không nghe thấy lời nào" if not segments else "các câu tìm được đều đã có phụ đề"
+            self._log_redetect(f"{span}: {why}")
             return self._set_status(f"Nhận diện lại {span}: {why}")
         holder: list[SubtitleItem] = []
         self.commands.execute(make_add_subtitles_command(self.project, rows, out=holder))
@@ -1970,6 +1988,7 @@ class TimelineEditor(QWidget):
         self.canvas.selected_sub_ids = {sub.id for sub in holder}
         self._after_model_edit()
         extra = f", bỏ {skipped} câu trùng/rỗng" if skipped else ""
+        self._log_redetect(f"xong {span}: nghe được {len(segments)} câu, thêm {len(holder)} phụ đề{extra}")
         if self._redetect_auto_voice and self.start_voice_queue([sub.id for sub in holder]):
             return
         self._set_status(

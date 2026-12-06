@@ -354,6 +354,7 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._studio_page())
         self.timeline_editor = TimelineEditor(self.config)
         self.timeline_editor.settings_provider = self._recognition_settings
+        self.timeline_editor.logMessage.connect(lambda text: self.log.append(text))  # Y3c: self.log tạo sau
         self.timeline_editor.add_inspector_section(self._preview_section())
         self._bind_cover_to_editor()
         for _w in (self.preview_font_scale, self.preview_font_size, self.preview_margin):

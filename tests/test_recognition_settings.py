@@ -63,5 +63,22 @@ class RecognitionSettingsTests(unittest.TestCase):
             self.assertEqual(_ai_settings(), (URL, "k2", "m2"))
 
 
+class RedetectLogWiringTests(unittest.TestCase):
+    """Y3c: dòng log của tab Biên tập phải xuất hiện trong Nhật ký của cửa sổ chính."""
+
+    def test_editor_log_lands_in_the_main_window_log(self):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtWidgets import QApplication
+        app = QApplication.instance() or QApplication([])
+        with patch("src.qt_app.load_app_config", return_value={}), \
+                patch("src.qt_app.list_voicestudio_voices", return_value=["v"]):
+            win = StudioWindow()
+        win.timer.stop()
+        self.addCleanup(win.deleteLater)
+        win.timeline_editor._log_redetect("bắt đầu thử · AI m · Whisper base")
+        self.assertIn("[INFO] Nhận diện lại: bắt đầu thử · AI m · Whisper base", win.log.toPlainText())
+
+
 if __name__ == "__main__":
     unittest.main()
