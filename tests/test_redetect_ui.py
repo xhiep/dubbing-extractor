@@ -200,6 +200,54 @@ class RedetectUITests(unittest.TestCase):
         self.assertIn("hết VRAM", self.editor.status.text())
         self.assertIsNone(self.editor._redetect_worker)
 
+    # ---- Y3b: dùng đúng AI/model/Whisper đang chọn ----
+    def test_provider_error_blocks_the_run_instead_of_silently_using_google(self):
+        self._audio()
+        self.editor.settings_provider = lambda: ("Bật dịch AI cần Endpoint, API key và Model.", "")
+        worker = self._start()
+        worker.assert_not_called()
+        self.assertIn("Bật dịch AI cần", self.editor.status.text())
+        self.assertIsNone(self.editor._redetect_worker)
+        self.assertIsNone(self.editor._redetect_job)
+        self.assertTrue(self.editor.redetect_btn.isEnabled())
+
+    def test_provider_label_is_shown_and_given_to_the_worker(self):
+        self._audio()
+        self.editor.settings_provider = lambda: (None, "AI gemini-x · Whisper medium")
+        worker = self._start()
+        self.assertEqual(worker.call_args.args[3], "AI gemini-x · Whisper medium")
+        self.assertIn("AI gemini-x · Whisper medium", self.editor.status.text())
+
+    def test_provider_runs_before_the_worker_is_created(self):
+        self._audio()
+        order = []
+        self.editor.settings_provider = lambda: order.append("settings") or (None, "x")
+        with patch.object(te, "RedetectWorker", side_effect=lambda *a: order.append("worker") or MagicMock()):
+            self.editor.redetect_range(3000, 7000)
+        self.assertEqual(order, ["settings", "worker"])
+
+    def test_translation_really_sees_the_ai_model_chosen_in_the_ui(self):
+        """End-to-end (logic): app vừa mở, env trống; ô AI đang tích với model-ui -> translate() phải thấy model-ui."""
+        from src.modules.transcription.translator import _ai_settings
+        from src.qt_app import apply_recognition_settings
+
+        self._audio()
+        seen = []
+
+        def fake_translate(segments, log=None, *a, **k):
+            seen.append(_ai_settings())
+            return []
+
+        self.editor.settings_provider = lambda: apply_recognition_settings(
+            True, "http://localhost:20128/v1", "key-ui", "model-ui", "small")
+        segs = [{"start": 3.0, "end": 5.0, "text": "hello"}]
+        with patch.dict("os.environ", {}, clear=True), \
+                patch.object(te.RedetectWorker, "start", lambda self: self._run()), \
+                patch("src.modules.transcription.whisper_engine.transcribe_range", return_value=segs), \
+                patch("src.modules.transcription.translator.translate", fake_translate):
+            self.editor.redetect_range(3000, 7000)
+        self.assertEqual(seen, [("http://localhost:20128/v1", "key-ui", "model-ui")])
+
 
 class RedetectWorkerTests(unittest.TestCase):
     @classmethod

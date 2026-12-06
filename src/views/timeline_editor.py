@@ -7,7 +7,7 @@ import os
 import shutil
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import (
     QAbstractListModel,
@@ -633,11 +633,12 @@ class RedetectWorker(QObject):
     failed = Signal(str)
     progress = Signal(str)
 
-    def __init__(self, audio: Path, start_s: float, end_s: float) -> None:
+    def __init__(self, audio: Path, start_s: float, end_s: float, label: str = "") -> None:
         super().__init__()
         self.audio = audio
         self.start_s = start_s
         self.end_s = end_s
+        self.label = label  # Y3: engine dịch + Whisper đang dùng, chỉ để hiện cho người dùng
 
     def start(self) -> None:
         threading.Thread(target=self._run, name="timeline-redetect", daemon=True).start()
@@ -654,7 +655,8 @@ class RedetectWorker(QObject):
             if not segments:
                 self.done.emit([])
                 return
-            self.progress.emit(f"Đang dịch {len(segments)} câu vừa nhận dạng…")
+            via = f" bằng {self.label}" if self.label else ""
+            self.progress.emit(f"Đang dịch {len(segments)} câu vừa nhận dạng{via}…")
             self.done.emit(list(translate(segments, self.progress.emit)))
         except Exception as exc:
             logger.exception("Nhận diện lại khoảng lỗi")
@@ -692,6 +694,8 @@ class TimelineEditor(QWidget):
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
         self._regen_sub_id: Optional[int] = None  # Y1: đang tạo giọng cho phụ đề CHƯA có clip
         self._redetect_worker: Optional[RedetectWorker] = None  # Y2: đang nhận diện lại một khoảng
+        # Y3: do cửa sổ chính gắn; trả (lỗi, nhãn) sau khi áp ô AI/Whisper đang chọn. None = dùng cấu hình sẵn có.
+        self.settings_provider: Optional[Callable[[], tuple[Optional[str], str]]] = None
         self._redetect_auto_voice = False  # Y2d: tạo giọng luôn cho sub mới sau khi nhận diện
         self._voice_queue: list[int] = []  # Y2d: phụ đề chờ tạo giọng (tuần tự, mỗi lần một cái)
         self._voice_batch_total = 0
@@ -1917,6 +1921,11 @@ class TimelineEditor(QWidget):
         audio = self._redetect_audio()
         if audio is None:
             return self._set_status("Không thấy audio gốc (audio_giong_noi.wav / audio_goc.mp3) trong thư mục kết quả")
+        label = ""
+        if self.settings_provider is not None:  # Y3: dùng đúng AI/model/Whisper đang chọn, lỗi thì dừng hẳn
+            error, label = self.settings_provider()
+            if error:
+                return self._set_status(error)
         scale, offset, speed = timing_params(self._render_meta)
         self._redetect_job = (start_ms, end_ms, (scale, offset, speed))
         self._redetect_auto_voice = bool(auto_voice)
@@ -1924,10 +1933,12 @@ class TimelineEditor(QWidget):
             audio,
             timeline_ms_to_audio_s(start_ms, scale, offset, speed),
             timeline_ms_to_audio_s(end_ms, scale, offset, speed),
+            label,
         )
         self._redetect_worker = worker
         self.redetect_btn.setEnabled(False)
-        self._set_status(f"Đang nhận diện lại {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}…")
+        via = f" · {label}" if label else ""
+        self._set_status(f"Đang nhận diện lại {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}{via}…")
         worker.progress.connect(self._set_status)
         worker.done.connect(self._on_redetect_done)
         worker.failed.connect(self._on_redetect_failed)
