@@ -35,6 +35,7 @@
 - [ ] S. Trạng thái máy + tự khởi động VoiceStudio + nút trạng thái (yêu cầu 2026-12-05) — S1–S4 xong ở Linux, CHƯA chạy Windows/VoiceStudio thật; xem mục S
 - [ ] T. Giọng lồng trễ dần ~3 phút ở video dài (thấy trong log 2026-12-05) — CHƯA sửa, chờ chủ repo chọn hướng; xem mục T
 - [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — U1–U3 xong; U4 còn chờ bấm tay; U5a–U5d xong ở Linux (U5c đã pass Windows; U5d chờ Windows); U5e-1/2a/2b code xong, chờ Windows bấm tay; U6, U7 chưa code; xem mục U, 'Bước tiếp theo' và PLAN_LUONG_MOI.md
+- [ ] U11. Sửa phụ đề Việt ngay trong tab Biên tập sau khi dịch, lồng tiếng dùng đúng bản đã sửa (yêu cầu chủ repo 2026-12-06) — U11a (hàm thuần, 22 test + mutation 12/12 pass ở Linux), U11b (nối `workflow.process_video`) và U11c (mở khoá ở `timeline_editor.py`) code xong; U11b/U11c CHƯA chạy (không có repo đầy đủ/PySide6 ở sandbox), CHỜ Windows + bấm tay; xem 'Bước tiếp theo' (phiên U11)
 
 ## Chi tiết từng phần
 
@@ -87,6 +88,11 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
     - U6d-2..4 Windows: 40/40 test OK (chủ repo chạy 2026-12-06). CHƯA bấm tay trọn vẹn (xem 'Bước tiếp theo').
     - Còn mở của U6d (nhỏ): trong bản dở người dùng vẫn bấm được chọn clip và nút phát (cố ý); thanh Xuất trên `qt_app` chưa có ràng buộc riêng ngoài `export_btn` của editor.
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
+- [ ] U11. Sửa phụ đề Việt ở tab Biên tập NGAY SAU KHI DỊCH; SRT và lồng tiếng dùng đúng bản đã sửa (chủ repo 2026-12-06). Thiết kế: chỉnh sửa lưu ở `dub_timeline.edits.json` (cơ chế U6e, theo chênh lệch có kiểm tra chữ gốc); ĐIỂM KHOÁ = ngay sau bước 4, trước `step5_export` (lúc đó danh sách câu đọc được chốt); sau điểm khoá phụ đề chưa có giọng khoá lại (file `subtitle_edits.locked`).
+    - [x] U11a (Linux, test thật): `src/timeline/subtitle_edits.py` (`preview_rows`, `apply_subtitle_edits`, `take_subtitle_edits`, `clear/lock/unlock_subtitle_edits`, `subtitle_edits_open`) + `tests/test_subtitle_edits.py` (22). `write_preview_timeline` dùng `preview_rows` (so với bản cũ: giống hệt trên 300 ca ngẫu nhiên).
+    - [x] U11b (CHƯA chạy): `workflow.process_video`: `unlock_subtitle_edits` đầu lượt nếu `current_step < 4`; `take_subtitle_edits` trước `step5_export`; `state.update(segs_vi=...)` + `clear_subtitle_edits` sau `_save_checkpoint`.
+    - [x] U11c (CHƯA chạy, cần PySide6): `TimelineEditor.load_path` không khoá phụ đề khi bản xem trước chưa có giọng và chưa khoá; `tests/test_subtitle_edit_unlock_ui.py` (4).
+    - [ ] U11d (tùy chọn, chưa làm): bảng kiểm tra bản dịch đọc `dub_timeline.edits.json` để hiện chỉnh sửa ở tab Biên tập (hiện hai nơi sửa cùng một dữ liệu, không đồng bộ hai chiều).
 
 #### Việc còn mở, KHÔNG nằm trong U (xem PROGRESS.md)
 S5 (Windows), T (giọng trễ dần — luồng mới giúp thấy sớm nhưng chưa phải là bản sửa), I (Gemini thật), 'Test end-to-end cuối cùng', D7.
@@ -321,6 +327,16 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên U11). Không có code dở. Khối này đứng trên khối 'phiên U10'. Sandbox phiên này KHÔNG có mạng (không clone/push, không cài PySide6), đọc code qua GitHub; giao bằng patch `git am`.**
+1. Yêu cầu chủ repo: sửa phụ đề Việt ngay trong tab Biên tập sau khi dịch, lồng tiếng dùng đúng bản đã sửa (= U11 mà khối U10 ghi CHƯA LÀM). Làm U11a/b/c (xem mục U11 trong phần U).
+2. Cách chạy: bật 'Dừng lại để kiểm tra bản dịch' -> dịch xong dừng ở bảng kiểm tra -> tab Biên tập đã có bản xem trước (U10) và sửa được phụ đề (sửa chữ, kéo, cắt, tách, xoá) -> 'Tiếp tục xử lý' -> sau bước 4, `take_subtitle_edits` đưa chỉnh sửa vào `segs_vi` -> SRT + `parse_srt` -> giọng đọc.
+3. Test: `tests/test_subtitle_edits.py` 22/22 (Linux, Python 3.12, model/locator giả); mutation 12/12 bị bắt. `preview_timeline` mới = cũ trên 300 ca ngẫu nhiên. Hunk của `workflow.py` và `timeline_editor.py` được sinh trên file ghép từ ĐÚNG các dòng đã đọc, `git am` thử trên file lệch 70-300 dòng đều áp được; chưa chạy `workflow` thật, chưa chạy test giao diện.
+4. Chủ repo chạy trên Windows sau `git am --keep-non-patch` (nếu báo lệch CRLF thêm `--ignore-whitespace`): `venv\Scripts\python.exe -m unittest tests.test_subtitle_edits tests.test_subtitle_edit_unlock_ui tests.test_live_edits tests.test_partial_editing tests.test_partial_timeline_wiring`. Test giao diện mới dựng `TimelineEditor` bằng cách patch `get_cached_proxy_path` và `MediaPrepWorker.start` (đoán, chưa thấy test giao diện khác): nếu lỗi ở bước dựng thì sửa test trước, chưa kết luận code sai.
+5. Bấm tay: (a) xử lý video NGẮN có lồng tiếng, bật dừng duyệt: ở tab Biên tập sửa một câu, kéo một câu, tách một câu, xoá một câu -> 'Tiếp tục xử lý' -> log có 'Đã áp N chỉnh sửa phụ đề'; `file_sub_viet.srt` + giọng đọc theo bản đã sửa; sau đó phụ đề chưa có giọng bị khoá. (b) sửa CÙNG một câu ở bảng kiểm tra và ở tab Biên tập -> log 'Bỏ qua 1 chỉnh sửa', bản của bảng thắng. (c) chạy lại một thư mục đã qua bước 4 -> phụ đề vẫn khoá.
+6. Hạn chế đã biết / còn mở: (i) sau điểm khoá không sửa được câu chưa có giọng (danh sách câu đọc đã chốt); muốn sửa trong lúc đang tạo giọng cần plan khác. (ii) Không có dừng duyệt thì cửa sổ sửa chỉ từ lúc dịch xong tới hết bước 4. (iii) Bảng kiểm tra và tab Biên tập sửa cùng dữ liệu, chưa đồng bộ hai chiều (U11d). (iv) Chạy tiếp từ checkpoint `current_step >= 4` không áp chỉnh sửa (đã qua điểm khoá). (v) Dòng thêm/tách mất trường `original` (file song ngữ bỏ qua dòng đó). (vi) Mỗi lần luồng xử lý ghi bản xem trước mới, tab nạp lại và đưa lựa chọn về phụ đề đầu tiên (chữ đang gõ không mất vì lưu từng lần gõ).
+7. Việc kế tiếp: chờ kết quả Windows ở mục 4-5; sau đó U11d (tùy chọn) hoặc U7. Còn mở từ trước: U6 bấm tay, U4, U5e-3, D7.
+📝 Lesson learned: điểm chốt dữ liệu phải gắn với bước ĐỌC dữ liệu đó (ở đây `step5_export`/danh sách câu đọc), rồi mới tính cửa sổ cho phép sửa; chỉnh sửa tách thành tập chênh lệch có kiểm tra chữ gốc thì áp lại an toàn khi bản nền đổi.
 
 **CẬP NHẬT 2026-12-06 (phiên U10). Không có code dở. Khối này đứng trên khối 'phiên U9'.**
 1. `timeline/preview_timeline.write_preview_timeline` ghi bản dở (không giọng) sau bước 1/2/3/4; `process_video(preview_cb)`; `Worker` phát `partial(path,0,0)`. Chỉ tự chuyển tab khi đã có giọng. Chỉ xem.
