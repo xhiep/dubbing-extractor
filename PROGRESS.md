@@ -328,6 +328,17 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U11+U7 Windows, nền `ab02a6b`). Không có code dở, cây làm việc sạch.**
+1. Đã hoàn tất kiểm chứng U11 trên Windows thật và hoàn tất **U7**:
+   - Sửa `tests/test_timeline_partial_readonly.py` (`test_partial_is_read_only_and_actions_are_disabled` bị fail sau U11c vì `Project` 0 clip + chưa khoá nay là "bản xem trước" mở phụ đề → khoá điểm khoá bằng `lock_subtitle_edits` + thêm test riêng cho bản xem trước).
+   - Viết & chạy `tests/test_workflow_u11.py` (4 test): kiểm chứng `workflow.process_video` mở khoá đầu lượt, áp chỉnh sửa `dub_timeline.edits.json` vào SRT + step 7, ưu tiên bảng kiểm tra khi xung đột, lưu `segs_vi` đã sửa vào checkpoint trước `clear_subtitle_edits`. Cụm U11/U6d/U6e/checkpoint/review: 85/85 pass trên Windows.
+   - Viết & chạy **U7** `tests/test_editor_export_golden.py` (2 test + mutation 2/2 bị bắt): đi qua `TimelineEditor.load_path` -> chỉnh vùng che/margin/nội dung sub -> `show_real_frame()` + `export()`, so lớp phủ vùng che Qt, overlay sub Qt, pixel 'Khung thật' vs khung video xuất (`diff.mean() < 4.0`, `(diff > 48).mean() < 0.01`) và thời gian sóng âm cho cả 16:9 `blur` và 9:16 `blackbar`. Nhóm golden/overlay/cover_edit: 43/43 pass trên Windows.
+2. Lưu ý chạy test Qt offscreen trên Windows: phải đặt `QT_QPA_FONTDIR=C:\Windows\Fonts` cùng `QT_QPA_PLATFORM=offscreen` (thiếu biến font dir khiến `test_subtitle_burn_golden` skip và `test_subtitle_overlay_fit` fail do Qt rơi về font mặc định cỡ lớn).
+3. Lỗi có sẵn không thuộc U11/U7 (ghi nhận từ chạy toàn suite 663 test trước khi sửa): `test_dub_track_many_segments` (2 errors do `_compat` trong test đổi `-/filter_complex` thành `-filter_complex_script` trong khi FFmpeg Windows 2026-11-30 đã bỏ `-filter_complex_script`), `test_tab1_preview_real_ffmpeg_frame_and_srt_save` (đã ghi từ trước U4).
+4. Bấm tay trên Windows: chạy app và thử các mục (4)-(5) của khối U11, mục (3) của khối U6d-2..4, và mục (a)-(d) của khối U5e-2.
+5. Việc kế tiếp: sau khi chủ repo bấm tay xác nhận các mục trên, quyết định có làm phần mở rộng tùy chọn (U4 phần mở `(a)/(b)`, U5e-3, U11d) hoặc sửa test `_compat` ở `test_dub_track_many_segments` cho FFmpeg 8; rồi chuyển sang D7 ở nhánh mới tách từ `main`.
+📝 Lesson learned: trên Windows, `QT_QPA_PLATFORM=offscreen` không nạp font hệ thống nên test đo chữ phải đặt `QT_QPA_FONTDIR=C:\Windows\Fonts`.
+
 **CẬP NHẬT 2026-12-06 (sau khi chạy U11 trên Windows, nhánh `feature/ai-translate-timeline-rework`, nền `ab02a6b`). Không có code dở. Windows: `tests.test_subtitle_edits tests.test_subtitle_edit_unlock_ui tests.test_live_edits tests.test_partial_editing tests.test_partial_timeline_wiring` = 55/55 OK. Việc còn lại của U11 = bấm tay mục 5 của khối 'phiên U11' bên dưới (a, b, c); test không phủ `_subs_open` thật và thông báo trạng thái. Sau đó U11d (tùy chọn) hoặc U7.**
 
 **CẬP NHẬT 2026-12-06 (phiên U11). Không có code dở. Khối này đứng trên khối 'phiên U10'. Sandbox phiên này KHÔNG có mạng (không clone/push, không cài PySide6), đọc code qua GitHub; giao bằng patch `git am`.**
