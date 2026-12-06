@@ -375,6 +375,10 @@ class MediaPrepWorker(QObject):
     scenesReady = Signal(object) # list[int] scene cut timestamps in ms
     status = Signal(str)
 
+    # cancel() không dừng được FFmpeg đang chạy: các luồng cùng thư mục cache phải xếp hàng,
+    # nếu không chúng ghi chồng một file tạm (Windows: WinError 5) hoặc đọc proxy đang ghi dở.
+    _cache_locks: dict[str, Any] = {}
+
     def __init__(
         self,
         video_path: Path,
@@ -402,6 +406,12 @@ class MediaPrepWorker(QObject):
         threading.Thread(target=self._run, name="timeline-media-prep", daemon=True).start()
 
     def _run(self) -> None:
+        lock = self._cache_locks.setdefault(str(self.cache_dir.resolve()), threading.Lock())
+        with lock:
+            if not self._cancelled:
+                self._prepare()
+
+    def _prepare(self) -> None:
         try:
             proxy = self.video_path
             if self.video_path.exists():
