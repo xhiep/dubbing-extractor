@@ -24,12 +24,24 @@ _AI_REQUEST_RETRIES = 2
 _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
 _PASS1_MAX_CHARS = 60_000
+# An unusable AI reply (e.g. JSON cut by the output limit) is retried as two halves, at most this
+# many levels deep: 50 -> 25 -> 12 -> 6 lines. A hopeless AI then costs 1 + 3 requests, not one per line.
+_AI_SPLIT_MAX_DEPTH = 3
+_AI_RETRY_AFTER_MAX_SECONDS = 60
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 
 class RateLimitError(Exception):
     """The unauthenticated Google endpoint declined the current request rate."""
+
+
+class _UnusableAIReply(ValueError):
+    """The AI answered, but the reply cannot be used (broken or cut JSON, no sentences).
+
+    Only this error makes a group worth splitting: network and Google failures are outages,
+    and splitting would just multiply the waiting.
+    """
 
 
 def _ai_settings() -> tuple[str, str, str] | None:
@@ -348,7 +360,8 @@ def _translate_batch_with_ai(
     """Translate one group into sentence lists; segments the AI skipped go to Google.
 
     Raises:
-        ValueError: If the reply is unusable as a whole
+        _UnusableAIReply: If the reply is unusable as a whole (a ValueError)
+        ValueError: If the AI skipped a segment and Google could not translate it
     """
     source = _indexed_source(segments)
     content = _translate_with_ai(
@@ -356,9 +369,12 @@ def _translate_batch_with_ai(
         context_lines=context_lines or None,
         global_context=global_context,
     )
-    parsed = _parse_ai_sentences(content)
+    try:
+        parsed = _parse_ai_sentences(content)
+    except ValueError as exc:
+        raise _UnusableAIReply(str(exc)) from exc
     if not parsed:
-        raise ValueError("AI translation response has no sentences")
+        raise _UnusableAIReply("AI translation response has no sentences")
     results: list[str | list[dict]] = []
     for number, segment in enumerate(segments):
         if number in parsed:
@@ -370,6 +386,49 @@ def _translate_batch_with_ai(
         results.append(_clean_translated_line(text))
         time.sleep(_REQUEST_INTERVAL_SECONDS)
     return results
+
+
+def _translate_group_adaptive(
+    segments: list[dict],
+    target_lang: str,
+    settings: tuple[str, str, str],
+    context_lines: list[tuple[str, str]],
+    global_context: str = "",
+    log_cb: Optional[Callable[[str], None]] = None,
+    depth: int = 0,
+) -> list[str | list[dict]]:
+    """Translate a group with AI; if the reply is unusable, retry it as two halves.
+
+    A long reply is often cut by the model's output limit, which breaks the JSON of the whole
+    group. Two shorter replies usually fit, so the group stays AI-translated instead of
+    falling back to Google. The second half sees the first half's translation as context so
+    pronouns stay consistent. Splitting stops at ``_AI_SPLIT_MAX_DEPTH`` levels or one segment.
+
+    Raises:
+        _UnusableAIReply: If a piece is still unusable when splitting stops
+        requests.RequestException, ValueError: Network/Google failures, passed through unsplit
+    """
+    try:
+        return _translate_batch_with_ai(
+            segments, target_lang, settings, context_lines, global_context=global_context
+        )
+    except _UnusableAIReply as exc:
+        if len(segments) < 2 or depth >= _AI_SPLIT_MAX_DEPTH:
+            raise
+        logger.warning("AI reply unusable for %d segments (%s); retrying as two halves", len(segments), exc)
+        if log_cb:
+            log_cb(f"! AI tra ve JSON loi/cat voi {len(segments)} cau; chia doi nhom de thu lai.")
+        middle = len(segments) // 2
+        first = _translate_group_adaptive(
+            segments[:middle], target_lang, settings, context_lines,
+            global_context=global_context, log_cb=log_cb, depth=depth + 1,
+        )
+        learned = [((seg.get("text") or "").strip(), _joined_text(item)) for seg, item in zip(segments[:middle], first)]
+        second = _translate_group_adaptive(
+            segments[middle:], target_lang, settings, (list(context_lines) + learned)[-4:],
+            global_context=global_context, log_cb=log_cb, depth=depth + 1,
+        )
+        return first + second
 
 
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
@@ -392,8 +451,9 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         split = None
         if ai_settings:
             try:
-                split = _translate_batch_with_ai(
-                    group, target_lang, ai_settings, context_window, global_context=global_context
+                split = _translate_group_adaptive(
+                    group, target_lang, ai_settings, context_window,
+                    global_context=global_context, log_cb=log_cb,
                 )
             except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
                 logger.warning("AI translation failed; falling back to Google: %s", exc)
