@@ -468,8 +468,12 @@ def _fit_dub_segment_sync(
 _MIN_WAV_BYTES = 44  # nhỏ hơn phần đầu file WAV thì chắc chắn hỏng
 
 
+def normalize_voicestudio_api_base(remote_api_base: str) -> str:
+    return remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
+
+
 def _tts_key(text: str, mode: str, voice: str, api_base: str) -> str:
-    raw = "\n".join([text, mode, voice, api_base])
+    raw = "\n".join([text, mode, voice, normalize_voicestudio_api_base(api_base)])
     return hashlib.sha1(raw.encode("utf-8")).hexdigest()
 
 
@@ -482,6 +486,11 @@ def _write_tts_key(raw_wav: Path, key: str) -> None:
         _tts_key_path(raw_wav).write_text(key, encoding="utf-8")
     except OSError:
         pass  # mất dấu chỉ làm lần sau đọc lại cụm này
+
+
+tts_cache_key = _tts_key
+tts_key_path = _tts_key_path
+write_tts_key = _write_tts_key
 
 
 def _tts_reusable(raw_wav: Path, key: str) -> bool:
@@ -504,10 +513,13 @@ def _tts_raw_path(dub_dir: Path, key: str) -> Path:
     return dub_dir / f"tts_{key[:20]}_raw.wav"
 
 
+tts_raw_path = _tts_raw_path
+
+
 def _legacy_tts_files(dub_dir: Path) -> dict[str, Path]:
-    """Giọng đã tạo theo cách đặt tên cũ (seg_NNNN_raw.wav), tra theo dấu .key."""
+    """Giọng đã tạo theo tên seg_*_raw*.wav (bản cũ hoặc 'Tạo lại giọng'), tra theo dấu .key mới nhất."""
     found: dict[str, Path] = {}
-    for key_file in dub_dir.glob("seg_*_raw.key"):
+    for key_file in sorted(dub_dir.glob("seg_*_raw*.key"), key=lambda p: p.stat().st_mtime):
         wav = key_file.with_suffix(".wav")
         try:
             key = key_file.read_text(encoding="utf-8").strip()
@@ -670,7 +682,7 @@ def render_dubbed_outputs(
         target_end = max(target_start + 0.1, float(seg["end"]))
         start = max(target_start, cursor)
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
-        api_base = remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
+        api_base = normalize_voicestudio_api_base(remote_api_base)
         tts_key = _tts_key(text, "preset", preset_voice, api_base)
         raw_wav = _tts_raw_path(dub_dir, tts_key)
         if not _tts_reusable(raw_wav, tts_key) and tts_key in legacy_files:

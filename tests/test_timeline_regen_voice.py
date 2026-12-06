@@ -7,7 +7,8 @@ from unittest.mock import patch
 
 from PySide6.QtWidgets import QApplication
 
-from src.views.timeline_editor import TimelineEditor
+from src.modules.tts.audio_dubber import render_dubbed_outputs, tts_cache_key, tts_raw_path
+from src.views.timeline_editor import RegenerateVoiceWorker, TimelineEditor
 
 
 class RegenVoiceTextTests(unittest.TestCase):
@@ -92,6 +93,72 @@ class RegenVoiceTextTests(unittest.TestCase):
         self._finish_regen(1, spoken="Câu một")  # giọng được đọc từ chữ trước khi sửa
         self.assertTrue(self.editor.project.dub_track.clip_by_id(1).voice_stale)
         self.assertIn("GIỌNG CŨ", self._label(0))
+
+    def test_regen_worker_writes_key_and_canonical_so_next_dub_run_reuses_it(self):
+        dub_dir = Path(self.editor.output_dir) / "dub_segments"
+        cfg = {"dub_preset_voice": "v1", "remote_api_base": "http://127.0.0.1:3900"}
+        worker = RegenerateVoiceWorker(1, "Câu một mới", dub_dir, cfg)
+        results = []
+        failed = []
+        worker.done.connect(lambda *args: results.append(args))
+        worker.failed.connect(failed.append)
+
+        new_audio = b"RIFF" + b"NEW_VOICE_" * 25
+        with patch("src.views.timeline_editor.ensure_voicestudio_ready"),                 patch("src.views.timeline_editor.probe_duration", return_value=1.2),                 patch("src.views.timeline_editor.synthesize_voicestudio_speech",
+                      side_effect=lambda text, out_path, **_kw: out_path.write_bytes(new_audio)):
+            worker._run()
+
+        self.assertEqual(failed, [])
+        self.assertEqual(len(results), 1)
+        out_name = results[0][1]
+        key = tts_cache_key("Câu một mới", "preset", "v1", "http://127.0.0.1:3900")
+        canonical = tts_raw_path(dub_dir, key)
+        self.assertTrue((dub_dir / out_name).with_suffix(".key").exists())
+        self.assertTrue(canonical.exists())
+        self.assertEqual(canonical.read_bytes(), new_audio)
+
+        # Lần chạy lồng tiếng sau với đúng câu đó dùng lại giọng vừa tạo lại, KHÔNG gọi TTS lại.
+        video = Path(self.editor.output_dir) / "video_ready.mp4"
+        video.write_bytes(b"mp4")
+        spoken = []
+        with patch.dict("os.environ", {"AI_TRANSLATION_ENABLED": "false"}),                 patch("src.modules.tts.audio_dubber.ffmpeg_cmd", return_value="ffmpeg"),                 patch("src.modules.tts.audio_dubber.probe_duration", return_value=1.2),                 patch("src.modules.tts.audio_dubber._scene_safe_end", return_value=9.0),                 patch("src.modules.tts.audio_dubber._build_dub_track"),                 patch("src.modules.tts.audio_dubber._mux_dubbed_video"),                 patch("src.modules.tts.audio_dubber.synthesize_voicestudio_speech",
+                      side_effect=lambda text, out_path, **_kw: spoken.append(text)):
+            render_dubbed_outputs(
+                video, [{"start": 0.0, "end": 1.5, "text": "Câu một mới"}],
+                Path(self.editor.output_dir), mode="preset", engine_mode="voicestudio",
+                remote_api_base="http://127.0.0.1:3900", preset_voice="v1",
+                ref_audio="", ref_text="", render_video=False,
+            )
+        self.assertEqual(spoken, [])
+
+    def test_regen_worker_falls_back_to_timestamped_key_if_canonical_locked(self):
+        dub_dir = Path(self.editor.output_dir) / "dub_segments"
+        cfg = {"dub_preset_voice": "v1", "remote_api_base": "http://127.0.0.1:3900"}
+        worker = RegenerateVoiceWorker(2, "Câu hai mới", dub_dir, cfg)
+        results = []
+        failed = []
+        worker.done.connect(lambda *args: results.append(args))
+        worker.failed.connect(failed.append)
+
+        locked_audio = b"RIFF" + b"LOCKED_OK_" * 25
+        with patch("src.views.timeline_editor.ensure_voicestudio_ready"),                 patch("src.views.timeline_editor.probe_duration", return_value=1.1),                 patch("src.views.timeline_editor.os.replace", side_effect=PermissionError("locked")),                 patch("src.views.timeline_editor.synthesize_voicestudio_speech",
+                      side_effect=lambda text, out_path, **_kw: out_path.write_bytes(locked_audio)):
+            worker._run()
+
+        self.assertEqual(failed, [])
+        self.assertEqual(len(results), 1)
+        video = Path(self.editor.output_dir) / "video_ready.mp4"
+        video.write_bytes(b"mp4")
+        spoken = []
+        with patch.dict("os.environ", {"AI_TRANSLATION_ENABLED": "false"}),                 patch("src.modules.tts.audio_dubber.ffmpeg_cmd", return_value="ffmpeg"),                 patch("src.modules.tts.audio_dubber.probe_duration", return_value=1.1),                 patch("src.modules.tts.audio_dubber._scene_safe_end", return_value=9.0),                 patch("src.modules.tts.audio_dubber._build_dub_track"),                 patch("src.modules.tts.audio_dubber._mux_dubbed_video"),                 patch("src.modules.tts.audio_dubber.synthesize_voicestudio_speech",
+                      side_effect=lambda text, out_path, **_kw: spoken.append(text)):
+            render_dubbed_outputs(
+                video, [{"start": 0.0, "end": 1.5, "text": "Câu hai mới"}],
+                Path(self.editor.output_dir), mode="preset", engine_mode="voicestudio",
+                remote_api_base="http://127.0.0.1:3900", preset_voice="v1",
+                ref_audio="", ref_text="", render_video=False,
+            )
+        self.assertEqual(spoken, [])
 
 
 if __name__ == "__main__":

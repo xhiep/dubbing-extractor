@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import logging
 import math
+import os
+import shutil
 import time
 from pathlib import Path
 from typing import Any, Optional
@@ -53,6 +55,13 @@ from ..utils.timeline_locator import PARTIAL_FILENAME, TIMELINE_FILENAME, locate
 from ..timeline.live_edits import EDITS_FILENAME, apply_edits, diff_edits, load_edits, save_edits
 from ..timeline.subtitle_edits import subtitle_edits_open
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
+from ..modules.tts.audio_dubber import (
+    normalize_voicestudio_api_base,
+    tts_cache_key,
+    tts_key_path,
+    tts_raw_path,
+    write_tts_key,
+)
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
     list_preset_voices,
@@ -574,7 +583,9 @@ class RegenerateVoiceWorker(QObject):
                 raise ValueError("Lời đọc đang trống.")
             out_name = f"seg_{self.clip_id:04d}_raw_{int(time.time())}.wav"
             out_path = self.dub_dir / out_name
-            api_base = str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
+            api_base = normalize_voicestudio_api_base(
+                str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
+            )
             voice = str(self.config.get("dub_preset_voice", "") or "")
             ensure_voicestudio_ready(api_base)
             if not voice:
@@ -587,6 +598,18 @@ class RegenerateVoiceWorker(QObject):
                 preset_voice=voice,
                 remote_api_base=api_base,
             )
+            key = tts_cache_key(text, "preset", voice, api_base)
+            write_tts_key(out_path, key)
+            canonical = tts_raw_path(self.dub_dir, key)
+            if canonical != out_path:
+                temp_wav = canonical.with_suffix(".wav.part")
+                try:
+                    tts_key_path(canonical).unlink(missing_ok=True)
+                    shutil.copy2(out_path, temp_wav)
+                    os.replace(temp_wav, canonical)
+                    write_tts_key(canonical, key)
+                except OSError:
+                    temp_wav.unlink(missing_ok=True)
             dur_ms = max(40, int(round(probe_duration(out_path) * 1000.0)))
             self.done.emit(self.clip_id, out_name, dur_ms, text)
         except Exception as exc:
