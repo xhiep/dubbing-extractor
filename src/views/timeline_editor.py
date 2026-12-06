@@ -26,6 +26,7 @@ from PySide6.QtMultimedia import QVideoFrame, QVideoSink
 from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
     QDialog,
+    QDialogButtonBox,
     QCheckBox,
     QComboBox,
     QDoubleSpinBox,
@@ -73,6 +74,7 @@ from ..timeline.commands import (
     CommandStack,
     make_add_marker_command,
     make_add_subtitle_command,
+    make_add_subtitles_command,
     make_attach_voice_clip_command,
     make_autofit_command,
     make_pack_left_command,
@@ -90,6 +92,9 @@ from ..timeline.commands import (
 from ..timeline.cover_at_export import cover_at_export_enabled
 from ..timeline.cover_edit import apply_cover_edit, cover_form_state, cover_values_from_form
 from ..timeline.cover_preview import cover_preview_regions, map_rect
+from ..timeline.redetect import (
+    rows_from_translated, suggest_range, timeline_ms_to_audio_s, timing_params, validate_range,
+)
 from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
 from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
 from ..modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
@@ -620,6 +625,41 @@ class RegenerateVoiceWorker(QObject):
             self.failed.emit(str(exc))
 
 
+class RedetectWorker(QObject):
+    """Y2: nhận dạng lại một khoảng audio (Whisper) rồi dịch, không chặn giao diện."""
+
+    done = Signal(list)  # các câu đã dịch, mốc = giây audio gốc (rỗng nếu không nghe thấy gì)
+    failed = Signal(str)
+    progress = Signal(str)
+
+    def __init__(self, audio: Path, start_s: float, end_s: float) -> None:
+        super().__init__()
+        self.audio = audio
+        self.start_s = start_s
+        self.end_s = end_s
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="timeline-redetect", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            # nạp muộn: whisper/torch nặng, chỉ cần khi người dùng bấm nút
+            from ..modules.transcription.translator import translate
+            from ..modules.transcription.whisper_engine import transcribe_range
+            from ..utils.segment_filter import drop_junk_segments
+
+            segments = transcribe_range(self.audio, self.start_s, self.end_s, self.progress.emit)
+            segments, _dropped = drop_junk_segments(segments)
+            if not segments:
+                self.done.emit([])
+                return
+            self.progress.emit(f"Đang dịch {len(segments)} câu vừa nhận dạng…")
+            self.done.emit(list(translate(segments, self.progress.emit)))
+        except Exception as exc:
+            logger.exception("Nhận diện lại khoảng lỗi")
+            self.failed.emit(str(exc))
+
+
 def _set_text_if_changed(box, text: str) -> None:
     """setPlainText đưa con trỏ về đầu, nên không ghi lại khi ô đã đúng nội dung (đang gõ)."""
     if box.toPlainText() != text:
@@ -650,6 +690,8 @@ class TimelineEditor(QWidget):
         self._export_worker: Optional[ExportWorker] = None
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
         self._regen_sub_id: Optional[int] = None  # Y1: đang tạo giọng cho phụ đề CHƯA có clip
+        self._redetect_worker: Optional[RedetectWorker] = None  # Y2: đang nhận diện lại một khoảng
+        self._redetect_job: tuple[int, int, tuple[float, float, float]] | None = None  # (từ ms, đến ms, mốc timeline)
         self._inspector_guard = False
         self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ bên ngoài
         self._dirty = False
@@ -795,6 +837,7 @@ class TimelineEditor(QWidget):
             ("Làm lại", self.redo, "Làm lại", "Làm lại (Ctrl+Y)"),
             ("+M", self.add_marker, "Thêm marker", "Thêm marker tại playhead (M)"),
             ("Thêm sub", self.add_subtitle_at_playhead, "Thêm phụ đề tại playhead", "Thêm phụ đề mới tại playhead (để sửa tay chỗ sót sub)"),
+            ("Nhận diện lại", self.open_redetect_dialog, "Nhận diện lại một khoảng", "Chọn khoảng thời gian để nhận diện + dịch lại chỗ sót phụ đề"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("secondaryButton")
@@ -803,7 +846,11 @@ class TimelineEditor(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(slot)
             transport.addWidget(b)
-            if lbl == "Hoàn tác":
+            if lbl == "Thêm sub":
+                self.add_sub_btn = b
+            elif lbl == "Nhận diện lại":
+                self.redetect_btn = b
+            elif lbl == "Hoàn tác":
                 self.undo_btn = b
             elif lbl == "Làm lại":
                 self.redo_btn = b
@@ -1755,6 +1802,112 @@ class TimelineEditor(QWidget):
             "bấm 'Tạo lại giọng' để tạo lồng tiếng"
         )
 
+    # --- Y2: nhận diện lại một khoảng ---
+    def _redetect_audio(self) -> Path | None:
+        """Audio để nhận dạng: giọng đã tách nếu có (như lúc chạy lần đầu), không thì audio gốc."""
+        if not self.output_dir:
+            return None
+        for name in ("audio_giong_noi.wav", "audio_goc.mp3"):
+            path = self.output_dir / name
+            if path.exists() and path.stat().st_size > 44:
+                return path
+        return None
+
+    def _build_redetect_dialog(self, start_ms: int, end_ms: int) -> QDialog:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Nhận diện lại một khoảng")
+        layout = QVBoxLayout(dlg)
+        note = QLabel(
+            "Chọn khoảng bị sót phụ đề (giây trên timeline). App nghe lại + dịch đúng khoảng này rồi thêm "
+            "phụ đề mới vào S1; phụ đề đã có không bị đổi."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        form = QFormLayout()
+        dlg.start_spin = QDoubleSpinBox()
+        dlg.end_spin = QDoubleSpinBox()
+        for label, spin, value in (("Từ (s)", dlg.start_spin, start_ms), ("Đến (s)", dlg.end_spin, end_ms)):
+            spin.setRange(0, 99999)
+            spin.setDecimals(3)
+            spin.setSingleStep(0.5)
+            spin.setValue(value / 1000.0)
+            form.addRow(label, spin)
+        layout.addLayout(form)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        buttons.button(QDialogButtonBox.Ok).setText("Nhận diện")
+        buttons.button(QDialogButtonBox.Cancel).setText("Huỷ")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+        return dlg
+
+    def open_redetect_dialog(self) -> None:
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới nhận diện lại được")
+        if not self.project or not self.output_dir:
+            return self._set_status("Chưa mở timeline")
+        if self._redetect_worker is not None:
+            return self._set_status("Đang nhận diện lại một khoảng, chờ xong đã")
+        start, end = suggest_range(self.project.subtitles, self.playback.playhead_ms)
+        dlg = self._build_redetect_dialog(start, end)
+        if dlg.exec() == QDialog.Accepted:
+            self.redetect_range(int(round(dlg.start_spin.value() * 1000)), int(round(dlg.end_spin.value() * 1000)))
+
+    def redetect_range(self, start_ms: int, end_ms: int) -> None:
+        """Nhận dạng + dịch lại ``[start_ms, end_ms]`` (ms timeline), kết quả thành phụ đề mới ở S1."""
+        if self._read_only or not self.project or not self.output_dir or self._redetect_worker is not None:
+            return
+        try:
+            start_ms, end_ms = validate_range(start_ms, end_ms)
+        except ValueError as exc:
+            return self._set_status(str(exc))
+        audio = self._redetect_audio()
+        if audio is None:
+            return self._set_status("Không thấy audio gốc (audio_giong_noi.wav / audio_goc.mp3) trong thư mục kết quả")
+        scale, offset, speed = timing_params(self._render_meta)
+        self._redetect_job = (start_ms, end_ms, (scale, offset, speed))
+        worker = RedetectWorker(
+            audio,
+            timeline_ms_to_audio_s(start_ms, scale, offset, speed),
+            timeline_ms_to_audio_s(end_ms, scale, offset, speed),
+        )
+        self._redetect_worker = worker
+        self.redetect_btn.setEnabled(False)
+        self._set_status(f"Đang nhận diện lại {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}…")
+        worker.progress.connect(self._set_status)
+        worker.done.connect(self._on_redetect_done)
+        worker.failed.connect(self._on_redetect_failed)
+        worker.start()
+
+    def _finish_redetect(self) -> tuple[int, int, tuple[float, float, float]] | None:
+        job, self._redetect_job, self._redetect_worker = self._redetect_job, None, None
+        self.redetect_btn.setEnabled(not self._read_only)
+        return job
+
+    def _on_redetect_failed(self, err: str) -> None:
+        self._finish_redetect()
+        self._set_status(f"Nhận diện lại lỗi: {err}")
+
+    def _on_redetect_done(self, segments: list) -> None:
+        job = self._finish_redetect()
+        if job is None or not self.project:
+            return
+        start_ms, end_ms, (scale, offset, speed) = job
+        rows, skipped = rows_from_translated(segments, start_ms, end_ms, self.project.subtitles, scale, offset, speed)
+        span = f"{format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}"
+        if not rows:
+            why = "không nghe thấy lời nào" if not segments else "các câu tìm được đều đã có phụ đề"
+            return self._set_status(f"Nhận diện lại {span}: {why}")
+        holder: list[SubtitleItem] = []
+        self.commands.execute(make_add_subtitles_command(self.project, rows, out=holder))
+        self.canvas.selected_ids.clear()
+        self.canvas.selected_sub_ids = {sub.id for sub in holder}
+        self._after_model_edit()
+        extra = f", bỏ {skipped} câu trùng/rỗng" if skipped else ""
+        self._set_status(
+            f"Đã thêm {len(holder)} phụ đề trong {span}{extra}: chọn từng phụ đề rồi bấm 'Tạo lại giọng' để có lồng tiếng"
+        )
+
     def add_marker(self) -> None:
         if self._read_only:
             return self._set_status("Chờ tạo giọng xong mới thêm marker được")
@@ -2014,6 +2167,8 @@ class TimelineEditor(QWidget):
         locked = self._read_only
         self.export_btn.setEnabled(not locked)
         self.regen_btn.setEnabled(True)
+        self.add_sub_btn.setEnabled(not locked)
+        self.redetect_btn.setEnabled(not locked and self._redetect_worker is None)
         self.undo_btn.setEnabled(self.commands.can_undo)
         self.redo_btn.setEnabled(self.commands.can_redo)
         # Thiết lập cho cả video thì chờ bản thật. Mức trộn tiếng (giọng gốc, nhạc, A2, duck, mute/solo A2)

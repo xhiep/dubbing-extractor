@@ -1,0 +1,186 @@
+"""Y2c: nút 'Nhận diện lại' ở tab Biên tập (chọn khoảng -> Whisper -> dịch -> thêm phụ đề)."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+
+from PySide6.QtWidgets import QApplication, QPushButton
+
+from src.views import timeline_editor as te
+from src.views.timeline_editor import RedetectWorker, TimelineEditor
+
+
+class RedetectUITests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.job = Path(self._tmp.name)
+        (self.job / "dub_segments").mkdir()
+        entries = [
+            {"id": i, "start": start, "end": start + 2.0, "text": text, "audio": f"seg_{i:04d}.wav",
+             "raw_audio": f"seg_{i:04d}_raw.wav", "raw_duration": 1.8, "duration": 2.0}
+            for i, start, text in ((1, 0.0, "Câu một"), (2, 8.0, "Câu hai"))
+        ]
+        path = self.job / "dub_timeline.json"
+        path.write_text(json.dumps({"version": 1, "video": "missing.mp4", "entries": entries}), encoding="utf-8")
+        self.editor = TimelineEditor({})
+        self.editor.load_path(path)
+        if self.editor._prep_worker:
+            self.editor._prep_worker.cancel()
+
+    def tearDown(self):
+        self.editor._autosave_timer.stop()
+        self.editor.playback.stop()
+        self.editor.close()
+        self.editor.deleteLater()
+        self.app.processEvents()
+        self._tmp.cleanup()
+
+    def _audio(self, name="audio_giong_noi.wav"):
+        (self.job / name).write_bytes(b"\0" * 200)
+
+    def _start(self, start=3000, end=7000):
+        with patch.object(te, "RedetectWorker") as worker:
+            self.editor.redetect_range(start, end)
+        return worker
+
+    def test_button_exists(self):
+        self.assertIn("Nhận diện lại", [b.text() for b in self.editor.findChildren(QPushButton)])
+
+    def test_dialog_is_prefilled_with_the_gap_around_playhead(self):
+        self.editor.playback.seek(4000)
+        dlg = self.editor._build_redetect_dialog(*te.suggest_range(self.editor.project.subtitles, 4000))
+        self.assertEqual((dlg.start_spin.value(), dlg.end_spin.value()), (2.0, 8.0))
+
+    def test_no_audio_means_no_worker_and_clear_message(self):
+        worker = self._start()
+        worker.assert_not_called()
+        self.assertIn("audio", self.editor.status.text())
+
+    def test_prefers_separated_voice_then_falls_back_to_original_audio(self):
+        self._audio("audio_goc.mp3")
+        self.assertEqual(self.editor._redetect_audio().name, "audio_goc.mp3")
+        self._audio("audio_giong_noi.wav")
+        self.assertEqual(self.editor._redetect_audio().name, "audio_giong_noi.wav")
+
+    def test_starts_worker_with_audio_seconds_undoing_timeline_offset(self):
+        self._audio()
+        self.editor._render_meta = {"subtitle_offset_sec": 1.0}
+        worker = self._start(3000, 7000)
+        args = worker.call_args.args
+        self.assertEqual(args[0].name, "audio_giong_noi.wav")
+        self.assertAlmostEqual(args[1], 2.0)
+        self.assertAlmostEqual(args[2], 6.0)
+        worker.return_value.start.assert_called_once()
+        self.assertFalse(self.editor.redetect_btn.isEnabled())
+
+    def test_second_request_is_ignored_while_running(self):
+        self._audio()
+        self._start()
+        worker = self._start(1000, 5000)
+        worker.assert_not_called()
+
+    def test_short_range_is_reported_and_not_started(self):
+        self._audio()
+        worker = self._start(3000, 3200)
+        worker.assert_not_called()
+        self.assertIn("quá ngắn", self.editor.status.text())
+
+    def test_refused_while_read_only(self):
+        self._audio()
+        self.editor._read_only = True
+        worker = self._start()
+        worker.assert_not_called()
+        self.editor.open_redetect_dialog()
+        self.assertIn("Chờ tạo giọng xong", self.editor.status.text())
+
+    def _run_done(self, segments, start=3000, end=7000):
+        self._audio()
+        self._start(start, end)
+        self.editor._on_redetect_done(segments)
+
+    def test_done_adds_subtitles_selects_them_and_one_undo_removes_all(self):
+        before = len(self.editor.project.subtitles)
+        self._run_done([
+            {"start": 3.0, "end": 4.5, "text": "Mới một", "original": "一"},
+            {"start": 5.0, "end": 6.5, "text": "Mới hai", "original": "二"},
+        ])
+        subs = self.editor.project.subtitles
+        self.assertEqual(len(subs), before + 2)
+        new = [s for s in subs if s.text.startswith("Mới")]
+        self.assertEqual([(s.start_ms, s.end_ms) for s in new], [(3000, 4500), (5000, 6500)])
+        self.assertTrue(all(s.clip_id is None for s in new))
+        self.assertEqual(self.editor.canvas.selected_sub_ids, {s.id for s in new})
+        self.assertTrue(self.editor.redetect_btn.isEnabled())
+        self.assertIn("Đã thêm 2 phụ đề", self.editor.status.text())
+        self.editor.undo()
+        self.assertEqual(len(self.editor.project.subtitles), before)
+
+    def test_done_with_nothing_heard_changes_nothing(self):
+        before = len(self.editor.project.subtitles)
+        self._run_done([])
+        self.assertEqual(len(self.editor.project.subtitles), before)
+        self.assertIn("không nghe thấy", self.editor.status.text())
+        self.assertTrue(self.editor.redetect_btn.isEnabled())
+
+    def test_done_with_only_already_covered_sentences_says_so(self):
+        before = len(self.editor.project.subtitles)
+        self._run_done([{"start": 8.0, "end": 10.0, "text": "trùng"}], start=7000, end=11_000)
+        self.assertEqual(len(self.editor.project.subtitles), before)
+        self.assertIn("đã có phụ đề", self.editor.status.text())
+
+    def test_failed_reenables_button_and_reports(self):
+        self._audio()
+        self._start()
+        self.editor._on_redetect_failed("hết VRAM")
+        self.assertTrue(self.editor.redetect_btn.isEnabled())
+        self.assertIn("hết VRAM", self.editor.status.text())
+        self.assertIsNone(self.editor._redetect_worker)
+
+
+class RedetectWorkerTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication([])
+
+    def _run(self, transcribed=None, translated=None, transcribe_error=None):
+        worker = RedetectWorker(Path("a.wav"), 10.0, 20.0)
+        done, failed = [], []
+        worker.done.connect(done.append)
+        worker.failed.connect(failed.append)
+        translate = MagicMock(return_value=translated or [])
+        with patch("src.modules.transcription.whisper_engine.transcribe_range",
+                   side_effect=transcribe_error, return_value=transcribed or []) as tr, \
+                patch("src.modules.transcription.translator.translate", translate):
+            worker._run()
+        return done, failed, tr, translate
+
+    def test_junk_is_dropped_before_translation_and_result_is_emitted(self):
+        segs = [{"start": 10.0, "end": 12.0, "text": "你好"}, {"start": 13.0, "end": 14.0, "text": "  "}]
+        out = [{"start": 10.0, "end": 12.0, "text": "Xin chào", "original": "你好"}]
+        done, failed, tr, translate = self._run(segs, out)
+        self.assertEqual(done, [out])
+        self.assertEqual(failed, [])
+        self.assertEqual(tr.call_args.args[1:3], (10.0, 20.0))
+        self.assertEqual([s["text"] for s in translate.call_args.args[0]], ["你好"])
+
+    def test_nothing_heard_skips_translation(self):
+        done, _, _, translate = self._run([{"start": 1.0, "end": 2.0, "text": " "}])
+        self.assertEqual(done, [[]])
+        translate.assert_not_called()
+
+    def test_error_is_reported_as_failed(self):
+        done, failed, _, _ = self._run(transcribe_error=RuntimeError("hỏng"))
+        self.assertEqual(done, [])
+        self.assertEqual(failed, ["hỏng"])
+
+
+if __name__ == "__main__":
+    unittest.main()
