@@ -628,6 +628,7 @@ class TimelineEditor(QWidget):
         # U6d: bản timeline dở (đang tạo giọng) chỉ để xem + nghe thử, không ghi file.
         self._read_only = False  # đang mở bản dở: không ghi vào file đó, không Xuất
         self._live_base: dict = {}  # bản dở đúng như lượt lồng tiếng ghi, để tính chỉnh sửa
+        self._subs_open = False  # U11: preview without voices and before the lock point -> subtitles editable
         self._app_sections: list[QWidget] = []
         self._render_meta: dict[str, Any] = {}
         # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
@@ -1297,6 +1298,7 @@ class TimelineEditor(QWidget):
             self.path = path
             self._read_only = read_only
             self._live_base = live_base
+            self._subs_open = subs_open
             self.canvas.locked_sub_ids = locked_subs
             self.commands.guard = (
                 (lambda: [s.to_dict() for s in project.subtitles if s.id in locked_subs]) if locked_subs else None
@@ -1375,7 +1377,9 @@ class TimelineEditor(QWidget):
 
             note = " (đã migrate v1→v2 & sao lưu .bak)" if migrated else ""
             self._apply_read_only_state()
-            if self._read_only:
+            if self._subs_open:
+                self._set_status("Bản xem trước · sửa được phụ đề; lồng tiếng sẽ dùng bản đã sửa")
+            elif self._read_only:
                 self._set_status(f"Bản đang tạo giọng · chỉnh được {len(clips)} câu đã có giọng")
             else:
                 self._set_status(f"Đã tải {len(clips)} clip{note}")
