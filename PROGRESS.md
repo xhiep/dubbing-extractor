@@ -322,6 +322,11 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U8). Không có code dở. Khối này đứng trên khối 'phiên U6g'.**
+1. U8: `process_video(options_cb)` đọc lại thiết lập trước từng bước (`workflow.LIVE_STAGE_KEYS`); GUI chụp giao diện mỗi 300ms vào `utils/live_options.LiveOptions`. Tốc độ/timing chốt ở bước dịch; nhóm che sub + bật lồng tiếng chốt ở bước 4; giọng đọc ở bước lồng tiếng. Link video, âm lượng không đổi giữa chừng.
+2. Test Linux (stub torch..., FFmpeg 9.0.2 từ imageio-ffmpeg) 14 module liên quan pass; CHƯA chạy lại toàn suite, CHƯA chạy Windows, CHƯA bấm tay.
+📝 Lesson learned: luồng xử lý không được đọc widget; chụp ở luồng GUI rồi đọc tại ranh giới bước.
+
 **CẬP NHẬT 2026-12-06 (phiên U6g). Không có code dở. Khối này đứng trên khối 'phiên U6f'.**
 1. Chủ repo gặp (video 131 phút): 'Chuẩn bị media lỗi: [WinError 5] ... _timeline_cache\a1_*.tmp'. Nguyên nhân suy ra từ code: `load_path` chỉ đặt cờ huỷ, luồng `MediaPrepWorker` cũ vẫn chạy FFmpeg, luồng mới ghi cùng file tạm.
 2. Sửa: khoá theo `cache_dir` trong `MediaPrepWorker._run`. Test `tests/test_media_prep_concurrency.py` tái hiện được 2 FFmpeg chạy chồng (trước sửa) trên Linux; CHƯA tái hiện đúng WinError 5, CHƯA chạy Windows.
