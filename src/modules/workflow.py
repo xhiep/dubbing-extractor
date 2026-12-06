@@ -58,10 +58,16 @@ def _source_key(source_input: str) -> str:
 def _save_checkpoint(source_input: str, state: dict[str, Any]) -> None:
     out_dir = Path(state["out_dir"])
     path = out_dir / _CHECKPOINT_NAME
-    path.write_text(
-        json.dumps({"source_input": _source_key(source_input), **state}, ensure_ascii=False),
-        encoding="utf-8",
-    )
+    payload = json.dumps({"source_input": _source_key(source_input), **state}, ensure_ascii=False)
+    # Ghi file tạm rồi đổi tên: sập/mất điện giữa lúc ghi vẫn còn checkpoint cũ nguyên vẹn
+    # (video dài mất ~3 giờ ở bước Whisper, checkpoint là bản duy nhất của kết quả đó).
+    tmp_path = path.with_name(path.name + ".tmp")
+    try:
+        tmp_path.write_text(payload, encoding="utf-8")
+        os.replace(tmp_path, path)
+    except BaseException:
+        tmp_path.unlink(missing_ok=True)
+        raise
     _ACTIVE_CHECKPOINTS[_source_key(source_input)] = path
 
 
