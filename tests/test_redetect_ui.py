@@ -57,7 +57,63 @@ class RedetectUITests(unittest.TestCase):
     def test_dialog_is_prefilled_with_the_gap_around_playhead(self):
         self.editor.playback.seek(4000)
         dlg = self.editor._build_redetect_dialog(*te.suggest_range(self.editor.project.subtitles, 4000))
-        self.assertEqual((dlg.start_spin.value(), dlg.end_spin.value()), (2.0, 8.0))
+        self.assertEqual((dlg.start_edit.text(), dlg.end_edit.text()), ("00:02.000", "00:08.000"))
+        self.assertEqual(dlg.range_ms(), (2000, 8000))
+        self.assertEqual(dlg.len_lbl.text(), "Dài 6,0 giây")
+
+    def test_dialog_shows_minutes_not_raw_seconds(self):
+        dlg = self.editor._build_redetect_dialog(489_491, 518_580)
+        self.assertEqual((dlg.start_edit.text(), dlg.end_edit.text()), ("08:09.491", "08:38.580"))
+        self.assertEqual(dlg.len_lbl.text(), "Dài 29,1 giây")
+
+    def test_dialog_accepts_typed_minutes_or_plain_seconds(self):
+        dlg = self.editor._build_redetect_dialog(2000, 8000)
+        dlg.start_edit.setText("08:09.491")
+        dlg.end_edit.setText("518,580")
+        self.assertEqual(dlg.range_ms(), (489_491, 518_580))
+        self.assertTrue(dlg.ok_btn.isEnabled())
+        self.assertEqual(dlg.len_lbl.text(), "Dài 29,1 giây")
+
+    def test_bad_text_disables_ok_and_explains(self):
+        dlg = self.editor._build_redetect_dialog(2000, 8000)
+        dlg.start_edit.setText("abc")
+        self.assertFalse(dlg.ok_btn.isEnabled())
+        self.assertIn("Từ", dlg.len_lbl.text())
+        dlg.start_edit.setText("00:09")
+        dlg.end_edit.setText("00:05")  # Đến trước Từ
+        self.assertFalse(dlg.ok_btn.isEnabled())
+        self.assertIn("sau", dlg.len_lbl.text())
+        dlg.end_edit.setText("00:15")
+        self.assertTrue(dlg.ok_btn.isEnabled())
+
+    def test_accepting_dialog_starts_redetect_with_typed_range(self):
+        real_build = self.editor._build_redetect_dialog
+
+        def build(start, end):
+            dlg = real_build(start, end)
+            dlg.start_edit.setText("0:03")
+            dlg.end_edit.setText("0:07.5")
+            dlg.voice_chk.setChecked(False)
+            dlg.exec = lambda: te.QDialog.Accepted
+            return dlg
+
+        with patch.object(self.editor, "_build_redetect_dialog", side_effect=build), \
+                patch.object(self.editor, "redetect_range") as go:
+            self.editor.open_redetect_dialog()
+        go.assert_called_once_with(3000, 7500, auto_voice=False)
+
+    def test_cancelled_dialog_starts_nothing(self):
+        real_build = self.editor._build_redetect_dialog
+
+        def build(start, end):
+            dlg = real_build(start, end)
+            dlg.exec = lambda: te.QDialog.Rejected
+            return dlg
+
+        with patch.object(self.editor, "_build_redetect_dialog", side_effect=build), \
+                patch.object(self.editor, "redetect_range") as go:
+            self.editor.open_redetect_dialog()
+        go.assert_not_called()
 
     def test_no_audio_means_no_worker_and_clear_message(self):
         worker = self._start()

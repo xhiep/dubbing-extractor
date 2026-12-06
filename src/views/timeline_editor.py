@@ -93,7 +93,8 @@ from ..timeline.cover_at_export import cover_at_export_enabled
 from ..timeline.cover_edit import apply_cover_edit, cover_form_state, cover_values_from_form
 from ..timeline.cover_preview import cover_preview_regions, map_rect
 from ..timeline.redetect import (
-    rows_from_translated, suggest_range, timeline_ms_to_audio_s, timing_params, validate_range,
+    format_range_summary, parse_range_text, rows_from_translated, suggest_range, timeline_ms_to_audio_s,
+    timing_params, validate_range,
 )
 from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
 from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
@@ -1822,30 +1823,54 @@ class TimelineEditor(QWidget):
         dlg.setWindowTitle("Nhận diện lại một khoảng")
         layout = QVBoxLayout(dlg)
         note = QLabel(
-            "Chọn khoảng bị sót phụ đề (giây trên timeline). App nghe lại + dịch đúng khoảng này rồi thêm "
-            "phụ đề mới vào S1; phụ đề đã có không bị đổi."
+            "Chọn khoảng bị sót phụ đề, viết theo phút:giây như đồng hồ timeline (vd 08:09.491; gõ giây thuần "
+            "như 489.491 cũng được). App nghe lại + dịch đúng khoảng này rồi thêm phụ đề mới vào S1; "
+            "phụ đề đã có không bị đổi."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
         form = QFormLayout()
-        dlg.start_spin = QDoubleSpinBox()
-        dlg.end_spin = QDoubleSpinBox()
-        for label, spin, value in (("Từ (s)", dlg.start_spin, start_ms), ("Đến (s)", dlg.end_spin, end_ms)):
-            spin.setRange(0, 99999)
-            spin.setDecimals(3)
-            spin.setSingleStep(0.5)
-            spin.setValue(value / 1000.0)
-            form.addRow(label, spin)
+        dlg.start_edit = QLineEdit(format_ms_timecode(start_ms))
+        dlg.end_edit = QLineEdit(format_ms_timecode(end_ms))
+        for label, edit in (("Từ (phút:giây)", dlg.start_edit), ("Đến (phút:giây)", dlg.end_edit)):
+            edit.setPlaceholderText("08:09.491")
+            edit.setStyleSheet("font-family:Consolas; font-size:13px;")
+            edit.setAccessibleName(label)
+            form.addRow(label, edit)
         layout.addLayout(form)
+        dlg.len_lbl = QLabel()
+        dlg.len_lbl.setWordWrap(True)
+        layout.addWidget(dlg.len_lbl)
         dlg.voice_chk = QCheckBox("Tạo giọng luôn cho các phụ đề mới")
         dlg.voice_chk.setChecked(True)
         layout.addWidget(dlg.voice_chk)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        buttons.button(QDialogButtonBox.Ok).setText("Nhận diện")
+        dlg.ok_btn = buttons.button(QDialogButtonBox.Ok)
+        dlg.ok_btn.setText("Nhận diện")
         buttons.button(QDialogButtonBox.Cancel).setText("Huỷ")
         buttons.accepted.connect(dlg.accept)
         buttons.rejected.connect(dlg.reject)
         layout.addWidget(buttons)
+
+        def range_ms() -> tuple[int, int]:
+            return parse_range_text(dlg.start_edit.text(), dlg.end_edit.text())
+
+        def refresh() -> None:
+            try:
+                s, e = range_ms()
+            except ValueError as exc:
+                dlg.len_lbl.setText(str(exc))
+                dlg.len_lbl.setStyleSheet("color:#b3261e;")
+                dlg.ok_btn.setEnabled(False)
+            else:
+                dlg.len_lbl.setText(f"Dài {format_range_summary(s, e)}")
+                dlg.len_lbl.setStyleSheet("color:#13233a; font-weight:700;")
+                dlg.ok_btn.setEnabled(True)
+
+        dlg.range_ms = range_ms
+        dlg.start_edit.textChanged.connect(lambda _text: refresh())
+        dlg.end_edit.textChanged.connect(lambda _text: refresh())
+        refresh()
         return dlg
 
     def open_redetect_dialog(self) -> None:
@@ -1858,10 +1883,11 @@ class TimelineEditor(QWidget):
         start, end = suggest_range(self.project.subtitles, self.playback.playhead_ms)
         dlg = self._build_redetect_dialog(start, end)
         if dlg.exec() == QDialog.Accepted:
-            self.redetect_range(
-                int(round(dlg.start_spin.value() * 1000)), int(round(dlg.end_spin.value() * 1000)),
-                auto_voice=dlg.voice_chk.isChecked(),
-            )
+            try:
+                start, end = dlg.range_ms()
+            except ValueError as exc:
+                return self._set_status(str(exc))
+            self.redetect_range(start, end, auto_voice=dlg.voice_chk.isChecked())
 
     def redetect_range(self, start_ms: int, end_ms: int, auto_voice: bool = False) -> None:
         """Nhận dạng + dịch lại ``[start_ms, end_ms]`` (ms timeline), kết quả thành phụ đề mới ở S1."""
