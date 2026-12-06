@@ -34,6 +34,17 @@ from ..config import config
 _CHECKPOINT_NAME = "pipeline_checkpoint.json"
 _ACTIVE_CHECKPOINTS: dict[str, Path] = {}
 
+# Thiết lập được đọc lại ngay trước mỗi bước (U8). Tốc độ/timing chốt ở bước dịch vì đã ghi vào mốc phụ đề.
+LIVE_STAGE_KEYS = {
+    "transcribe": ("isolate_vocals",),
+    "translate": ("subtitle_offset_sec", "subtitle_timing_scale", "video_speed"),
+    "review": ("stop_after_translate",),
+    "cover": ("cover_mode", "blur_power", "band_bottom_pct", "band_height_pct", "top_box_pct", "top_box_text",
+              "burn_sub", "enable_dub", "srt_max_chars_per_line", "subtitle_font_scale", "subtitle_font_size",
+              "subtitle_margin_px"),
+    "dub": ("dub_preset_voice",),
+}
+
 
 def _source_key(source_input: str) -> str:
     """Return a stable key without resolving remote URLs as file paths."""
@@ -737,6 +748,7 @@ def process_video(
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
     partial_cb: Optional[Callable[[Path, int, int], None]] = None,
+    options_cb: Optional[Callable[[str], dict]] = None,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -763,6 +775,9 @@ def process_video(
 
     temp_dir = None
     completed = False
+
+    def _latest(stage: str) -> dict:
+        return (options_cb(stage) or {}) if options_cb else {}
 
     try:
         _log_runtime_memory(log_cb, "start")
@@ -796,11 +811,17 @@ def process_video(
             _save_checkpoint(source_input, state)
 
         if state["current_step"] < 2:
+            isolate_vocals = _latest("transcribe").get("isolate_vocals", isolate_vocals)
             segs = step2_transcribe(raw_audio, log_cb, isolate_vocals=isolate_vocals)
             state.update(segs=segs, current_step=2)
             _save_checkpoint(source_input, state)
 
         if state["current_step"] < 3:
+            live = _latest("translate")
+            subtitle_offset_sec = live.get("subtitle_offset_sec", subtitle_offset_sec)
+            subtitle_timing_scale = live.get("subtitle_timing_scale", subtitle_timing_scale)
+            video_speed = live.get("video_speed", video_speed)
+
             def save_translation_progress(translated: list[str | list[dict]]) -> None:
                 state["translation_progress"] = translated
                 _save_checkpoint(source_input, state)
@@ -825,11 +846,26 @@ def process_video(
             state.pop("translation_progress", None)
             _save_checkpoint(source_input, state)
 
+        if state["current_step"] == 3:
+            stop_after_translate = _latest("review").get("stop_after_translate", stop_after_translate)
         if stop_after_translate and state["current_step"] == 3:
             _log("⏸  Đã dịch xong — dừng để kiểm tra bản dịch trước khi che sub/lồng tiếng.")
             return str(Path(out_dir).resolve())
 
         if state["current_step"] < 4:
+            live = _latest("cover")
+            cover_mode = live.get("cover_mode", cover_mode)
+            blur_power = live.get("blur_power", blur_power)
+            band_bottom_pct = live.get("band_bottom_pct", band_bottom_pct)
+            band_height_pct = live.get("band_height_pct", band_height_pct)
+            top_box_pct = live.get("top_box_pct", top_box_pct)
+            top_box_text = live.get("top_box_text", top_box_text)
+            burn_sub = live.get("burn_sub", burn_sub)
+            enable_dub = live.get("enable_dub", enable_dub)
+            srt_max_chars_per_line = live.get("srt_max_chars_per_line", srt_max_chars_per_line)
+            subtitle_font_scale = live.get("subtitle_font_scale", subtitle_font_scale)
+            subtitle_font_size = live.get("subtitle_font_size", subtitle_font_size)
+            subtitle_margin_px = live.get("subtitle_margin_px", subtitle_margin_px)
             if enable_dub:
                 result4 = step4_defer_cover(
                     raw_video, out_dir, cover_mode,
@@ -875,6 +911,7 @@ def process_video(
                 if parsed:
                     dub_segments = parsed
 
+            dub_preset_voice = _latest("dub").get("dub_preset_voice", dub_preset_voice)
             step7_dub(
                 final_video, dub_segments, out_dir,
                 dub_mode=dub_mode,

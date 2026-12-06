@@ -24,10 +24,11 @@ from .config import config, load_app_config, save_app_config
 from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
 from .modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
-from .modules.workflow import load_pending_segments, process_video, save_reviewed_segments
+from .modules.workflow import LIVE_STAGE_KEYS, load_pending_segments, process_video, save_reviewed_segments
 from .modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
 from .utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, DEFAULT_TOP_BOX_HEIGHT_PCT
 from .utils.top_box_text import DEFAULT_TOP_BOX_TEXT
+from .utils.live_options import LiveOptions
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview, subtitle_time
 from .utils.review_table import rows_to_segments, segments_to_rows
@@ -155,22 +156,52 @@ class Worker(QObject):
     failed = Signal(str)
     # U6: (đường dẫn timeline dở, số câu đã có giọng, tổng số câu) — phát khi lồng tiếng ghi bản dở.
     partial = Signal(str, int, int)
+    # U8: thiết lập thực tế của lượt (sau khi đọc lại giữa chừng), phát ngay trước ``done``.
+    settled = Signal(object)
 
-    def __init__(self, options):
+    def __init__(self, options, live=None, resume_after_review=False):
         super().__init__()
         self.options = options
+        self.live = live
+        self.resume_after_review = resume_after_review
+        self.effective = dict(options)
+
+    def _options_for(self, stage):
+        """Được ``process_video`` gọi (trong luồng xử lý) ngay trước mỗi bước."""
+        latest = self.live.get() if self.live else None
+        if not latest or stage == "review" and self.resume_after_review:
+            return {}
+        if stage == "transcribe":
+            config["whisper_model"] = latest["whisper_model"]
+        if stage in ("translate", "dub"):
+            error = configure_ai_translation(*latest["ai"])
+            if error and stage == "translate":
+                raise ValueError(error)
+            if error:
+                self.log.emit(f"[WARN] {error} Giữ cấu hình AI trước đó.")
+        changes = {key: latest["options"][key] for key in LIVE_STAGE_KEYS[stage]}
+        if stage == "cover" and changes["enable_dub"] and not latest["options"]["dub_preset_voice"]:
+            raise ValueError("Đã bật lồng tiếng nhưng chưa chọn giọng.")
+        changed = [key for key, value in changes.items() if self.effective.get(key, value) != value]
+        if changed:
+            self.log.emit(f"[INFO] Nhận thiết lập mới: {', '.join(changed)}")
+        self.effective.update(changes)
+        return changes
 
     def start(self):
         threading.Thread(target=self._run, name="video-processing", daemon=True).start()
 
     def _run(self):
         try:
+            live = {"options_cb": self._options_for} if self.live else {}
             output = process_video(
+                **live,
                 log_cb=self.log.emit,
                 partial_cb=lambda path, done, total: self.partial.emit(str(path), int(done), int(total)),
                 **self.options,
             )
             if output:
+                self.settled.emit(dict(self.effective))
                 self.done.emit(output)
             else:
                 self.failed.emit("Xử lý thất bại; kiểm tra Nhật ký rồi bấm Xử lý để tiếp tục từ checkpoint.")
@@ -951,11 +982,7 @@ class StudioWindow(QMainWindow):
         if ai_error:
             self.status.setText(ai_error)
             return
-        values = {
-            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
-            "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
-        }
-        values.update(self._top_box_values())
+        values = self._run_values()
         if not values["source"].strip() or values["enable_dub"] and not values["voice"]:
             self.status.setText("Nhập nguồn video và chọn giọng khi bật lồng tiếng.")
             return
@@ -979,13 +1006,44 @@ class StudioWindow(QMainWindow):
         self._pending_options = dict(options) if options["stop_after_translate"] else None
         self._run_worker(options)
 
-    def _run_worker(self, options):
+    def _run_values(self) -> dict[str, Any]:
+        """Thiết lập xử lý đang hiện trên giao diện."""
+        values = {
+            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
+            "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
+        }
+        values.update(self._top_box_values())
+        return values
+
+    def _publish_live_options(self) -> None:
+        """Chụp giao diện (ở luồng GUI) để luồng xử lý đọc; widget không được đọc từ luồng khác."""
+        values = self._run_values()
+        self._live.set({
+            "options": build_options(values), "whisper_model": values["whisper_model"],
+            "ai": (self.ai_enabled.isChecked(), self.ai_base_url.text(), self.ai_api_key.text(), self.ai_model.text()),
+        })
+
+    def _on_run_settled(self, effective) -> None:
+        # Tick/bỏ tick "dừng để kiểm tra" giữa chừng phải đổi cả cách xử lý khi lượt kết thúc.
+        self._pending_options = dict(effective) if effective.get("stop_after_translate") else None
+
+    def _run_worker(self, options, resume_after_review=False):
         self._editor_auto_opened = False
-        self.worker = Worker(options)
+        self._live = LiveOptions()
+        self._publish_live_options()
+        if not hasattr(self, "_live_timer"):
+            self._live_timer = QTimer(self)
+            self._live_timer.setInterval(300)
+            self._live_timer.timeout.connect(self._publish_live_options)
+        self._live_timer.start()
+        self.worker = Worker(options, self._live, resume_after_review)
+        self.worker.settled.connect(self._on_run_settled)
         self.worker.log.connect(self.log.append)
         self.worker.partial.connect(self._on_partial_timeline)
         self.worker.done.connect(self._complete)
         self.worker.failed.connect(self._failed)
+        for signal in (self.worker.done, self.worker.failed):
+            signal.connect(self._live_timer.stop)
         self.worker.start()
 
     def _on_partial_timeline(self, path, done, total):
@@ -1111,7 +1169,7 @@ class StudioWindow(QMainWindow):
         self.start_button.setEnabled(False)
         self.status.setText("Đang xử lý tiếp · Nhật ký đang cập nhật trực tiếp")
         self.pages.setCurrentIndex(PAGE_LOG)
-        self._run_worker(options)
+        self._run_worker(options, resume_after_review=True)
 
     def _complete(self, output):
         pending = load_pending_segments(self._pending_options["source_input"]) if self._pending_options else None
