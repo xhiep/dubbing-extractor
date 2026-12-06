@@ -42,6 +42,28 @@ def _log(log_cb, msg: str):
         log_cb(msg)
 
 
+def _format_lag(seconds: float) -> str:
+    return f"{seconds / 60.0:.1f} phut" if seconds >= 60.0 else f"{seconds:.1f}s"
+
+
+def summarize_dub_lag(lags: list[tuple[int, float]], threshold: float = 2.0) -> str | None:
+    """One-line summary of how late the voice is versus the subtitle (None when nothing is late).
+
+    Args:
+        lags: (cluster index, seconds the voice starts after its subtitle start)
+        threshold: lags up to this many seconds are not counted as late
+    """
+    late = [(index, lag) for index, lag in lags if lag > threshold]
+    if not late:
+        return None
+    worst_index, worst_lag = max(late, key=lambda item: item[1])
+    return (
+        f"! Tong ket do tre giong: {len(late)}/{len(lags)} cum tre hon {threshold:g}s so voi phu de; "
+        f"tre nhat {_format_lag(worst_lag)} o cum {worst_index}. Giong khong tu tang toc nen phan tran "
+        f"cong don; chinh tren Timeline (keo clip hoac rut ngan ban dich)."
+    )
+
+
 def _run(cmd: list[str], log_cb=None, cwd: Path | None = None):
     proc = subprocess.run(
         cmd,
@@ -673,6 +695,7 @@ def render_dubbed_outputs(
     reused = 0
     legacy_files = _legacy_tts_files(dub_dir)
     cursor = 0.0
+    lags: list[tuple[int, float]] = []
     source_volume_used = 0.0 if mix_mode == "tat_goc" else source_volume
     has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
     total_clusters = len(clusters)
@@ -681,6 +704,7 @@ def render_dubbed_outputs(
         target_start = float(seg["start"])
         target_end = max(target_start + 0.1, float(seg["end"]))
         start = max(target_start, cursor)
+        lags.append((index, start - target_start))
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
         api_base = normalize_voicestudio_api_base(remote_api_base)
         tts_key = _tts_key(text, "preset", preset_voice, api_base)
@@ -769,6 +793,10 @@ def render_dubbed_outputs(
 
     if not placements:
         raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
+
+    lag_summary = summarize_dub_lag(lags)
+    if lag_summary:
+        _log(log_cb, lag_summary)
 
     total_duration = max(video_duration, max(start + probe_duration(path) for path, start in placements))
     dub_track = out_dir / "audio_long_tieng.wav"
