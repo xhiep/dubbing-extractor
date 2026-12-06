@@ -64,3 +64,79 @@ def atempo_chain(speed: Any) -> str:
     if speed > 2.0:
         return f"atempo=2.0,atempo={speed / 2.0:.5f}"
     return f"atempo={speed:.5f}"
+
+
+# ---- Z4: phát hình theo tốc độ -------------------------------------------------------------
+
+from dataclasses import dataclass  # noqa: E402
+from pathlib import Path  # noqa: E402
+
+ORIGINAL_VIDEO_STEM = "video_goc"  # trùng `utils.render_preview.ORIGINAL_STEM` (không import để module này luôn thuần)
+_RATE_EPS = 0.001
+_DRIFT_FAST_MS = 20.0   # lệch hơn ngưỡng này (mốc timeline) thì nhích tốc độ phát +-2%
+_DRIFT_SETTLED_MS = 8.0  # lệch nhỏ hơn ngưỡng này thì về đúng tốc độ gốc
+
+
+@dataclass(frozen=True)
+class VideoPlan:
+    """Hình nào được phát/chuẩn bị và ở tốc độ nào."""
+
+    path: Optional[Path]
+    speed: float          # hệ số media/timeline áp cho hình; 1.0 khi dùng video nền đã nướng sẵn
+    overridden: bool      # True = đang dựng từ video gốc theo tốc độ chỉnh tay
+    reason: str = ""      # "" | "missing_original" (có chỉnh tay nhưng không còn video_goc.*)
+
+
+def find_original_video(output_dir: Optional[Path]) -> Optional[Path]:
+    """File ``video_goc.*`` trong thư mục output (None nếu không có)."""
+    if output_dir is None:
+        return None
+    folder = Path(output_dir)
+    if not folder.is_dir():
+        return None
+    for candidate in sorted(folder.glob(f"{ORIGINAL_VIDEO_STEM}.*")):
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def plan_video_source(output_dir: Optional[Path], project_video: Optional[Path], project_speed: Optional[float]) -> VideoPlan:
+    """Chọn nguồn hình.
+
+    - ``project_speed is None``: chưa chỉnh tay -> y như cũ (video của project, đã nướng tốc độ nếu có).
+    - có chỉnh tay + có ``video_goc.*``: phát video gốc ở ``project_speed`` (video nền đã nướng tốc độ cũ, không dùng được).
+    - có chỉnh tay nhưng thiếu video gốc: giữ video của project, tốc độ 1.0, ``reason='missing_original'``.
+    """
+    if project_speed is None:
+        return VideoPlan(project_video, 1.0, False)
+    original = find_original_video(output_dir)
+    if original is None:
+        return VideoPlan(project_video, 1.0, False, "missing_original")
+    return VideoPlan(original, clamp_video_speed(project_speed), True)
+
+
+def timeline_duration_ms(media_duration_ms: int, speed: Any) -> int:
+    """Thời lượng trên timeline của một file media dài ``media_duration_ms`` ở tốc độ ``speed``."""
+    return media_ms_to_timeline_ms(media_duration_ms, speed)
+
+
+def cuts_to_timeline(cuts: Any, speed: Any) -> list[int]:
+    """Mốc cắt cảnh đo trên media gốc (ms) -> mốc timeline."""
+    return [media_ms_to_timeline_ms(int(c), speed) for c in (cuts or [])]
+
+
+def next_playback_rate(speed: Any, ema_drift_ms: float, current_rate: float) -> float:
+    """Tốc độ phát hình kế tiếp để bám đồng hồ âm thanh.
+
+    ``ema_drift_ms`` đo trên TRỤC TIMELINE (vị trí hình đổi sang timeline trừ vị trí âm thanh):
+    âm = hình chậm hơn tiếng -> phát nhanh thêm 2%; dương = hình nhanh hơn -> chậm đi 2%; gần 0 -> đúng ``speed``.
+    Vùng giữa hai ngưỡng giữ nguyên ``current_rate`` (tránh nhấp nhả).
+    """
+    base = clamp_video_speed(speed)
+    if ema_drift_ms < -_DRIFT_FAST_MS:
+        return round(base * 1.02, 5)
+    if ema_drift_ms > _DRIFT_FAST_MS:
+        return round(base * 0.98, 5)
+    if abs(ema_drift_ms) < _DRIFT_SETTLED_MS:
+        return base
+    return current_rate
