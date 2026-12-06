@@ -19,6 +19,7 @@ from ..timeline.model import (
 )
 from ..timeline.subtitles import find_overlapping_subtitle_ids
 from ..timeline.peaks import slice_peaks
+from ..timeline.redetect import MIN_RANGE_MS, range_from_drag
 from ..timeline.snapping import collect_snap_points, snap_clip_move, snap_ms
 
 HEADER_WIDTH = 118
@@ -50,6 +51,7 @@ class TimelineCanvas(QWidget):
     subsMoveCommitted = Signal(list, int)   # sub_ids, delta_ms
     subTrimCommitted = Signal(int, int, int, int, int)  # id, old_s, old_e, new_s, new_e
     liveSubUpdated = Signal(int)          # sub_id during drag
+    rangeSelected = Signal(int, int)      # Y2e-3: khoảng (start_ms, end_ms) chọn bằng Shift+kéo trên thước
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -75,6 +77,10 @@ class TimelineCanvas(QWidget):
         self._snap_guide_ms: int | None = None
         # U6d: chỉ xem (bản dở) — bấm vào clip/sub chỉ dời con trỏ, không kéo/cắt được.
         self.locked_sub_ids: set[int] = set()  # phụ đề của câu chưa có giọng
+        # Y2e-3: vùng chọn cho 'Nhận diện lại' (Shift + kéo trên thước; Esc hoặc Shift+bấm để bỏ)
+        self.range_sel: tuple[int, int] | None = None
+        self._range_anchor_ms: int = 0
+        self._range_points: list[int] = []
 
         self.setMinimumHeight(258)
         self.setMouseTracking(True)
@@ -167,6 +173,8 @@ class TimelineCanvas(QWidget):
             self._paint_a1_waveform(p, vis_start, vis_end)
             self._paint_a2_clips(p, vis_start, vis_end)
             self._paint_markers(p, vis_start, vis_end, h)
+
+        self._paint_range(p, h)
 
         # Snap guide line
         if self._snap_guide_ms is not None:
@@ -385,6 +393,55 @@ class TimelineCanvas(QWidget):
                 p.setPen(Qt.NoPen)
                 p.drawRect(mx - 4, RULER_HEIGHT - 8, 8, 8)
 
+    # --- Y2e-3: chọn khoảng bằng Shift + kéo trên thước ---
+    def clear_range(self) -> None:
+        if self.range_sel is not None:
+            self.range_sel = None
+            self.update()
+
+    def _range_threshold_ms(self) -> int:
+        return max(20, int(round(9.0 / max(self.zoom, 1e-4)))) if self.snap_enabled else 0
+
+    def _begin_range(self, x: float) -> None:
+        self._mode = "range"
+        self._range_anchor_ms = self.x_to_ms(x)
+        self._range_points = collect_snap_points(self.project, self.playhead_ms) if self.project else []
+        self.range_sel = None
+        self.update()
+
+    def _drag_range(self, x: float) -> None:
+        start, end = range_from_drag(
+            self._range_anchor_ms, self.x_to_ms(x), self.duration_ms, self._range_points, self._range_threshold_ms()
+        )
+        sel = (start, end) if end > start else None
+        if sel != self.range_sel:
+            self.range_sel = sel
+            self.update()
+
+    def _finish_range(self) -> None:
+        if self.range_sel is not None and self.range_sel[1] - self.range_sel[0] < MIN_RANGE_MS:
+            self.range_sel = None  # kéo quá ngắn (hoặc chỉ Shift+bấm) = bỏ vùng chọn
+        self.update()
+        if self.range_sel is not None:
+            self.rangeSelected.emit(self.range_sel[0], self.range_sel[1])
+
+    def _paint_range(self, p: QPainter, h: int) -> None:
+        if self.range_sel is None:
+            return
+        x0 = int(round(self.ms_to_x(self.range_sel[0])))
+        x1 = int(round(self.ms_to_x(self.range_sel[1])))
+        p.fillRect(x0, 0, max(1, x1 - x0), h, QColor(92, 225, 230, 38))
+        p.setPen(QPen(QColor("#5ce1e6"), 1))
+        p.drawLine(x0, 0, x0, h)
+        p.drawLine(x1, 0, x1, h)
+
+    def keyPressEvent(self, event) -> None:
+        if event.key() == Qt.Key_Escape and self.range_sel is not None and not self._mode:
+            self.clear_range()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
     # --- Mouse & Wheel Interactions ---
     def _hit_test(self, pos: QPointF) -> tuple[str, int]:
         if pos.x() < HEADER_WIDTH:
@@ -422,6 +479,10 @@ class TimelineCanvas(QWidget):
         self._drag_start_x = event.position().x()
         self._drag_clip_id = item_id
         self._snap_guide_ms = None
+
+        if mode == "scrub" and event.position().y() <= RULER_HEIGHT and (event.modifiers() & Qt.ShiftModifier):
+            self._begin_range(event.position().x())
+            return
 
         if mode == "scrub":
             ms = self.x_to_ms(event.position().x())
@@ -504,6 +565,10 @@ class TimelineCanvas(QWidget):
             return
 
         if not (event.buttons() & Qt.LeftButton):
+            return
+
+        if self._mode == "range":
+            self._drag_range(pos.x())
             return
 
         if self._mode == "scrub":
@@ -639,6 +704,9 @@ class TimelineCanvas(QWidget):
         mode = self._mode
         self._mode = ""
         self._snap_guide_ms = None
+        if mode == "range":
+            self._finish_range()
+            return
         if not self.project:
             self.update()
             return

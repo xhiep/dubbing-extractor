@@ -842,7 +842,7 @@ class TimelineEditor(QWidget):
             ("Làm lại", self.redo, "Làm lại", "Làm lại (Ctrl+Y)"),
             ("+M", self.add_marker, "Thêm marker", "Thêm marker tại playhead (M)"),
             ("Thêm sub", self.add_subtitle_at_playhead, "Thêm phụ đề tại playhead", "Thêm phụ đề mới tại playhead (để sửa tay chỗ sót sub)"),
-            ("Nhận diện lại", self.open_redetect_dialog, "Nhận diện lại một khoảng", "Chọn khoảng thời gian để nhận diện + dịch lại chỗ sót phụ đề"),
+            ("Nhận diện lại", self.open_redetect_dialog, "Nhận diện lại một khoảng", "Nhận diện + dịch lại chỗ sót phụ đề. Mẹo: giữ Shift và kéo trên thước thời gian để chọn khoảng trước"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("secondaryButton")
@@ -1200,6 +1200,7 @@ class TimelineEditor(QWidget):
         self.canvas.selectionChanged.connect(self._on_canvas_selection)
         self.canvas.subSelectionChanged.connect(self._on_canvas_sub_selection)
         self.canvas.playheadScrubbed.connect(self._on_canvas_scrub)
+        self.canvas.rangeSelected.connect(self._on_canvas_range)
         self.canvas.zoomChanged.connect(self._sync_zoom_controls)
         self.canvas.scrollRequested.connect(self._sync_scrollbar)
         self.canvas.clipsMoveCommitted.connect(self._commit_move)
@@ -1456,6 +1457,7 @@ class TimelineEditor(QWidget):
             )
             initial_video = get_cached_proxy_path(self.video, cache_dir) or self.video
             self.playback.load_media(initial_video, self.mixer, self.duration_ms)
+            self.canvas.clear_range()  # vùng chọn thuộc timeline cũ
             self.canvas.set_project(project, self.duration_ms)
             self._sync_zoom_controls(self.canvas.zoom)
             self._refresh_clip_list()
@@ -1824,8 +1826,9 @@ class TimelineEditor(QWidget):
         layout = QVBoxLayout(dlg)
         note = QLabel(
             "Chọn khoảng bị sót phụ đề, viết theo phút:giây như đồng hồ timeline (vd 08:09.491; gõ giây thuần "
-            "như 489.491 cũng được). App nghe lại + dịch đúng khoảng này rồi thêm phụ đề mới vào S1; "
-            "phụ đề đã có không bị đổi."
+            "như 489.491 cũng được). Mẹo: đóng hộp này, giữ Shift và kéo trên thước thời gian để chọn khoảng "
+            "bằng chuột, rồi bấm lại 'Nhận diện lại'. App nghe lại + dịch đúng khoảng này rồi thêm phụ đề "
+            "mới vào S1; phụ đề đã có không bị đổi."
         )
         note.setWordWrap(True)
         layout.addWidget(note)
@@ -1873,6 +1876,20 @@ class TimelineEditor(QWidget):
         refresh()
         return dlg
 
+    def _redetect_suggestion(self) -> tuple[int, int]:
+        """Khoảng điền sẵn: vùng đã Shift+kéo trên thước nếu có, không thì khoảng trống quanh con trỏ."""
+        sel = self.canvas.range_sel
+        if sel is not None:
+            return sel
+        return suggest_range(self.project.subtitles, self.playback.playhead_ms)
+
+    def _on_canvas_range(self, start_ms: int, end_ms: int) -> None:
+        self._set_status(
+            f"Đã chọn {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)} "
+            f"({format_range_summary(start_ms, end_ms)}): bấm 'Nhận diện lại' để nghe + dịch khoảng này "
+            "(Esc để bỏ chọn)"
+        )
+
     def open_redetect_dialog(self) -> None:
         if self._read_only:
             return self._set_status("Chờ tạo giọng xong mới nhận diện lại được")
@@ -1880,7 +1897,7 @@ class TimelineEditor(QWidget):
             return self._set_status("Chưa mở timeline")
         if self._redetect_worker is not None:
             return self._set_status("Đang nhận diện lại một khoảng, chờ xong đã")
-        start, end = suggest_range(self.project.subtitles, self.playback.playhead_ms)
+        start, end = self._redetect_suggestion()
         dlg = self._build_redetect_dialog(start, end)
         if dlg.exec() == QDialog.Accepted:
             try:
@@ -1930,6 +1947,7 @@ class TimelineEditor(QWidget):
         if job is None or not self.project:
             return
         start_ms, end_ms, (scale, offset, speed) = job
+        self.canvas.clear_range()  # khoảng này đã được xử lý
         rows, skipped = rows_from_translated(segments, start_ms, end_ms, self.project.subtitles, scale, offset, speed)
         span = f"{format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}"
         if not rows:
