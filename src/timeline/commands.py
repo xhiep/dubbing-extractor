@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from .autofit import AutofitResult, autofit_track
+from .autofit import AutofitResult, PackResult, autofit_track, pack_left
 from .model import (
     MIN_CLIP_DURATION_MS, MIN_SUBTITLE_DURATION_MS, SPEED_MAX_HARD, SPEED_MIN_HARD, Clip, Marker, Project, SubtitleItem, Track,
 )
@@ -287,6 +287,29 @@ def make_autofit_command(
             clip.speed = speed
 
     return Command(_apply, _revert, description="Auto-fit timeline")
+
+
+def make_pack_left_command(
+    track: Track,
+    anchor_clip_id: int | None,
+    min_gap_ms: int = 40,
+    result_out: list[PackResult] | None = None,
+) -> Command:
+    snapshot: list[tuple[Clip, int]] = []
+
+    def _apply() -> None:
+        # Chụp lúc chạy (không phải lúc tạo lệnh) để redo/undo đúng cả khi người dùng kéo thêm giữa chừng.
+        snapshot[:] = [(c, c.start_ms) for c in track.clips]
+        res = pack_left(track.clips, anchor_clip_id=anchor_clip_id, min_gap_ms=min_gap_ms)
+        if result_out is not None:
+            result_out.clear()
+            result_out.append(res)
+
+    def _revert() -> None:
+        for clip, start_ms in snapshot:
+            clip.start_ms = start_ms
+
+    return Command(_apply, _revert, description="Dồn giọng về trái")
 
 
 def make_add_marker_command(project: Project, time_ms: int, label: str = "") -> Command:
