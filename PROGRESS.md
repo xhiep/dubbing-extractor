@@ -41,7 +41,7 @@
 - [ ] U12. Tab Biên tập: chỉnh được Giọng gốc/Nhạc/A2/Duck/Mute/Solo A2 Ở MỌI GIAI ĐOẠN, kể cả bản xem trước và bản dở (yêu cầu chủ repo 2026-12-06) — U12a/U12b/U12c xong code + test ở Linux (commit `cd2c466`, `5e1cabe`, `2b6a849`); CHỜ chủ repo chạy Windows + bấm tay; xem 'Bước tiếp theo' phiên U12
 - [ ] V. Rà soát video DÀI (2h11, ~4300 câu; chủ repo hỏi 2026-12-06) — V1–V5 xong (V5 Whisper theo đoạn đã vào nhánh, test Windows OK 19/19); V9a/b/c xong ở Linux (báo VRAM trống + cảnh báo trước Whisper và trước VoiceStudio), CHỜ Windows + bấm tay; V8a/V8b/V8c xong (AI dịch chia đôi nhóm khi JSON hỏng/bị cắt + chờ đúng `Retry-After` + gửi `stream: False`, timeout 180s, hiện lý do lỗi, logger `src.*`), chủ repo ĐÃ XÁC NHẬN TRÊN WINDOWS 2026-12-06 (xem V8c). Còn rủi ro chưa sửa: Gemini không chia phần (V7), RAM demucs (V6, hạ ưu tiên: máy 32 GB); xem mục V và 'Bước tiếp theo'
 - [ ] X. Nút 'Dồn giọng' ở tab Biên tập: sau khi kéo tay một đoạn, đẩy các giọng PHÍA SAU về trái, gần sub của chúng nhất có thể (yêu cầu chủ repo 2026-12-06, video dài lệch nhiều) — X1 (hàm thuần + lệnh có undo) và X2 (nút + test Qt) xong ở Linux, CHỜ chủ repo chạy Windows + bấm tay; xem mục X và 'Bước tiếp theo' phiên X
-- [ ] Y. Tab Biên tập: nút 'Thêm sub' (sửa tay) + nút 'Nhận diện lại' một khoảng bị sót sub nên không có lồng tiếng (yêu cầu chủ repo 2026-12-06) — Y1a/Y1b/Y1c/Y2a/Y2b/Y2c xong code + test ở Linux; CÒN Y2d (tạo giọng hàng loạt) + Windows + bấm tay; xem 'Bước tiếp theo' phiên Y
+- [ ] Y. Tab Biên tập: nút 'Thêm sub' (sửa tay) + nút 'Nhận diện lại' một khoảng bị sót sub nên không có lồng tiếng (yêu cầu chủ repo 2026-12-06) — Y1a/Y1b/Y1c/Y2a/Y2b/Y2c xong code + test ở Linux; Y2d (tạo giọng hàng loạt) xong Linux; Y1a–Y2c chủ repo đã chạy test Windows OK; CÒN Windows cho Y2d + bấm tay; xem 'Bước tiếp theo' phiên Y
 
 ## Chi tiết từng phần
 
@@ -383,6 +383,14 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (phiên Y2d, nền sau `[PROGRESS] Y`). Không có code dở. Khối này đứng trên khối 'phiên Y'.**
+1. Chủ repo báo test Windows của Y1a–Y2c chạy OK. Làm Y2d (commit `[Y2d]`): hộp "Nhận diện lại" có ô "Tạo giọng luôn cho các phụ đề mới" (mặc định bật); `redetect_range(..., auto_voice)`, `start_voice_queue`, `_advance_voice_queue` trong `timeline_editor.py`; tạo giọng tuần tự, mỗi lần một sub; lỗi thì dừng hàng đợi và báo còn bao nhiêu sub chưa có giọng; sub đã xoá/đã có giọng bị bỏ qua. Đây là việc "kế tiếp" của khối phiên Y (mục 5) — KHÔNG code lại.
+2. Test Linux: `tests.test_voice_queue_ui` (7) + nhóm liên quan 88/88 OK; mutation 6/6 bị bắt. CHƯA chạy Windows, CHƯA chạy VoiceStudio thật.
+3. Chủ repo chạy Windows: `venv\Scripts\python.exe -m unittest tests.test_voice_queue_ui tests.test_redetect_ui tests.test_add_subtitle_ui`.
+4. Bấm tay: bấm "Nhận diện lại" ở chỗ sót, để ô "Tạo giọng luôn" bật: các sub mới lần lượt có clip A2 (status đếm còn bao nhiêu), cuối cùng "Đã tạo giọng cho N/N phụ đề mới"; tắt VoiceStudio giữa chừng: dừng và báo còn mấy sub; bỏ tick ô: chỉ thêm sub, không tạo giọng; Ctrl+Z từng clip (mỗi clip một bước, lô sub vẫn một bước).
+5. Việc kế tiếp (nếu chủ repo muốn): giọng mới dài hơn khung sub thì bấm Auto-fit/Dồn giọng (chưa tự chạy); bản dở/xem trước vẫn khoá 2 nút; còn lại theo mục 6 khối phiên X.
+📝 Lesson learned (Y2d): hàng đợi tuần tự gắn vào đường hoàn thành/lỗi đang có (không thêm luồng mới) giữ được một chỗ duy nhất đặt `regen_btn`; mọi đường thoát (xong, lỗi, sub bị xoá) phải đều đi qua hàm "tiến hàng đợi" hoặc xoá hàng đợi, nếu không nút kẹt tắt.
 
 **CẬP NHẬT 2026-12-06 (phiên Y — nút 'Thêm sub' + 'Nhận diện lại', nhánh `feature/ai-translate-timeline-rework`, nền `664c5e4`). Không có code dở, cây làm việc sạch. Khối này đứng trên khối 'phiên X2'.**
 1. Yêu cầu chủ repo: chỗ Whisper sót câu (không có sub nên không có giọng, vd clip #256 ~08:39) cần (a) chọn khoảng thời gian để nhận diện lại, (b) nút thêm sub tay. Đã làm, KHÔNG code lại:
