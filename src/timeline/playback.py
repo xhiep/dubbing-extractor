@@ -15,6 +15,7 @@ from PySide6.QtMultimedia import (
 )
 
 from .mixer import TimelineAudioMixer
+from .video_speed import clamp_video_speed, next_playback_rate, timeline_ms_to_media_ms, media_ms_to_timeline_ms
 
 _BUFFER_MS = 60
 _LATENCY_COMP_MS = 100.0
@@ -33,6 +34,7 @@ class SyncPlaybackEngine(QObject):
         self.duration_ms: int = 0
         self.playing: bool = False
         self.playhead_ms: int = 0
+        self.video_speed: float = 1.0  # Z4: hình = video_goc phát ở tốc độ này; 1.0 = video đã nướng sẵn (như cũ)
         self._origin_ms: int = 0
         self._cursor_frame: int = 0
         self._ema_drift: float = 0.0
@@ -81,8 +83,19 @@ class SyncPlaybackEngine(QObject):
     def set_video_output(self, widget) -> None:
         self.video_player.setVideoOutput(widget)
 
-    def load_media(self, video_path: Path | None, mixer: TimelineAudioMixer, duration_ms: int) -> None:
+    def _media_ms(self, timeline_ms: int) -> int:
+        """Mốc timeline -> mốc trong file hình đang nạp (video_speed=1.0 thì giữ nguyên)."""
+        return timeline_ms_to_media_ms(timeline_ms, self.video_speed)
+
+    def load_media(
+        self,
+        video_path: Path | None,
+        mixer: TimelineAudioMixer,
+        duration_ms: int,
+        video_speed: float = 1.0,
+    ) -> None:
         self.pause()
+        self.video_speed = clamp_video_speed(video_speed)
         self.mixer = mixer
         self.duration_ms = max(1, int(duration_ms))
         self.playhead_ms = 0
@@ -110,10 +123,10 @@ class SyncPlaybackEngine(QObject):
         if self._primed or self.playing or not self.video_player.source().isValid():
             return
         self._primed = True
-        self.video_player.setPlaybackRate(1.0)
+        self.video_player.setPlaybackRate(self.video_speed)
         self.video_player.play()
         self.video_player.pause()
-        self.video_player.setPosition(self.playhead_ms)
+        self.video_player.setPosition(self._media_ms(self.playhead_ms))
 
     def toggle(self) -> None:
         if self.playing:
@@ -127,8 +140,8 @@ class SyncPlaybackEngine(QObject):
         if self.playhead_ms >= self.duration_ms:
             self.playhead_ms = 0
         self._start_audio_at(self.playhead_ms)
-        self.video_player.setPlaybackRate(1.0)
-        self.video_player.setPosition(self.playhead_ms)
+        self.video_player.setPlaybackRate(self.video_speed)
+        self.video_player.setPosition(self._media_ms(self.playhead_ms))
         self.video_player.play()
         self.playing = True
         self._ema_drift = 0.0
@@ -141,7 +154,7 @@ class SyncPlaybackEngine(QObject):
             return
         self._timer.stop()
         self.video_player.pause()
-        self.video_player.setPlaybackRate(1.0)
+        self.video_player.setPlaybackRate(self.video_speed)
         self._stop_audio_sink()
         self.playing = False
         self.stateChanged.emit(False)
@@ -166,8 +179,8 @@ class SyncPlaybackEngine(QObject):
         self.playhead_ms = ms
         if self.playing:
             self._start_audio_at(ms)
-            self.video_player.setPlaybackRate(1.0)
-            self.video_player.setPosition(ms)
+            self.video_player.setPlaybackRate(self.video_speed)
+            self.video_player.setPosition(self._media_ms(ms))
             self._ema_drift = 0.0
             self._play_ticks = 0
         else:
@@ -178,7 +191,7 @@ class SyncPlaybackEngine(QObject):
             ):
                 self.video_player.play()
                 self.video_player.pause()
-            self.video_player.setPosition(ms)
+            self.video_player.setPosition(self._media_ms(ms))
         self.positionChanged.emit(ms)
 
     def _start_audio_at(self, ms: int) -> None:
@@ -246,15 +259,15 @@ class SyncPlaybackEngine(QObject):
 
         # Smooth drift correction on muted video player (from 5-min spike)
         if self._play_ticks > 25 and self.video_player.source().isValid():
-            drift = self.video_player.position() - audio_ms
+            # Độ lệch đo trên trục timeline: vị trí hình (mốc media) đổi về timeline rồi trừ vị trí âm thanh.
+            drift = media_ms_to_timeline_ms(self.video_player.position(), self.video_speed) - audio_ms
             self._ema_drift = 0.85 * self._ema_drift + 0.15 * drift
             if abs(self._ema_drift) > 150.0:
-                self.video_player.setPlaybackRate(1.0)
-                self.video_player.setPosition(int(audio_ms))
+                self.video_player.setPlaybackRate(self.video_speed)
+                self.video_player.setPosition(self._media_ms(int(audio_ms)))
                 self._ema_drift = 0.0
-            elif self._ema_drift < -20.0 and abs(self.video_player.playbackRate() - 1.02) > 0.001:
-                self.video_player.setPlaybackRate(1.02)
-            elif self._ema_drift > 20.0 and abs(self.video_player.playbackRate() - 0.98) > 0.001:
-                self.video_player.setPlaybackRate(0.98)
-            elif abs(self._ema_drift) < 8.0 and abs(self.video_player.playbackRate() - 1.0) > 0.001:
-                self.video_player.setPlaybackRate(1.0)
+            else:
+                current = float(self.video_player.playbackRate())
+                wanted = next_playback_rate(self.video_speed, self._ema_drift, current)
+                if abs(wanted - current) > 0.001:
+                    self.video_player.setPlaybackRate(wanted)
