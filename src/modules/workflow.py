@@ -23,6 +23,8 @@ from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT,
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
 from .tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
+from .tts.voicestudio_launcher import server_state as _voicestudio_state, ONLINE as _VOICESTUDIO_ONLINE, DEFAULT_API_BASE as _VOICESTUDIO_DEFAULT_BASE
+from ..utils.gpu_memory import log_vram, whisper_need_mb, VOICESTUDIO_WARN_FREE_MB
 from .tts import release_tts_resources
 from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
@@ -166,6 +168,30 @@ def _log_runtime_memory(log_cb: Optional[Callable], stage: str) -> None:
         _log(f"[MEM] {stage}: " + " | ".join(parts))
 
 
+def _log_vram_before_whisper(log_cb: Optional[Callable]) -> None:
+    """Báo VRAM trống trước Whisper; thiếu thì Whisper dễ OOM rồi rơi sang CPU (rất chậm). Chỉ cảnh báo."""
+    log_vram(
+        "truoc Whisper (buoc 2)", log_cb,
+        need_mb=whisper_need_mb(str(config.get("whisper_model", ""))),
+        hint="Whisper co the het VRAM va roi sang CPU (rat cham). Dong VoiceStudio/chuong trinh dung GPU khac truoc khi chay.",
+    )
+
+
+def _log_vram_before_voicestudio(api_base: str, log_cb: Optional[Callable]) -> None:
+    """Trả cache VRAM của chính app rồi báo VRAM trống trước khi mở/dùng VoiceStudio (bước 7). Chỉ cảnh báo."""
+    try:
+        online = _voicestudio_state(api_base or _VOICESTUDIO_DEFAULT_BASE) == _VOICESTUDIO_ONLINE
+    except Exception:
+        online = False
+    log_vram(
+        "truoc VoiceStudio (buoc 7)", log_cb,
+        # đang chạy sẵn thì VRAM của nó đã nằm trong số 'đang dùng', không cảnh báo theo ngưỡng
+        need_mb=None if online else VOICESTUDIO_WARN_FREE_MB,
+        hint="VoiceStudio co the thieu VRAM/chay cham. Dong chuong trinh dung GPU khac (trinh duyet, game, Whisper cu).",
+        release_own=True,
+    )
+
+
 def _apply_subtitle_timing(segments: list, subtitle_timing_scale: float, subtitle_offset_sec: float, video_speed: float) -> list:
     adjusted = []
     scale = subtitle_timing_scale if subtitle_timing_scale > 0 else 1.0
@@ -303,6 +329,7 @@ def step2_transcribe(
                     transcribe_target = isolated
         except Exception as exc:
             _log(f"! Bo qua tach nhac nen ({exc}); dung audio goc.")
+    _log_vram_before_whisper(log_cb)
     segs = transcribe(transcribe_target, log_cb)
     return segs or []
 
@@ -697,6 +724,7 @@ def step7_dub(
 
     # Cùng quy tắc chọn địa chỉ với render_dubbed_outputs.
     api_base = dub_remote_api_base if "3900" in (dub_remote_api_base or "") else ""
+    _log_vram_before_voicestudio(api_base, log_cb)
     ensure_voicestudio_ready(api_base, log_cb)
 
     dubbed = render_dubbed_outputs(
