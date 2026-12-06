@@ -97,6 +97,25 @@ def configure_ai_translation(enabled: bool, base_url: str, api_key: str, model: 
     return None
 
 
+def apply_recognition_settings(
+    ai_enabled: bool, base_url: str, api_key: str, ai_model: str, whisper_model: str,
+) -> tuple[str | None, str]:
+    """Y3: áp ô AI + combo Whisper ĐANG HIỆN trên giao diện cho lượt 'Nhận diện lại'.
+
+    `translate()` đọc AI từ biến môi trường và `transcribe_range()` đọc `config["whisper_model"]`;
+    cả hai chỉ được đặt khi bấm Xử lý, nên không áp lại ở đây thì tab Biên tập dịch bằng Google
+    dù ô AI đang tích (hoặc dùng model cũ). Trả (lỗi, nhãn); có lỗi thì KHÔNG được chạy tiếp.
+    """
+    error = configure_ai_translation(ai_enabled, base_url, api_key, ai_model)
+    if error:
+        return error, ""
+    whisper = (whisper_model or "").strip()
+    if whisper:
+        config["whisper_model"] = whisper
+    engine = f"AI {os.environ.get('AI_TRANSLATION_MODEL', '').strip()}" if ai_enabled else "Google Translate"
+    return None, f"{engine} · Whisper {config.get('whisper_model', '')}"
+
+
 def subtitle_at(segments: list[dict], timestamp: float) -> str:
     """Return the subtitle visible at timestamp, matching the SRT timeline."""
     for segment in segments:
@@ -334,6 +353,7 @@ class StudioWindow(QMainWindow):
         self.pages.currentChanged.connect(lambda index: self.nav.button(index).setChecked(True))
         self.pages.addWidget(self._studio_page())
         self.timeline_editor = TimelineEditor(self.config)
+        self.timeline_editor.settings_provider = self._recognition_settings
         self.timeline_editor.add_inspector_section(self._preview_section())
         self._bind_cover_to_editor()
         for _w in (self.preview_font_scale, self.preview_font_size, self.preview_margin):
@@ -992,6 +1012,13 @@ class StudioWindow(QMainWindow):
     def _voice_preview_failed(self, message):
         self.voice_status.setText(f"Nghe thử lỗi: {message}")
         self.voice_preview.setEnabled(True)
+
+    def _recognition_settings(self) -> tuple[str | None, str]:
+        """Y3: thiết lập AI/Whisper đang chọn, cho 'Nhận diện lại' ở tab Biên tập (gọi ở luồng GUI)."""
+        return apply_recognition_settings(
+            self.ai_enabled.isChecked(), self.ai_base_url.text(), self.ai_api_key.text(),
+            self.ai_model.text(), self.model.currentText(),
+        )
 
     def _start(self):
         ai_error = configure_ai_translation(
