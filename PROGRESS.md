@@ -10,6 +10,8 @@
 
 > - 2026-12-05 (phiên thêm K-g/K8): chủ repo báo dòng sub Việt xuống dòng khi chữ còn ngắn. Chỉ sửa PROGRESS.md (K-g + K8), CHƯA đụng code, CHƯA tái hiện/đo bằng video thật.
 
+> - Cấu hình máy chủ repo (RTX 5060 8 GB VRAM, 32 GB RAM, i5-14600KF): xem `CAU_HINH_MAY.md`, tối ưu theo máy này.
+
 > Quy tắc dùng file này:
 > - Cuối MỖI phiên code (nhất là khi sắp hết token), BẮT BUỘC cập nhật file này trước khi dừng.
 > - Phiên mới (account khác): đọc file này + prompt_thuc_thi.md trước, rồi tiếp tục đúng "Bước tiếp theo" — KHÔNG code lại từ đầu, KHÔNG bỏ qua phần đã đánh dấu DONE.
