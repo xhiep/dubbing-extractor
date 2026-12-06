@@ -51,6 +51,7 @@ from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..utils.timeline_locator import PARTIAL_FILENAME, TIMELINE_FILENAME, locate_dub_timeline, plan_timeline_reload
 from ..timeline.live_edits import EDITS_FILENAME, apply_edits, diff_edits, load_edits, save_edits
+from ..timeline.subtitle_edits import subtitle_edits_open
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
@@ -1241,7 +1242,9 @@ class TimelineEditor(QWidget):
                 if kept:
                     self.canvas.selected_ids = set(kept)
                     self._populate_inspector(self.project.dub_track.clip_by_id(kept[0]))
-        if self._read_only:
+        if self._read_only and self._subs_open:
+            self._set_status("Đang xử lý · sửa được phụ đề; chỉnh sửa áp dụng khi chạy tới bước xuất SRT")
+        elif self._read_only:
             self._set_status(f"Đang tạo giọng {done}/{total} · chỉnh được câu đã có giọng" if done
                              else "Đang xử lý · xem trước video và phụ đề, chưa chỉnh được")
 
@@ -1277,9 +1280,11 @@ class TimelineEditor(QWidget):
             live_base: dict = {}
             locked_subs: set[int] = set()
             edits = load_edits(path.parent)
+            subs_open = read_only and subtitle_edits_open(path.parent, bool(project.dub_track.clips))
             if read_only:
                 live_base = project.to_dict()
-                locked_subs = {s.id for s in project.subtitles if s.clip_id is None}
+                if not subs_open:  # U11: bản xem trước thì phụ đề sửa được; có giọng/đã khoá thì khoá phụ đề chưa có giọng
+                    locked_subs = {s.id for s in project.subtitles if s.clip_id is None}
                 if edits:
                     project = Project.from_dict(apply_edits(live_base, edits))
                 project.dub_track.id_floor = 1_000_000
