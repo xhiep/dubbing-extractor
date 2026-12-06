@@ -318,3 +318,72 @@ def transcribe(audio: Path, log_cb: Optional[Callable[[str], None]] = None) -> L
         raise
     finally:
         _unload_model()
+
+
+def _run_range(audio: Path, start_s: float, end_s: float, model_name: str, device: str, use_fp16: bool, log_cb=None) -> list:
+    """Y2b: nhận dạng RIÊNG đoạn ``[start_s, end_s]`` của ``audio``; mốc trả về là giây của audio gốc."""
+    def _log(message):
+        if log_cb:
+            log_cb(message)
+
+    samples = _load_samples(audio)
+    if samples is None:
+        raise RuntimeError(f"Khong doc duoc audio de nhan dang lai: {audio}")
+    rate = whisper_chunks.SAMPLE_RATE
+    total_s = len(samples) / rate
+    start_s = max(0.0, float(start_s))
+    end_s = min(float(end_s), total_s)
+    if end_s - start_s < 0.5:
+        raise ValueError("Khoang nhan dang qua ngan (can it nhat 0,5 giay).")
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    _log(f"->  Tai Whisper [{model_name}] tren {device.upper()} (nhan dang lai {start_s:.1f}-{end_s:.1f}s)...")
+    with managed_whisper_model(model_name, device) as model:
+        kwargs = {
+            "verbose": False,
+            "task": "transcribe",
+            "fp16": use_fp16,
+            "word_timestamps": True,
+            "condition_on_previous_text": False,
+        }
+        if config["source_language"]:
+            kwargs["language"] = config["source_language"]
+        result = _transcribe_once(model, samples[int(start_s * rate):int(end_s * rate)], kwargs)
+    local = [_tighten_segment_timing(seg) for seg in result.get("segments", [])]
+    shifted = whisper_chunks.shift_segments(local, start_s)
+    for index, seg in enumerate(shifted):
+        seg["id"] = index
+    _log(f"->  {len(shifted)} cau trong khoang nhan dang lai")
+    return shifted
+
+
+def transcribe_range(
+    audio: Path,
+    start_s: float,
+    end_s: float,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> List[Dict[str, Any]]:
+    """Nhận dạng lại MỘT KHOẢNG của audio (chỗ Whisper bỏ sót câu). Mốc start/end là giây của audio gốc.
+
+    Cùng cách chọn thiết bị và dự phòng CPU khi hết VRAM như :func:`transcribe`.
+    """
+    if LOCAL_FFMPEG.exists():
+        ffmpeg_dir = str(LOCAL_FFMPEG.parent)
+        path_parts = os.environ.get("PATH", "").split(os.pathsep)
+        if ffmpeg_dir not in path_parts:
+            os.environ["PATH"] = ffmpeg_dir + os.pathsep + os.environ.get("PATH", "")
+
+    model_name = config["whisper_model"]
+    device_info = _get_device()
+    device, use_fp16 = device_info[0], device_info[1]
+    try:
+        return _run_range(audio, start_s, end_s, model_name, device, use_fp16, log_cb)
+    except RuntimeError as exc:
+        if device == "cuda" and _is_oom_error(exc):
+            if log_cb:
+                log_cb("! Whisper het bo nho tren CUDA. Thu lai tren CPU...")
+            _unload_model()
+            return _run_range(audio, start_s, end_s, model_name, "cpu", False, log_cb)
+        raise
+    finally:
+        _unload_model()
