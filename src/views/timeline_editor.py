@@ -979,7 +979,13 @@ class TimelineEditor(QWidget):
         self.video_speed_spin.setValue(1.0)
         self.video_speed_spin.setSuffix("x")
         self.video_speed_spin.setKeyboardTracking(False)
-        self.video_speed_spin.setFixedWidth(72)
+        self.video_speed_spin.setFixedWidth(96)
+        # STYLESHEET toàn app đặt padding ngang tới 44px khiến QLineEdit bên trong co về 0px ở ô hẹp.
+        self.video_speed_spin.setStyleSheet(
+            "QDoubleSpinBox { min-height:18px; padding:2px 24px 2px 8px; border-radius:10px; font-size:11px; font-weight:600; }"
+            "QDoubleSpinBox:focus { padding:1px 23px 1px 7px; }"
+            "QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width:20px; margin:1px 2px 1px 0; }"
+        )
         self.video_speed_spin.setAccessibleName("Tốc độ video")
         self.video_speed_spin.setToolTip(
             "Tốc độ cả video (hình + giọng gốc + nhạc nền đổi theo). Giọng lồng tiếng và phụ đề giữ nguyên vị trí."

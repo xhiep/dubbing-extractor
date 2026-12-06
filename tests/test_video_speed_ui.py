@@ -161,6 +161,18 @@ class VideoSpeedSpinTests(unittest.TestCase):
         self.assertEqual(calls, [1])
         self.assertFalse(self.editor._dirty)
 
+    def test_speed_spin_shows_value_under_app_stylesheet(self):
+        from src.qt_app import STYLESHEET
+        old_qss = self.app.styleSheet()
+        self.addCleanup(self.app.setStyleSheet, old_qss)
+        self.app.setStyleSheet(STYLESHEET.replace("__ICON_DIR__", "assets/icons"))
+        self.editor.show()
+        self.app.processEvents()
+        le = self.editor.video_speed_spin.lineEdit()
+        needed_w = le.fontMetrics().horizontalAdvance("4.00x") + 4
+        self.assertGreaterEqual(le.width(), needed_w)
+        self.assertGreater(le.height(), 10)
+
 
 if __name__ == "__main__":
     unittest.main()
