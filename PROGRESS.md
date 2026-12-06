@@ -322,6 +322,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U10). Không có code dở. Khối này đứng trên khối 'phiên U9'.**
+1. `timeline/preview_timeline.write_preview_timeline` ghi bản dở (không giọng) sau bước 1/2/3/4; `process_video(preview_cb)`; `Worker` phát `partial(path,0,0)`. Chỉ tự chuyển tab khi đã có giọng. Chỉ xem.
+2. CHƯA LÀM (U11): chỉnh phụ đề trước khi có giọng. Cần đưa chỉnh sửa vào `segs_vi` trước bước lồng tiếng, quy định mốc khoá khi bước 4 bắt đầu.
+3. Hạn chế: tốc độ video khác 1.0 thì phụ đề lệch video gốc cho tới khi xong bước 4.
+4. Test Linux 21 module liên quan pass (stub torch..., FFmpeg 9.0.2); CHƯA chạy toàn suite, Windows, bấm tay.
+📝 Lesson learned: dùng lại cơ chế bản dở cho xem trước nên tab Biên tập gần như không phải sửa.
+
 **CẬP NHẬT 2026-12-06 (phiên U9). Không có code dở. Khối này đứng trên khối 'phiên U8'.**
 1. Lỗi: nhóm ô che của cửa sổ chính (trong cột phải tab Biên tập) không nối với khung xem; nhóm 'Vùng che sub gốc' phải bấm Áp dụng. Sửa: cả hai nhóm cập nhật khung xem + ghi `render_meta.json` sau 300ms; lớp phủ vẽ cả chữ trên ô đen (xấp xỉ). Chỉ khi video nền chưa che và không phải bản dở.
 2. Test Linux: `test_cover_live_preview` 5 test + nhóm cover 72 test pass; `test_tab1_preview_real_ffmpeg_frame_and_srt_save` fail cả trước khi sửa (FFmpeg 9.0.2). CHƯA chạy Windows, CHƯA bấm tay.
