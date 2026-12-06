@@ -322,6 +322,12 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U9). Không có code dở. Khối này đứng trên khối 'phiên U8'.**
+1. Lỗi: nhóm ô che của cửa sổ chính (trong cột phải tab Biên tập) không nối với khung xem; nhóm 'Vùng che sub gốc' phải bấm Áp dụng. Sửa: cả hai nhóm cập nhật khung xem + ghi `render_meta.json` sau 300ms; lớp phủ vẽ cả chữ trên ô đen (xấp xỉ). Chỉ khi video nền chưa che và không phải bản dở.
+2. Test Linux: `test_cover_live_preview` 5 test + nhóm cover 72 test pass; `test_tab1_preview_real_ffmpeg_frame_and_srt_save` fail cả trước khi sửa (FFmpeg 9.0.2). CHƯA chạy Windows, CHƯA bấm tay.
+3. Còn mở: hai nhóm ô che trùng chức năng, giá trị hiển thị có thể khác nhau sau khi nạp project; nên gộp một nhóm.
+📝 Lesson learned: hai bộ điều khiển cho cùng một thứ phải nối cùng một nguồn dữ liệu; test phải bấm đúng ô người dùng thấy.
+
 **CẬP NHẬT 2026-12-06 (phiên U8). Không có code dở. Khối này đứng trên khối 'phiên U6g'.**
 1. U8: `process_video(options_cb)` đọc lại thiết lập trước từng bước (`workflow.LIVE_STAGE_KEYS`); GUI chụp giao diện mỗi 300ms vào `utils/live_options.LiveOptions`. Tốc độ/timing chốt ở bước dịch; nhóm che sub + bật lồng tiếng chốt ở bước 4; giọng đọc ở bước lồng tiếng. Link video, âm lượng không đổi giữa chừng.
 2. Test Linux (stub torch..., FFmpeg 9.0.2 từ imageio-ffmpeg) 14 module liên quan pass; CHƯA chạy lại toàn suite, CHƯA chạy Windows, CHƯA bấm tay.
