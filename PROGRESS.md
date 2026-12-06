@@ -35,7 +35,7 @@
 - [ ] S. Trạng thái máy + tự khởi động VoiceStudio + nút trạng thái (yêu cầu 2026-12-05) — S1–S4 xong ở Linux, CHƯA chạy Windows/VoiceStudio thật; xem mục S
 - [ ] T. Giọng lồng trễ dần ~3 phút ở video dài (thấy trong log 2026-12-05) — CHƯA sửa, chờ chủ repo chọn hướng; xem mục T
 - [ ] U. Luồng mới: dựng một lần, chỉnh nhiều lần, render một lần; tab Biên tập phải KHỚP video xuất — U1–U3 xong; U4 còn chờ bấm tay; U5a–U5d xong ở Linux (U5c đã pass Windows; U5d chờ Windows); U5e-1/2a/2b code xong, chờ Windows bấm tay; U6, U7 chưa code; xem mục U, 'Bước tiếp theo' và PLAN_LUONG_MOI.md
-- [ ] U11. Sửa phụ đề Việt ngay trong tab Biên tập sau khi dịch, lồng tiếng dùng đúng bản đã sửa (yêu cầu chủ repo 2026-12-06) — U11a (hàm thuần, 22 test + mutation 12/12 pass ở Linux), U11b (nối `workflow.process_video`) và U11c (mở khoá ở `timeline_editor.py`) code xong; U11b/U11c CHƯA chạy (không có repo đầy đủ/PySide6 ở sandbox), CHỜ Windows + bấm tay; xem 'Bước tiếp theo' (phiên U11)
+- [ ] U11. Sửa phụ đề Việt ngay trong tab Biên tập sau khi dịch, lồng tiếng dùng đúng bản đã sửa (yêu cầu chủ repo 2026-12-06) — U11a (hàm thuần, 22 test + mutation 12/12 pass ở Linux), U11b (nối `workflow.process_video`) và U11c (mở khoá ở `timeline_editor.py`) code xong; Windows 5 module test 55/55 OK (2026-12-06, commit `ab02a6b`); CHỜ bấm tay (workflow thật chưa chạy); xem 'Bước tiếp theo' (phiên U11)
 
 ## Chi tiết từng phần
 
@@ -90,8 +90,8 @@ Dựng một lần, chỉnh nhiều lần, render một lần: sau khi dịch xo
 - [ ] U7. Test golden editor ↔ video xuất (ràng buộc ở trên) + chạy thật trên Windows.
 - [ ] U11. Sửa phụ đề Việt ở tab Biên tập NGAY SAU KHI DỊCH; SRT và lồng tiếng dùng đúng bản đã sửa (chủ repo 2026-12-06). Thiết kế: chỉnh sửa lưu ở `dub_timeline.edits.json` (cơ chế U6e, theo chênh lệch có kiểm tra chữ gốc); ĐIỂM KHOÁ = ngay sau bước 4, trước `step5_export` (lúc đó danh sách câu đọc được chốt); sau điểm khoá phụ đề chưa có giọng khoá lại (file `subtitle_edits.locked`).
     - [x] U11a (Linux, test thật): `src/timeline/subtitle_edits.py` (`preview_rows`, `apply_subtitle_edits`, `take_subtitle_edits`, `clear/lock/unlock_subtitle_edits`, `subtitle_edits_open`) + `tests/test_subtitle_edits.py` (22). `write_preview_timeline` dùng `preview_rows` (so với bản cũ: giống hệt trên 300 ca ngẫu nhiên).
-    - [x] U11b (CHƯA chạy): `workflow.process_video`: `unlock_subtitle_edits` đầu lượt nếu `current_step < 4`; `take_subtitle_edits` trước `step5_export`; `state.update(segs_vi=...)` + `clear_subtitle_edits` sau `_save_checkpoint`.
-    - [x] U11c (CHƯA chạy, cần PySide6): `TimelineEditor.load_path` không khoá phụ đề khi bản xem trước chưa có giọng và chưa khoá; `tests/test_subtitle_edit_unlock_ui.py` (4).
+    - [x] U11b (test Windows OK; workflow thật CHƯA bấm tay): `workflow.process_video`: `unlock_subtitle_edits` đầu lượt nếu `current_step < 4`; `take_subtitle_edits` trước `step5_export`; `state.update(segs_vi=...)` + `clear_subtitle_edits` sau `_save_checkpoint`.
+    - [x] U11c (test Windows 4/4 OK, `ab02a6b`; patch `git am` lệch hunk, đã sửa tay: thêm `self._subs_open = False` ở `__init__`, `self._subs_open = subs_open`, nhánh trạng thái): `TimelineEditor.load_path` không khoá phụ đề khi bản xem trước chưa có giọng và chưa khoá; `tests/test_subtitle_edit_unlock_ui.py` (4).
     - [ ] U11d (tùy chọn, chưa làm): bảng kiểm tra bản dịch đọc `dub_timeline.edits.json` để hiện chỉnh sửa ở tab Biên tập (hiện hai nơi sửa cùng một dữ liệu, không đồng bộ hai chiều).
 
 #### Việc còn mở, KHÔNG nằm trong U (xem PROGRESS.md)
@@ -327,6 +327,8 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 - [ ] Xác nhận audio lồng tiếng không tự tua nhanh
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
+
+**CẬP NHẬT 2026-12-06 (sau khi chạy U11 trên Windows, nhánh `feature/ai-translate-timeline-rework`, nền `ab02a6b`). Không có code dở. Windows: `tests.test_subtitle_edits tests.test_subtitle_edit_unlock_ui tests.test_live_edits tests.test_partial_editing tests.test_partial_timeline_wiring` = 55/55 OK. Việc còn lại của U11 = bấm tay mục 5 của khối 'phiên U11' bên dưới (a, b, c); test không phủ `_subs_open` thật và thông báo trạng thái. Sau đó U11d (tùy chọn) hoặc U7.**
 
 **CẬP NHẬT 2026-12-06 (phiên U11). Không có code dở. Khối này đứng trên khối 'phiên U10'. Sandbox phiên này KHÔNG có mạng (không clone/push, không cài PySide6), đọc code qua GitHub; giao bằng patch `git am`.**
 1. Yêu cầu chủ repo: sửa phụ đề Việt ngay trong tab Biên tập sau khi dịch, lồng tiếng dùng đúng bản đã sửa (= U11 mà khối U10 ghi CHƯA LÀM). Làm U11a/b/c (xem mục U11 trong phần U).
