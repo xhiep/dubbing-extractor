@@ -10,6 +10,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PySide6.QtWidgets import QApplication
 
 from src.timeline.model import Project, save_project
+from src.timeline.subtitle_edits import lock_subtitle_edits
 from src.utils.timeline_locator import PARTIAL_FILENAME
 from src.views import timeline_editor as te
 from src.views.timeline_editor import TimelineEditor
@@ -39,12 +40,22 @@ class PartialReadOnlyTests(unittest.TestCase):
         return self.editor
 
     def test_partial_is_read_only_and_actions_are_disabled(self):
+        lock_subtitle_edits(self.out)
         e = self.open(self.partial)
         self.assertTrue(e._read_only)
+        self.assertFalse(e._subs_open)
         for button in (e.export_btn, e.undo_btn, e.redo_btn):
             self.assertFalse(button.isEnabled())
         self.assertFalse(e.cover_group.isEnabled())
         self.assertIn("đã có giọng", e.status.text())
+
+    def test_unlocked_empty_partial_is_preview_with_editable_subtitles(self):
+        e = self.open(self.partial)
+        self.assertTrue(e._read_only)
+        self.assertTrue(e._subs_open)
+        self.assertFalse(e.export_btn.isEnabled())
+        self.assertFalse(e.cover_group.isEnabled())
+        self.assertIn("sửa được phụ đề", e.status.text())
 
     def test_real_timeline_is_editable(self):
         e = self.open(self.real)
