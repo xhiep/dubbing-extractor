@@ -72,6 +72,8 @@ from ..modules.video_processing.subtitle_burner import compute_subtitle_layout, 
 from ..timeline.commands import (
     CommandStack,
     make_add_marker_command,
+    make_add_subtitle_command,
+    make_attach_voice_clip_command,
     make_autofit_command,
     make_pack_left_command,
     make_delete_clips_command,
@@ -93,6 +95,7 @@ from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
 from ..modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
+    MIN_SUBTITLE_DURATION_MS,
     SPEED_MAX_SAFE,
     SPEED_MIN_SAFE,
     Clip,
@@ -646,6 +649,7 @@ class TimelineEditor(QWidget):
         self._prep_worker: Optional[MediaPrepWorker] = None
         self._export_worker: Optional[ExportWorker] = None
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
+        self._regen_sub_id: Optional[int] = None  # Y1: đang tạo giọng cho phụ đề CHƯA có clip
         self._inspector_guard = False
         self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ bên ngoài
         self._dirty = False
@@ -790,6 +794,7 @@ class TimelineEditor(QWidget):
             ("Hoàn tác", self.undo, "Hoàn tác", "Hoàn tác (Ctrl+Z)"),
             ("Làm lại", self.redo, "Làm lại", "Làm lại (Ctrl+Y)"),
             ("+M", self.add_marker, "Thêm marker", "Thêm marker tại playhead (M)"),
+            ("Thêm sub", self.add_subtitle_at_playhead, "Thêm phụ đề tại playhead", "Thêm phụ đề mới tại playhead (để sửa tay chỗ sót sub)"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("secondaryButton")
@@ -1727,6 +1732,29 @@ class TimelineEditor(QWidget):
         lag = f" · clip trễ nhất còn {res.max_lag_after_ms / 1000:.1f}s so với sub" if res.max_lag_after_ms > 500 else ""
         self._set_status(f"Đã dồn {res.moved_count} clip {where}, thu về {res.recovered_ms / 1000:.1f}s{lag}")
 
+    def add_subtitle_at_playhead(self) -> None:
+        """Y1: thêm phụ đề trống tại playhead (chỗ sót sub); gõ chữ rồi 'Tạo lại giọng' để có lồng tiếng."""
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới thêm phụ đề được")
+        if not self.project:
+            return
+        start = int(self.playback.playhead_ms)
+        end = start + 2000
+        later = [s.start_ms for s in self.project.subtitles if s.start_ms > start]
+        if later and min(later) - start >= MIN_SUBTITLE_DURATION_MS:
+            end = min(end, min(later))
+        holder: list[SubtitleItem] = []
+        self.commands.execute(make_add_subtitle_command(self.project, start, end, "", out=holder))
+        sub = holder[0]
+        self.canvas.selected_ids.clear()
+        self.canvas.selected_sub_ids = {sub.id}
+        self._after_model_edit()
+        self.sub_text_edit.setFocus()
+        self._set_status(
+            f"Đã thêm phụ đề #{sub.id} ({format_ms_timecode(sub.start_ms)}): gõ chữ ở ô Phụ đề, "
+            "bấm 'Tạo lại giọng' để tạo lồng tiếng"
+        )
+
     def add_marker(self) -> None:
         if self._read_only:
             return self._set_status("Chờ tạo giọng xong mới thêm marker được")
@@ -2225,13 +2253,28 @@ class TimelineEditor(QWidget):
     # --- P1 Regenerate One Voice ---
     def regenerate_selected_voice(self) -> None:
         clip = self._primary_selected()
-        if not clip or not self.output_dir:
-            return self._set_status("Chọn clip trước khi tạo lại giọng")
+        sub_id: Optional[int] = None
+        text = self.text_edit.toPlainText()
+        clip_id = clip.id if clip else 0
+        if not clip:
+            # Y1: chọn phụ đề (S1) chưa có giọng -> tạo giọng mới và clip A2 gắn vào phụ đề đó.
+            sub = self._active_subtitle() if self.project else None
+            if sub is not None and not self._read_only:
+                linked = self.project.dub_track.clip_by_id(sub.clip_id) if sub.clip_id is not None else None
+                if linked is not None:
+                    clip, clip_id, text = linked, linked.id, sub.text
+                else:
+                    sub_id, clip_id, text = sub.id, self.project.dub_track.next_clip_id(), sub.text
+        if (not clip and sub_id is None) or not self.output_dir:
+            return self._set_status("Chọn clip (hoặc phụ đề) trước khi tạo lại giọng")
+        if sub_id is not None and not text.strip():
+            return self._set_status("Phụ đề đang trống: gõ chữ vào ô Phụ đề trước khi tạo giọng")
         self.regen_btn.setEnabled(False)
-        self._set_status(f"Đang tạo lại giọng cho clip #{clip.id}…")
+        self._regen_sub_id = sub_id
+        self._set_status(f"Đang tạo giọng cho phụ đề #{sub_id}…" if sub_id is not None else f"Đang tạo lại giọng cho clip #{clip_id}…")
         self._regen_worker = RegenerateVoiceWorker(
-            clip.id,
-            self.text_edit.toPlainText(),
+            clip_id,
+            text,
             self.output_dir / "dub_segments",
             self.config,
         )
@@ -2239,10 +2282,29 @@ class TimelineEditor(QWidget):
         self._regen_worker.failed.connect(self._on_regen_failed)
         self._regen_worker.start()
 
+    def _attach_new_voice(self, sub_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
+        """Y1: giọng vừa tạo cho phụ đề chưa có clip -> thêm clip A2 gắn vào phụ đề đó."""
+        holder: list[Clip] = []
+        cmd = make_attach_voice_clip_command(self.project, sub_id, raw_name, raw_dur_ms, spoken_text, out=holder)
+        if cmd is None:
+            return self._set_status("Phụ đề đã bị xoá hoặc đã có giọng: bỏ qua giọng vừa tạo")
+        self.commands.execute(cmd)
+        if self.mixer:
+            self.mixer.invalidate_clip_cache()
+        wav_path = self.output_dir / "dub_segments" / raw_name
+        self.canvas.clip_peaks[raw_name] = extract_peaks(wav_path, self.output_dir / "_timeline_cache")
+        self.canvas.selected_sub_ids.clear()
+        self.canvas.selected_ids = {holder[0].id}
+        self._after_model_edit()
+        self._set_status(f"Đã tạo giọng cho phụ đề #{sub_id} (clip #{holder[0].id})")
+
     def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
         self.regen_btn.setEnabled(True)
+        sub_id, self._regen_sub_id = self._regen_sub_id, None
         if not self.project or not self.output_dir:
             return
+        if sub_id is not None:
+            return self._attach_new_voice(sub_id, raw_name, raw_dur_ms, spoken_text)
         clip = self.project.dub_track.clip_by_id(clip_id)
         if not clip:
             return
@@ -2263,4 +2325,5 @@ class TimelineEditor(QWidget):
 
     def _on_regen_failed(self, err: str) -> None:
         self.regen_btn.setEnabled(True)
+        self._regen_sub_id = None
         self._set_status(f"Tạo lại giọng lỗi: {err}")
