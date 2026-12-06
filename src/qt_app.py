@@ -195,6 +195,7 @@ class Worker(QObject):
         try:
             live = {"options_cb": self._options_for} if self.live else {}
             output = process_video(
+                preview_cb=lambda path: self.partial.emit(str(path), 0, 0),
                 **live,
                 log_cb=self.log.emit,
                 partial_cb=lambda path, done, total: self.partial.emit(str(path), int(done), int(total)),
@@ -1069,10 +1070,11 @@ class StudioWindow(QMainWindow):
         if self.config.get("last_render_dir") != folder:
             save_app_config({"last_render_dir": folder})
             self.config["last_render_dir"] = folder
-        self.status.setText(f"Đang tạo giọng {done}/{total} · có thể xem trước ở tab 'Biên tập video'")
+        self.status.setText(f"Đang tạo giọng {done}/{total} · có thể xem trước ở tab 'Biên tập video'" if done
+                            else "Đang xử lý · video và phụ đề đang có đã hiện ở tab 'Biên tập video'")
         self.timeline_editor.on_partial_timeline(path, done, total)
         # Tự sang tab Biên tập một lần mỗi lượt, chỉ khi tab đó đã thật sự nạp bản dở của lượt này.
-        if not self._editor_auto_opened and self.timeline_editor.path == Path(path):
+        if done and not self._editor_auto_opened and self.timeline_editor.path == Path(path):
             self._editor_auto_opened = True
             self._switch_page(PAGE_EDITOR)
 

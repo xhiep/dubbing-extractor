@@ -1242,7 +1242,8 @@ class TimelineEditor(QWidget):
                     self.canvas.selected_ids = set(kept)
                     self._populate_inspector(self.project.dub_track.clip_by_id(kept[0]))
         if self._read_only:
-            self._set_status(f"Đang tạo giọng {done}/{total} · chỉnh được câu đã có giọng")
+            self._set_status(f"Đang tạo giọng {done}/{total} · chỉnh được câu đã có giọng" if done
+                             else "Đang xử lý · xem trước video và phụ đề, chưa chỉnh được")
 
     def _on_load_clicked(self) -> None:
         """Handler of the "Tải" button: same as load() but tells the user why it failed."""

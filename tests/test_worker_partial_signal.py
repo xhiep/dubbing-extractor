@@ -21,7 +21,7 @@ class WorkerPartialSignalTests(unittest.TestCase):
         return got
 
     def test_partial_callback_is_forwarded_as_signal(self):
-        def fake(log_cb=None, partial_cb=None, **options):
+        def fake(log_cb=None, partial_cb=None, preview_cb=None, **options):
             self.assertIsNotNone(partial_cb, "Worker phải truyền partial_cb vào process_video")
             partial_cb(Path("out") / "dub_timeline.partial.json", 50, 120)
             return "out"
@@ -34,7 +34,7 @@ class WorkerPartialSignalTests(unittest.TestCase):
     def test_options_still_reach_process_video(self):
         seen = {}
 
-        def fake(log_cb=None, partial_cb=None, **options):
+        def fake(log_cb=None, partial_cb=None, preview_cb=None, **options):
             seen.update(options)
             return "out"
 

@@ -28,6 +28,8 @@ from ..utils.file_utils import is_local_file, ensure_dir
 from ..utils.text_utils import sanitize_filename
 from ..utils.segment_filter import drop_junk_segments
 from ..utils.checkpoint_files import apply_resume_check
+from ..utils.timeline_locator import PARTIAL_FILENAME
+from ..timeline.preview_timeline import write_preview_timeline
 from ..config import config
 
 
@@ -749,6 +751,7 @@ def process_video(
     top_box_text: str = "",
     partial_cb: Optional[Callable[[Path, int, int], None]] = None,
     options_cb: Optional[Callable[[str], dict]] = None,
+    preview_cb: Optional[Callable[[Path], None]] = None,
 ) -> Optional[str]:
     """Process video: download, transcribe, translate, and add subtitles.
 
@@ -778,6 +781,15 @@ def process_video(
 
     def _latest(stage: str) -> dict:
         return (options_cb(stage) or {}) if options_cb else {}
+
+    def _preview(video, segments) -> None:
+        """Đẩy kết quả đang có sang tab Biên tập; lỗi ở đây không được làm hỏng lượt xử lý."""
+        if not preview_cb or not video:
+            return
+        try:
+            preview_cb(write_preview_timeline(Path(out_dir), Path(video), segments))
+        except Exception as exc:
+            _log(f"[WARN] Khong cap nhat duoc xem truoc o tab Bien tap: {exc}")
 
     try:
         _log_runtime_memory(log_cb, "start")
@@ -810,11 +822,14 @@ def process_video(
             state.update(result1, current_step=1)
             _save_checkpoint(source_input, state)
 
+        _preview(final_video if state["current_step"] >= 4 else raw_video, segs_vi or segs)
+
         if state["current_step"] < 2:
             isolate_vocals = _latest("transcribe").get("isolate_vocals", isolate_vocals)
             segs = step2_transcribe(raw_audio, log_cb, isolate_vocals=isolate_vocals)
             state.update(segs=segs, current_step=2)
             _save_checkpoint(source_input, state)
+            _preview(raw_video, segs)
 
         if state["current_step"] < 3:
             live = _latest("translate")
@@ -845,6 +860,7 @@ def process_video(
             state.update(segs_vi=segs_vi, current_step=3)
             state.pop("translation_progress", None)
             _save_checkpoint(source_input, state)
+            _preview(raw_video, segs_vi)
 
         if state["current_step"] == 3:
             stop_after_translate = _latest("review").get("stop_after_translate", stop_after_translate)
@@ -892,6 +908,7 @@ def process_video(
             )
             state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)
+            _preview(final_video, segs_vi)
 
         # Bước 6: Burn sub (optional). Lượt có lồng tiếng không tạo video ở đây: che sub gốc,
         # ghi sub Việt và trộn giọng đều làm lúc Xuất ở tab Biên tập.
@@ -928,6 +945,9 @@ def process_video(
                 partial_cb=partial_cb,
             )
             _log("→  Chưa tạo file video. Mở tab 'Biên tập video', chỉnh sub / giọng rồi bấm Xuất.")
+
+        if preview_cb and not enable_dub:  # không lồng tiếng thì không có timeline thật thay bản xem trước
+            (Path(out_dir) / PARTIAL_FILENAME).unlink(missing_ok=True)
 
         state["current_step"] = 5
         _save_checkpoint(source_input, state)
