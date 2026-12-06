@@ -150,5 +150,65 @@ class SplitOnUnusableReplyTests(unittest.TestCase):
         self.assertEqual(post.call_count, 1)
 
 
+class RetryAfterTests(unittest.TestCase):
+    @staticmethod
+    def _http_error(status, retry_after=None):
+        response = Mock()
+        response.status_code = status
+        response.headers = {} if retry_after is None else {"Retry-After": retry_after}
+        return requests.HTTPError(f"{status}", response=response)
+
+    def test_uses_retry_after_seconds_for_429_and_503(self):
+        for status in (429, 503):
+            with self.subTest(status):
+                self.assertEqual(translator._retry_delay_seconds(self._http_error(status, "7"), 0), 7)
+
+    def test_never_waits_less_than_own_backoff_nor_more_than_cap(self):
+        self.assertEqual(translator._retry_delay_seconds(self._http_error(429, "0"), 1), 2)
+        self.assertEqual(translator._retry_delay_seconds(self._http_error(429, "999"), 0),
+                         translator._AI_RETRY_AFTER_MAX_SECONDS)
+
+    def test_falls_back_to_exponential_backoff_without_a_usable_header(self):
+        for exc in (
+            self._http_error(429),
+            self._http_error(429, "soon"),
+            self._http_error(429, "-5"),
+            self._http_error(500, "30"),
+            requests.ConnectionError(),
+            ValueError("no text"),
+        ):
+            with self.subTest(repr(exc)):
+                self.assertEqual(translator._retry_delay_seconds(exc, 2), 4)
+
+    def test_request_waits_as_long_as_the_server_asked(self):
+        limited = Mock()
+        limited.status_code = 429
+        limited.headers = {"Retry-After": "5"}
+        limited.raise_for_status.side_effect = requests.HTTPError("429", response=limited)
+        with patch.object(translator.requests, "post", side_effect=[limited, _chat_response("mot")]) as post, \
+                patch.object(translator.time, "sleep") as sleep:
+            self.assertEqual(translator._post_ai_chat("system", "user", ("http://api", "key", "model")), "mot")
+
+        self.assertEqual(post.call_count, 2)
+        sleep.assert_called_once_with(5)
+
+
+class FinishReasonTests(unittest.TestCase):
+    def test_cut_reply_is_logged_and_still_returned(self):
+        response = _chat_response('{"segments": [', finish_reason="length")
+        with patch.object(translator.requests, "post", return_value=response):
+            with self.assertLogs(translator.logger, "WARNING") as logs:
+                content = translator._post_ai_chat("system", "user", ("http://api", "key", "model"))
+
+        self.assertEqual(content, '{"segments": [')
+        self.assertTrue(any("finish_reason" in line for line in logs.output))
+
+    def test_normal_reply_logs_nothing(self):
+        response = _chat_response("mot", finish_reason="stop")
+        with patch.object(translator.requests, "post", return_value=response):
+            with self.assertNoLogs(translator.logger, "WARNING"):
+                translator._post_ai_chat("system", "user", ("http://api", "key", "model"))
+
+
 if __name__ == "__main__":
     unittest.main()

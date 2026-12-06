@@ -147,13 +147,36 @@ def _build_ai_system_prompt(target_lang: str) -> str:
     )
 
 
+def _retry_delay_seconds(exc: BaseException, attempt: int) -> float:
+    """Seconds to wait before the next AI request: 1s, 2s, 4s... or the server's Retry-After.
+
+    Only a 429/503 answer's ``Retry-After`` given in seconds counts (an HTTP-date is ignored).
+    The wait is never shorter than our own backoff and never longer than
+    ``_AI_RETRY_AFTER_MAX_SECONDS``, so a bad header cannot stall a whole video.
+    """
+    backoff = 2 ** attempt
+    response = getattr(exc, "response", None)
+    if not isinstance(exc, requests.HTTPError) or getattr(response, "status_code", None) not in (429, 503):
+        return backoff
+    try:
+        asked = float((response.headers or {}).get("Retry-After", ""))
+    except (AttributeError, TypeError, ValueError):
+        return backoff
+    return min(max(backoff, asked), _AI_RETRY_AFTER_MAX_SECONDS)
+
+
 def _post_ai_chat(
     system_prompt: str,
     user_content: str,
     settings: tuple[str, str, str],
     retries: int = _AI_REQUEST_RETRIES,
 ) -> str:
-    """Call an OpenAI-compatible chat endpoint with bounded retries."""
+    """Call an OpenAI-compatible chat endpoint with bounded retries.
+
+    Retries wait for the server's ``Retry-After`` when it sends one. A reply cut by the
+    output limit (``finish_reason == "length"``) is logged and still returned: the caller
+    decides whether the broken JSON can be used.
+    """
     base_url, api_key, model = settings
     for attempt in range(retries + 1):
         try:
@@ -171,14 +194,20 @@ def _post_ai_chat(
                 timeout=_AI_REQUEST_TIMEOUT_SECONDS,
             )
             response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
+            choice = response.json()["choices"][0]
+            content = choice["message"]["content"]
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("AI translation response has no text")
+            if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+                logger.warning(
+                    "AI reply was cut by the output limit (finish_reason=length, model %s); "
+                    "the JSON is probably incomplete", model,
+                )
             return content.strip()
-        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
             if attempt == retries:
                 raise
-            time.sleep(2 ** attempt)
+            time.sleep(_retry_delay_seconds(exc, attempt))
     raise RuntimeError("AI translation retry exhausted")
 
 
