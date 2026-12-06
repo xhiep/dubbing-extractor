@@ -56,3 +56,11 @@ def stem_cache_name(stem_filename: str, speed: Any) -> str:
 
 def speed_label(speed: Any) -> str:
     return f"{clamp_video_speed(speed):.2f}x"
+
+
+def atempo_chain(speed: Any) -> str:
+    """Chuỗi bộ lọc FFmpeg ``atempo`` cho tốc độ 0.5-4.0 (mỗi tầng atempo nhận 0.5-2.0)."""
+    speed = clamp_video_speed(speed)
+    if speed > 2.0:
+        return f"atempo=2.0,atempo={speed / 2.0:.5f}"
+    return f"atempo={speed:.5f}"

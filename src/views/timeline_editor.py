@@ -54,6 +54,7 @@ from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..utils.timeline_locator import PARTIAL_FILENAME, TIMELINE_FILENAME, locate_dub_timeline, plan_timeline_reload
 from ..timeline.live_edits import EDITS_FILENAME, apply_edits, diff_edits, load_edits, save_edits
+from ..timeline.stem_speed import stretched_sources
 from ..timeline.subtitle_edits import subtitle_edits_open
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
 from ..modules.tts.audio_dubber import (
@@ -422,8 +423,10 @@ class MediaPrepWorker(QObject):
         need_scenes: bool,
         vocals_path: Path | None = None,
         music_path: Path | None = None,
+        video_speed: float | None = None,
     ) -> None:
         super().__init__()
+        self.video_speed = video_speed  # Z3: None/~1.0 = giữ nguyên; khác thì co giãn Giọng gốc + Nhạc nền
         self.video_path = video_path
         self.dub_dir = dub_dir
         self.cache_dir = cache_dir
@@ -459,7 +462,20 @@ class MediaPrepWorker(QObject):
                 if (self.vocals_path and self.vocals_path.exists() and self.vocals_path.stat().st_size > 44)
                 else self.video_path
             )
-            a1_peaks = extract_peaks(a1_source, self.cache_dir) if a1_source.exists() else None
+            music_source = (
+                self.music_path
+                if (self.music_path and self.music_path.exists() and self.music_path.stat().st_size > 44)
+                else None
+            )
+            if a1_source.exists() and abs(float(self.video_speed or 1.0) - 1.0) >= 0.005:
+                self.status.emit(f"Đang co giãn Giọng gốc/Nhạc nền theo tốc độ {float(self.video_speed):.2f}x…")
+            stems = stretched_sources(a1_source if a1_source.exists() else None, music_source, self.cache_dir, self.video_speed)
+            for warning in stems.warnings:
+                self.status.emit(warning)
+            a1_source, music_source = stems.a1, stems.music
+            if self._cancelled:
+                return
+            a1_peaks = extract_peaks(a1_source, self.cache_dir) if a1_source is not None else None
             clip_peaks: dict[str, Any] = {}
             for name in sorted(set(self.raw_names)):
                 if self._cancelled:
@@ -468,12 +484,8 @@ class MediaPrepWorker(QObject):
                 if wav_path.exists():
                     clip_peaks[name] = extract_peaks(wav_path, self.cache_dir)
 
-            a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source.exists() else None
-            music_mm = (
-                ensure_pcm_f32_memmap(self.music_path, self.cache_dir)
-                if (self.music_path and self.music_path.exists() and self.music_path.stat().st_size > 44)
-                else None
-            )
+            a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source is not None else None
+            music_mm = ensure_pcm_f32_memmap(music_source, self.cache_dir) if music_source is not None else None
             cached_scenes = get_cached_scene_cuts(self.video_path, self.cache_dir) if self.need_scenes else []
             if not self._cancelled:
                 self.ready.emit({
@@ -1506,6 +1518,7 @@ class TimelineEditor(QWidget):
                 need_scenes=not bool(project.scene_cuts),
                 vocals_path=vocals_wav,
                 music_path=music_wav,
+                video_speed=project.video_speed,
             )
             self._prep_worker.status.connect(self._set_status)
             self._prep_worker.ready.connect(self._on_media_ready)
