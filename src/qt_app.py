@@ -32,7 +32,7 @@ from .utils.live_options import LiveOptions
 from .utils.output_folder import resolve_output_folder
 from .utils.render_preview import resolve_render_preview, subtitle_time
 from .utils.review_table import rows_to_segments, segments_to_rows
-from .utils.translation_io import export_for_translation, import_translation
+from .utils.translation_io import CONTEXT_FILE_NAME, export_for_translation, import_translation
 from .helpers.preview_helpers import (
     load_render_meta, parse_srt_segments, render_local_preview_composite,
     resolve_latest_srt_output, wrap_preview_text,
@@ -1115,8 +1115,8 @@ class StudioWindow(QMainWindow):
             self.status.setText(f"Chưa xuất được · {exc}")
             self.log.append(f"[ERROR] Xuất bản dịch thất bại ({folder}): {exc}")
             return
-        self.status.setText(f"Đã xuất {json_path.name} và {guide_path.name}")
-        self.log.append(f"[INFO] Đã xuất bản dịch: {json_path} (hướng dẫn: {guide_path})")
+        self.status.setText(f"Đã xuất {json_path.name}, {guide_path.name} và {CONTEXT_FILE_NAME}")
+        self.log.append(f"[INFO] Đã xuất bản dịch: {json_path} (hướng dẫn: {guide_path}, ngữ cảnh: {json_path.parent / CONTEXT_FILE_NAME})")
 
     def _import_translation(self):
         """Load a corrected file into the table; the user still has to press continue."""
@@ -1143,8 +1143,8 @@ class StudioWindow(QMainWindow):
             self.status.setText(f"Chưa xuất được · {exc}")
             self.log.append(f"[ERROR] Xuất file cho Gemini thất bại: {exc}")
             return
-        self.status.setText(f"Đã xuất {json_path.name} và {prompt_path.name} · xem thư mục output của video")
-        self.log.append(f"[INFO] Đã xuất file cho Gemini: {json_path} (prompt: {prompt_path})")
+        self.status.setText(f"Đã xuất {json_path.name}, {prompt_path.name} và {CONTEXT_FILE_NAME} · xem thư mục output của video")
+        self.log.append(f"[INFO] Đã xuất file cho Gemini: {json_path} (prompt: {prompt_path}, ngữ cảnh: {json_path.parent / CONTEXT_FILE_NAME})")
 
     def _manual_import(self):
         """Store the Gemini file as the step-3 result; the next Xử lý resumes at step 4."""

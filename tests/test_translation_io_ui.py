@@ -52,6 +52,7 @@ class TranslationFileButtonTests(unittest.TestCase):
         rows = self._exported_rows()
         self.assertEqual([row["text"] for row in rows], ["Chào bạn.", "Tạm biệt."])
         self.assertTrue((self.folder / "huong_dan_cho_AI.txt").exists())
+        self.assertTrue((self.folder / "ngu_canh_ai.txt").exists())
 
     def test_export_with_invalid_row_writes_nothing(self):
         self.win.review_table.item(1, 2).setText("  ")

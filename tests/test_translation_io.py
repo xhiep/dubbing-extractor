@@ -40,8 +40,12 @@ class TranslationIOTests(unittest.TestCase):
             "id": 3, "start": "01:05.500", "end": "01:10.000", "original": "谷歌", "text": "Google dịch.",
         })
         guide = self.guide_path.read_text(encoding="utf-8")
-        for fragment in ("KHÔNG gộp câu", "KHÔNG xóa dòng", "dấu chấm", "CHỈ trả về JSON", "đúng 3 dòng"):
+        for fragment in ("KHÔNG gộp câu", "KHÔNG xóa dòng", "dấu chấm", "CHỈ trả về JSON", "đúng 3 dòng", "ngu_canh_ai.txt"):
             self.assertIn(fragment, guide)
+        context_text = (self.dir / "ngu_canh_ai.txt").read_text(encoding="utf-8")
+        self.assertIn("1: 你好", context_text)
+        self.assertIn("3: 谷歌", context_text)
+        self.assertNotIn("01:05.500", context_text)
 
     def test_export_nothing_is_an_error(self):
         with self.assertRaises(ValueError):

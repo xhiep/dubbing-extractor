@@ -23,6 +23,7 @@ _AI_REQUEST_TIMEOUT_SECONDS = 90
 _AI_REQUEST_RETRIES = 2
 _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
+_PASS1_MAX_CHARS = 60_000
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
@@ -134,26 +135,15 @@ def _build_ai_system_prompt(target_lang: str) -> str:
     )
 
 
-def _translate_with_ai(
-    text: str,
-    target_lang: str,
+def _post_ai_chat(
+    system_prompt: str,
+    user_content: str,
     settings: tuple[str, str, str],
-    context_lines: list[tuple[str, str]] | None = None,
+    retries: int = _AI_REQUEST_RETRIES,
 ) -> str:
-    """Translate one packed request through an OpenAI-compatible chat endpoint."""
+    """Call an OpenAI-compatible chat endpoint with bounded retries."""
     base_url, api_key, model = settings
-    if context_lines:
-        ctx_block = "\n".join(f"- Gốc: {src} => Đã dịch: {vi}" for src, vi in context_lines[-4:])
-        user_content = (
-            "[NGỮ CẢNH CÁC CÂU TRƯỚC — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
-            f"{ctx_block}\n\n"
-            "[NỘI DUNG CẦN DỊCH]\n"
-            f"{text}"
-        )
-    else:
-        user_content = text
-
-    for attempt in range(_AI_REQUEST_RETRIES + 1):
+    for attempt in range(retries + 1):
         try:
             response = requests.post(
                 f"{base_url}/chat/completions",
@@ -162,7 +152,7 @@ def _translate_with_ai(
                     "model": model,
                     "temperature": 0.2,
                     "messages": [
-                        {"role": "system", "content": _build_ai_system_prompt(target_lang)},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_content},
                     ],
                 },
@@ -174,10 +164,82 @@ def _translate_with_ai(
                 raise ValueError("AI translation response has no text")
             return content.strip()
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
-            if attempt == _AI_REQUEST_RETRIES:
+            if attempt == retries:
                 raise
             time.sleep(2 ** attempt)
     raise RuntimeError("AI translation retry exhausted")
+
+
+def _compact_transcript_for_context(segments: list[dict], max_chars: int = _PASS1_MAX_CHARS) -> str:
+    """Render compact 'id: text' lines (no word indices or timestamps) for Pass 1."""
+    lines = [
+        f"{index}: {normalize_line(str(seg.get('text') or ''))}"
+        for index, seg in enumerate(segments, start=1)
+        if normalize_line(str(seg.get("text") or ""))
+    ]
+    joined = "\n".join(lines)
+    if len(joined) <= max_chars:
+        return joined
+    half = max_chars // 2 - 20
+    return f"{joined[:half].rstrip()}\n... (cắt bớt đoạn giữa) ...\n{joined[-half:].lstrip()}"
+
+
+def _extract_global_context(
+    segments: list[dict],
+    target_lang: str,
+    settings: tuple[str, str, str],
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> str:
+    """Pass 1: read the compact full transcript once and summarize characters, pronouns and terms."""
+    compact = _compact_transcript_for_context(segments)
+    if not compact:
+        return ""
+    system_prompt = (
+        f"Bạn là trợ lý phân tích ngữ cảnh trước khi dịch phụ đề sang '{target_lang}'.\n"
+        "Đọc toàn bộ lời thoại được đánh số và tóm tắt NGẮN GỌN (tối đa 15 dòng gạch đầu dòng, "
+        "không dịch lại từng câu, không giải thích dài):\n"
+        "- Chủ đề, bối cảnh, sắc thái chung của video.\n"
+        "- Các nhân vật / người nói và cặp xưng hô cố định giữa họ.\n"
+        "- Tên riêng (viết âm Hán Việt nếu là tiếng Trung), thuật ngữ lặp lại cần dịch thống nhất."
+    )
+    try:
+        summary = _post_ai_chat(system_prompt, compact, settings, retries=1)
+        if log_cb:
+            log_cb("->  Pass 1: da rut trich ngu canh toan video cho AI.")
+        return summary
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("Pass 1 global context failed; continuing without it: %s", exc)
+        if log_cb:
+            log_cb("! Pass 1 lay ngu canh toan video loi; van tiep tuc dich tung nhom.")
+        return ""
+
+
+def _translate_with_ai(
+    text: str,
+    target_lang: str,
+    settings: tuple[str, str, str],
+    context_lines: list[tuple[str, str]] | None = None,
+    global_context: str = "",
+) -> str:
+    """Translate one packed request through an OpenAI-compatible chat endpoint."""
+    sections: list[str] = []
+    if global_context:
+        sections.append(
+            "[NGỮ CẢNH TOÀN VIDEO — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
+            f"{global_context}"
+        )
+    if context_lines:
+        ctx_block = "\n".join(f"- Gốc: {src} => Đã dịch: {vi}" for src, vi in context_lines[-4:])
+        sections.append(
+            "[NGỮ CẢNH CÁC CÂU TRƯỚC — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
+            f"{ctx_block}"
+        )
+    user_content = (
+        "\n\n".join(sections) + f"\n\n[NỘI DUNG CẦN DỊCH]\n{text}"
+        if sections
+        else text
+    )
+    return _post_ai_chat(_build_ai_system_prompt(target_lang), user_content, settings)
 
 
 def _translate_text(text: str, target_lang: str) -> str:
@@ -281,6 +343,7 @@ def _translate_batch_with_ai(
     target_lang: str,
     settings: tuple[str, str, str],
     context_lines: list[tuple[str, str]],
+    global_context: str = "",
 ) -> list[str | list[dict]]:
     """Translate one group into sentence lists; segments the AI skipped go to Google.
 
@@ -288,10 +351,10 @@ def _translate_batch_with_ai(
         ValueError: If the reply is unusable as a whole
     """
     source = _indexed_source(segments)
-    content = (
-        _translate_with_ai(source, target_lang, settings, context_lines=context_lines)
-        if context_lines
-        else _translate_with_ai(source, target_lang, settings)
+    content = _translate_with_ai(
+        source, target_lang, settings,
+        context_lines=context_lines or None,
+        global_context=global_context,
     )
     parsed = _parse_ai_sentences(content)
     if not parsed:
@@ -312,7 +375,8 @@ def _translate_batch_with_ai(
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
                      log_cb: Optional[Callable[[str], None]],
                      prior_context: list[tuple[str, str]] | None = None,
-                     segments: list[dict] | None = None) -> tuple[list[str | list[dict]], int, bool]:
+                     segments: list[dict] | None = None,
+                     global_context: str = "") -> tuple[list[str | list[dict]], int, bool]:
     """Translate packed subtitle requests while preserving one result per segment."""
     results = []
     errors = 0
@@ -328,7 +392,9 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         split = None
         if ai_settings:
             try:
-                split = _translate_batch_with_ai(group, target_lang, ai_settings, context_window)
+                split = _translate_batch_with_ai(
+                    group, target_lang, ai_settings, context_window, global_context=global_context
+                )
             except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
                 logger.warning("AI translation failed; falling back to Google: %s", exc)
                 if log_cb:
@@ -412,6 +478,12 @@ def translate(
     service_failed = False
 
     batches = [texts[i:i + _BATCH_SIZE] for i in range(len(translated), total, _BATCH_SIZE)]
+    global_context = ""
+    ai_settings = _ai_settings()
+    if ai_settings and batches and len(_packed_batches(texts)) > 1:
+        _log(f"->  Pass 1: doc luot {total} cau de lay ngu canh ca video...")
+        global_context = _extract_global_context(segments, target_lang, ai_settings, log_cb)
+
     done = len(translated)
     for batch in batches:
         batch_errors = 0
@@ -419,7 +491,7 @@ def translate(
         try:
             results, batch_errors, service_failed = _translate_batch(
                 batch, target_lang, done, total, log_cb, prior_context=prior_context,
-                segments=segments[done:done + len(batch)],
+                segments=segments[done:done + len(batch)], global_context=global_context,
             )
             errors += batch_errors
         except (requests.RequestException, ValueError, OSError) as exc:

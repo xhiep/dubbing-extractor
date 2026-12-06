@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QApplication
 
 from src.modules import workflow
 from src.qt_app import StudioWindow
-from src.utils.translation_io import MANUAL_EXPORT_FILE_NAME, MANUAL_PROMPT_FILE_NAME
+from src.utils.translation_io import CONTEXT_FILE_NAME, MANUAL_EXPORT_FILE_NAME, MANUAL_PROMPT_FILE_NAME
 
 SEGS = [
     {"start": 0.0, "end": 1.0, "text": "你好"},
@@ -70,6 +70,7 @@ class ManualTranslationUiTests(unittest.TestCase):
         self.win.manual_export_button.click()
         self.assertTrue((self.out_dir / MANUAL_EXPORT_FILE_NAME).exists())
         self.assertTrue((self.out_dir / MANUAL_PROMPT_FILE_NAME).exists())
+        self.assertTrue((self.out_dir / CONTEXT_FILE_NAME).exists())
         self.assertIn(MANUAL_EXPORT_FILE_NAME, self.win.status.text())
 
     def test_export_without_checkpoint_reports_clear_error(self):

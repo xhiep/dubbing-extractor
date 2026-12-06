@@ -22,11 +22,12 @@ EXPORT_FILE_NAME = "ban_dich_can_sua.json"
 GUIDE_FILE_NAME = "huong_dan_cho_AI.txt"
 MANUAL_EXPORT_FILE_NAME = "ban_goc_can_dich.json"
 MANUAL_PROMPT_FILE_NAME = "prompt_gemini_dich.txt"
+CONTEXT_FILE_NAME = "ngu_canh_ai.txt"
 _OVERLAP_TOLERANCE = 0.0006  # same half-millisecond slack as the review table
 _CODE_FENCE_RE = re.compile(r"\A```[a-zA-Z]*\s*\n(.*?)\n?```\Z", re.DOTALL)
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
-_GUIDE = """HƯỚNG DẪN CHO AI SỬA BẢN DỊCH (dán nội dung này kèm file {file_name})
+_GUIDE = """HƯỚNG DẪN CHO AI SỬA BẢN DỊCH (dán nội dung này kèm file {file_name}; có thể đính kèm thêm ngu_canh_ai.txt để đọc mạch truyện nhanh)
 
 BỐI CẢNH VIDEO (bạn điền trước khi dán; bỏ trống thì AI tự suy ra từ nội dung):
 - Thể loại, nội dung chính: ........
@@ -64,7 +65,7 @@ QUY TẮC BẮT BUỘC
 """
 
 _MANUAL_PROMPT = """PROMPT DỊCH PHỤ ĐỀ LỒNG TIẾNG SANG TIẾNG VIỆT
-(Dán toàn bộ nội dung này vào Gemini, rồi đính kèm hoặc dán nội dung file {file_name})
+(Dán toàn bộ nội dung này vào Gemini, rồi đính kèm hoặc dán nội dung file {file_name}; có thể đính kèm thêm ngu_canh_ai.txt để đọc mạch truyện nhanh)
 
 BỐI CẢNH VIDEO (bạn điền trước khi dán; bỏ trống thì AI tự suy ra từ nội dung):
 - Thể loại, nội dung chính: ........
@@ -110,8 +111,22 @@ def guide_text(count: int, file_name: str = EXPORT_FILE_NAME) -> str:
     )
 
 
+def _write_context_file(rows: Sequence[dict], out_dir: Path) -> Path:
+    """Write a compact 'id: text' transcript so an external AI can scan full-video context cheaply."""
+    lines = [
+        f"BẢN ĐỌC NGỮ CẢNH TOÀN VIDEO ({len(rows)} dòng — chỉ để AI nắm mạch truyện, nhân vật, xưng hô; KHÔNG nhập file này vào app)",
+        "",
+    ]
+    for row in rows:
+        body = " ".join(str(row.get("original") or row.get("text") or "").split())
+        lines.append(f"{row['id']}: {body}")
+    context_path = out_dir / CONTEXT_FILE_NAME
+    context_path.write_text("\n".join(lines), encoding="utf-8")
+    return context_path
+
+
 def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:
-    """Write the editable JSON and the instructions for the external AI.
+    """Write the editable JSON, instructions and compact context file for the external AI.
 
     Returns:
         (json_path, guide_path)
@@ -138,6 +153,7 @@ def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, P
     json_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     guide_path = out_dir / GUIDE_FILE_NAME
     guide_path.write_text(guide_text(len(rows)), encoding="utf-8")
+    _write_context_file(rows, out_dir)
     return json_path, guide_path
 
 
@@ -179,6 +195,7 @@ def export_for_manual_translation(segs: Sequence[dict], out_dir: Path) -> tuple[
     json_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     prompt_path = out_dir / MANUAL_PROMPT_FILE_NAME
     prompt_path.write_text(manual_prompt_text(len(rows)), encoding="utf-8")
+    _write_context_file(rows, out_dir)
     return json_path, prompt_path
 
 

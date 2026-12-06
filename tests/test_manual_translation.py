@@ -45,6 +45,10 @@ class ManualTranslationTests(unittest.TestCase):
         self.assertIn(tio.MANUAL_EXPORT_FILE_NAME, prompt)
         self.assertIn("3 dòng", prompt)
         self.assertIn("Xưng hô", prompt)
+        context_text = (self.dir / "out" / tio.CONTEXT_FILE_NAME).read_text(encoding="utf-8")
+        self.assertIn("1: 你好", context_text)
+        self.assertIn("3: 谢谢", context_text)
+        self.assertNotIn("00:01.000", context_text)
 
     def test_export_empty_raises(self):
         with self.assertRaises(ValueError):

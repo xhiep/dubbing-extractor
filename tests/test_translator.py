@@ -196,6 +196,8 @@ class TranslatorTests(unittest.TestCase):
             user_msg = json["messages"][1]["content"]
             seen_users.append(user_msg)
             count = user_msg.count("### SEGMENT ")
+            if count == 0:
+                return _ai_response("- Chủ đề: thử nghiệm.\n- Xưng hô: tôi / bạn.")
             return _ai_response(_ai_reply(*[f"vi_{i}" for i in range(count)]))
 
         segs = [{"start": float(i), "end": float(i + 0.8), "text": f"line_{i}"} for i in range(52)]
@@ -208,9 +210,48 @@ class TranslatorTests(unittest.TestCase):
             result = translator.translate(segs)
 
         self.assertEqual(len(result), 52)
-        self.assertEqual(len(seen_users), 2)
-        self.assertIn("[NGỮ CẢNH CÁC CÂU TRƯỚC", seen_users[1])
-        self.assertIn("vi_49", seen_users[1])
+        self.assertEqual(len(seen_users), 3)
+        self.assertIn("1: line_0", seen_users[0])
+        self.assertIn("52: line_51", seen_users[0])
+        self.assertNotIn("### SEGMENT ", seen_users[0])
+        self.assertIn("[NGỮ CẢNH TOÀN VIDEO", seen_users[1])
+        self.assertIn("tôi / bạn", seen_users[1])
+        self.assertIn("[NGỮ CẢNH TOÀN VIDEO", seen_users[2])
+        self.assertIn("[NGỮ CẢNH CÁC CÂU TRƯỚC", seen_users[2])
+        self.assertIn("vi_49", seen_users[2])
+
+    def test_pass1_skipped_when_single_batch_and_continues_on_pass1_failure(self):
+        def fake_single_post(_url, headers=None, json=None, timeout=None):
+            count = json["messages"][1]["content"].count("### SEGMENT ")
+            return _ai_response(_ai_reply(*[f"vi_{i}" for i in range(count)]))
+
+        segs_50 = [{"start": float(i), "end": float(i + 0.5), "text": f"line_{i}"} for i in range(50)]
+        with patch.dict("os.environ", _AI_ENV), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", side_effect=fake_single_post) as post:
+            res_50 = translator.translate(segs_50)
+        self.assertEqual(len(res_50), 50)
+        self.assertEqual(post.call_count, 1)
+
+        def fail_pass1_then_ok(_url, headers=None, json=None, timeout=None):
+            count = json["messages"][1]["content"].count("### SEGMENT ")
+            if count == 0:
+                raise requests.ConnectionError("pass 1 timeout")
+            return _ai_response(_ai_reply(*[f"vi_{i}" for i in range(count)]))
+
+        segs_52 = [{"start": float(i), "end": float(i + 0.5), "text": f"line_{i}"} for i in range(52)]
+        with patch.dict("os.environ", _AI_ENV), patch.object(translator.time, "sleep"), \
+                patch.object(translator.requests, "post", side_effect=fail_pass1_then_ok), \
+                patch.object(translator.requests, "get") as get:
+            res_52 = translator.translate(segs_52)
+        self.assertEqual(len(res_52), 52)
+        get.assert_not_called()
+
+    def test_compact_transcript_truncates_middle_for_very_long_videos(self):
+        segs = [{"text": f"cau_{i}_" + ("x" * 20)} for i in range(30)]
+        compact = translator._compact_transcript_for_context(segs, max_chars=220)
+        self.assertIn("1: cau_0_", compact)
+        self.assertIn("30: cau_29_", compact)
+        self.assertIn("cắt bớt", compact)
 
     def test_maps_three_sentences_from_word_timestamps(self):
         result = translator._map_sentences_to_timing(_three_sentence_segment(), [
