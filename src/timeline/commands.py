@@ -559,6 +559,57 @@ def make_add_subtitle_command(
     return Command(_apply, _revert, description="Thêm phụ đề")
 
 
+def make_attach_voice_clip_command(
+    project: Project,
+    sub_id: int,
+    raw_audio: str,
+    raw_duration_ms: int,
+    voice_text: str = "",
+    out: list | None = None,
+) -> Command | None:
+    """Tạo clip giọng (A2) cho phụ đề CHƯA có giọng và gắn nó vào phụ đề đó; có undo/redo.
+
+    Clip bắt đầu đúng chỗ phụ đề, cửa sổ mục tiêu (``target_*``) = cửa sổ phụ đề. Trả ``None`` nếu
+    không có phụ đề đó hoặc phụ đề đã gắn một clip còn tồn tại (khi đó dùng 'Tạo lại giọng' thường).
+    """
+    sub = project.subtitle_by_id(sub_id)
+    if sub is None:
+        return None
+    if _find_clip_for_sub(project, sub.clip_id) is not None:
+        return None
+    track = project.dub_track
+    old_clip_id = sub.clip_id
+    holder: dict = {}
+
+    def _apply() -> None:
+        clip = holder.get("clip")
+        if clip is None:
+            clip = Clip(
+                id=track.next_clip_id(),
+                raw_audio=raw_audio,
+                start_ms=sub.start_ms,
+                raw_duration_ms=raw_duration_ms,
+                target_start_ms=sub.start_ms,
+                target_end_ms=sub.end_ms,
+                text=sub.text,
+                voice_text=voice_text,
+            )
+            holder["clip"] = clip
+        if clip not in track.clips:
+            track.clips.append(clip)
+        sub.clip_id = clip.id
+        if out is not None:
+            out[:] = [clip]
+
+    def _revert() -> None:
+        clip = holder.get("clip")
+        if clip is not None and clip in track.clips:
+            track.clips.remove(clip)
+        sub.clip_id = old_clip_id
+
+    return Command(_apply, _revert, description=f"Tạo giọng cho phụ đề #{sub.id}")
+
+
 def make_delete_subtitles_command(project: Project, sub_ids: list[int] | set[int]) -> Command | None:
     id_set = set(sub_ids)
     removed = [(idx, sub) for idx, sub in enumerate(project.subtitles) if sub.id in id_set]
