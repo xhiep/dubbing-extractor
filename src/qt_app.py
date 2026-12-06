@@ -334,6 +334,7 @@ class StudioWindow(QMainWindow):
         self.pages.addWidget(self._studio_page())
         self.timeline_editor = TimelineEditor(self.config)
         self.timeline_editor.add_inspector_section(self._preview_section())
+        self._bind_cover_to_editor()
         for _w in (self.preview_font_scale, self.preview_font_size, self.preview_margin):
             _w.valueChanged.connect(self._sync_timeline_subtitle_style)
         self._sync_timeline_subtitle_style()
@@ -348,6 +349,20 @@ class StudioWindow(QMainWindow):
         self.vs_status.online.connect(self._load_voices_if_empty)
         self.vs_status.message.connect(self._on_voicestudio_message)
         self._bind_settings_autosave()
+
+    def _bind_cover_to_editor(self) -> None:
+        """Nhóm ô che của cửa sổ chính cũng đổi project đang mở ở tab Biên tập (khung xem + video xuất)."""
+        apply = self.timeline_editor.set_cover_values
+        self.preview_band_bottom.valueChanged.connect(lambda v: apply(band_bottom_pct=v))
+        self.preview_band_height.valueChanged.connect(lambda v: apply(band_height_pct=v))
+        self.preview_power.valueChanged.connect(lambda v: apply(blur_power=v))
+
+        def top_box(*_):
+            apply(**self._top_box_values())
+
+        for signal in (self.top_box_check.toggled, self.top_box_height.valueChanged, self.top_box_left.valueChanged,
+                       self.top_box_width.valueChanged, self.top_box_text.textChanged):
+            signal.connect(top_box)
 
     def _bind_settings_autosave(self) -> None:
         """Lưu thiết lập ngay khi đổi (trễ một nhịp), không đợi bấm 'Xử lý video'.

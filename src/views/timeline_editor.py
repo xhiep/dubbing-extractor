@@ -115,6 +115,7 @@ class VideoPreviewWidget(QWidget):
         self._frame_image = QImage()
         self._video_size = QSize()
         self._cover_regions: list[tuple[str, tuple[int, int, int, int]]] = []
+        self._cover_text = ""
         self._cover_source: tuple[int, int] = (0, 0)
         self._sink.videoFrameChanged.connect(self._on_video_frame)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
@@ -138,10 +139,11 @@ class VideoPreviewWidget(QWidget):
             return self._frame_image.width(), self._frame_image.height()
         return max(1, self.width()), max(1, self.height())
 
-    def set_cover_regions(self, regions, source_size) -> None:
+    def set_cover_regions(self, regions, source_size, text: str = "") -> None:
         """Vùng sẽ bị che lúc Xuất (pixel video nền cỡ ``source_size``); ``[]`` để tắt lớp phủ."""
         self._cover_regions = list(regions)
         self._cover_source = tuple(source_size) if self._cover_regions else (0, 0)
+        self._cover_text = text
         self.update()
 
     def _paint_cover_regions(self, painter: QPainter) -> None:
@@ -155,6 +157,18 @@ class VideoPreviewWidget(QWidget):
             painter.fillRect(target, QColor(128, 128, 128, 170) if kind == "blur" else QColor(0, 0, 0, 255))
             painter.setPen(QColor("#fbbf24"))
             painter.drawRect(target.adjusted(0, 0, -1, -1))
+            if kind == "top_box" and self._cover_text:
+                box_font = painter.font()
+                box_font.setBold(True)
+                box_font.setPixelSize(max(6, int(target.height() * 0.45)))
+                width = QFontMetrics(box_font).horizontalAdvance(self._cover_text)
+                if width > target.width() - 8:  # chữ dài hơn ô: thu nhỏ cho vừa
+                    box_font.setPixelSize(max(6, int(box_font.pixelSize() * (target.width() - 8) / width)))
+                painter.save()
+                painter.setFont(box_font)
+                painter.setPen(QColor("#ffffff"))
+                painter.drawText(target, Qt.AlignCenter, self._cover_text)
+                painter.restore()
         font = painter.font()
         font.setPixelSize(11)
         painter.setFont(font)
@@ -1013,6 +1027,18 @@ class TimelineEditor(QWidget):
         self.cover_apply_btn = QPushButton("Áp dụng vùng che")
         self.cover_apply_btn.setToolTip("Lưu vùng che; video chỉ được che thật khi bấm Xuất. Bấm 'Khung thật' để xem trước.")
         self.cover_apply_btn.clicked.connect(self._apply_cover_edit)
+        # U9: đổi ô nào cũng cập nhật khung xem và lưu sau một nhịp ngắn, không bắt bấm nút.
+        self._cover_guard = False
+        self._cover_blur_power: int | None = None
+        self._cover_timer = QTimer(self)
+        self._cover_timer.setSingleShot(True)
+        self._cover_timer.setInterval(300)
+        self._cover_timer.timeout.connect(self._flush_cover_edit)
+        for signal in (self.cover_mode_combo.currentIndexChanged, self.cover_bottom_spin.valueChanged,
+                       self.cover_height_spin.valueChanged, self.cover_box_chk.toggled,
+                       self.cover_box_left_spin.valueChanged, self.cover_box_width_spin.valueChanged,
+                       self.cover_box_height_spin.valueChanged, self.cover_box_text_edit.textChanged):
+            signal.connect(lambda *_: self._schedule_cover_edit())
         self.cover_note = QLabel("Tải timeline để chỉnh vùng che.")
         self.cover_note.setObjectName("muted")
         self.cover_note.setWordWrap(True)
@@ -1240,6 +1266,8 @@ class TimelineEditor(QWidget):
             QMessageBox.information(self, "Chưa có timeline lồng tiếng", message)
 
     def load_path(self, path: Path) -> None:
+        if self._cover_timer.isActive():  # còn chỉnh vùng che chưa lưu của project đang mở
+            self._flush_cover_edit()
         try:
             if self._prep_worker:
                 self._prep_worker.cancel()
@@ -1290,6 +1318,7 @@ class TimelineEditor(QWidget):
                     self.video_widget.set_video_dimensions(*meta_size)
             self.video_widget.set_cover_regions(
                 cover_preview_regions(self._render_meta, self._probed_video_dims), self._probed_video_dims or (0, 0),
+                str(self._render_meta.get("top_box_text") or ""),
             )
             self._sync_cover_form()
 
@@ -1409,6 +1438,8 @@ class TimelineEditor(QWidget):
         self._set_status("Auto saved")
 
     def export(self) -> None:
+        if self._cover_timer.isActive():
+            self._flush_cover_edit()
         if self._read_only:
             return self._set_status("Chờ tạo giọng xong mới Xuất được")
         if not self.project or not self.output_dir or not self.video or not self.video.exists():
@@ -1886,8 +1917,41 @@ class TimelineEditor(QWidget):
         for widget in whole_video:
             widget.setEnabled(not locked)
 
+    def _schedule_cover_edit(self) -> None:
+        if not self._cover_guard and self.cover_group.isEnabled():
+            self._cover_timer.start()
+
+    def _flush_cover_edit(self) -> None:
+        self._cover_timer.stop()
+        self._apply_cover_edit()
+
+    def set_cover_values(self, **values: Any) -> None:
+        """Nhận thông số che từ nhóm ô của cửa sổ chính (chỉ những ô người dùng vừa đổi)."""
+        if self.project is None:
+            return
+        if not self.cover_group.isEnabled():
+            return self._set_status(self.cover_note.text())
+        setters = {
+            "band_bottom_pct": self.cover_bottom_spin.setValue,
+            "band_height_pct": self.cover_height_spin.setValue,
+            "top_box_enabled": self.cover_box_chk.setChecked,
+            "top_box_left_pct": self.cover_box_left_spin.setValue,
+            "top_box_width_pct": self.cover_box_width_spin.setValue,
+            "top_box_height_pct": self.cover_box_height_spin.setValue,
+            "top_box_text": self.cover_box_text_edit.setText,
+        }
+        for key, value in values.items():
+            if key == "blur_power":
+                self._cover_blur_power = int(value)
+            else:
+                setters[key](value)
+        self._schedule_cover_edit()
+
     def _sync_cover_form(self) -> None:
         """Nạp các ô vùng che từ ``render_meta``; chỉ cho sửa khi video nền chưa che (che lúc Xuất)."""
+        self._cover_timer.stop()
+        self._cover_blur_power = None
+        self._cover_guard = True
         state = cover_form_state(self._render_meta)
         self.cover_mode_combo.setCurrentIndex(max(0, self.cover_mode_combo.findData(state["mode"])))
         self.cover_bottom_spin.setValue(state["band_bottom_pct"])
@@ -1897,6 +1961,7 @@ class TimelineEditor(QWidget):
         self.cover_box_width_spin.setValue(state["top_box_width_pct"])
         self.cover_box_height_spin.setValue(state["top_box_height_pct"])
         self.cover_box_text_edit.setText(state["top_box_text"])
+        self._cover_guard = False
         editable = (
             bool(self.video) and bool(self._probed_video_dims) and cover_at_export_enabled(self._render_meta)
             and not self._read_only
@@ -1924,6 +1989,8 @@ class TimelineEditor(QWidget):
             top_box_height_pct=self.cover_box_height_spin.value(),
             top_box_text=self.cover_box_text_edit.text(),
         )
+        if self._cover_blur_power is not None:
+            values["blur_power"] = self._cover_blur_power
         try:
             new_meta = apply_cover_edit(self.output_dir, self._render_meta, values, self._probed_video_dims)
         except ValueError as exc:
@@ -1934,6 +2001,7 @@ class TimelineEditor(QWidget):
         self._render_meta = new_meta
         self.video_widget.set_cover_regions(
             cover_preview_regions(new_meta, self._probed_video_dims), self._probed_video_dims,
+            str(new_meta.get("top_box_text") or ""),
         )
         self._layout_sub_overlay()
         self._set_status("Đã lưu vùng che. Video chỉ được che thật khi bấm Xuất ('Khung thật' để xem trước).")
