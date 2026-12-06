@@ -56,4 +56,12 @@ def setup_logging():
     console_handler.setFormatter(console_formatter)
     logger.addHandler(console_handler)
 
+    # Route src.* module loggers (logging.getLogger(__name__)) into the same app.log.
+    src_logger = logging.getLogger("src")
+    src_logger.setLevel(logging.INFO)
+    src_logger.propagate = False
+    if not src_logger.handlers:
+        src_logger.addHandler(file_handler)
+        src_logger.addHandler(console_handler)
+
     return logger
