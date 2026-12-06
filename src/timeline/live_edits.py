@@ -22,6 +22,7 @@ MIX_KEY = "mix"
 _MIX_DEFAULTS = {
     "source_volume": 0.0, "music_volume": 0.0, "dub_volume": 1.0, "ducking": False,
     "dub_mute": False, "dub_solo": False,
+    "video_speed": None,  # Z5: None = chưa chỉnh tay (file không có khoá)
 }
 _MIX_VOLUMES = ("source_volume", "music_volume", "dub_volume")
 
@@ -52,6 +53,10 @@ def _mix_values(payload: dict) -> dict:
 
 def _same_mix_value(key: str, before, after) -> bool:
     if key in _MIX_VOLUMES:  # thanh trượt chỉ có bước 1%: lệch làm tròn không phải chỉnh tay
+        return round(float(before) * 100) == round(float(after) * 100)
+    if key == "video_speed":  # None (chưa chỉnh) khác mọi giá trị; ô chỉnh có bước 0,01
+        if before is None or after is None:
+            return before is None and after is None
         return round(float(before) * 100) == round(float(after) * 100)
     return bool(before) == bool(after)
 
@@ -84,6 +89,8 @@ def apply_edits(payload: dict, edits: Optional[dict]) -> dict:
         for key in ("source_volume", "music_volume", "dub_volume", "ducking"):
             if key in mix:
                 result[key] = mix[key]
+        if mix.get("video_speed") is not None:  # Z5; None không bao giờ là chỉnh tay (UI luôn ghi một số)
+            result["video_speed"] = mix["video_speed"]
         track = _dub_track(result)
         if track is not None:
             for key, field in (("dub_mute", "mute"), ("dub_solo", "solo")):
