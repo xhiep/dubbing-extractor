@@ -525,6 +525,40 @@ def make_split_subtitle_command(project: Project, sub_id: int, split_ms: int) ->
     return Command(_apply, _revert, description=f"Tách phụ đề #{sub.id}")
 
 
+def make_add_subtitle_command(
+    project: Project,
+    start_ms: int,
+    end_ms: int,
+    text: str = "",
+    out: list | None = None,
+) -> Command:
+    """Thêm một phụ đề mới (chưa gắn clip giọng) vào S1; có undo/redo.
+
+    ``out`` (nếu truyền) nhận phụ đề vừa tạo để giao diện chọn nó. Id lấy lúc chạy lệnh nên
+    redo sau undo vẫn dùng đúng id cũ.
+    """
+    start = max(0, int(start_ms))
+    end = max(start + MIN_SUBTITLE_DURATION_MS, int(end_ms))
+    holder: dict = {}
+
+    def _apply() -> None:
+        sub = holder.get("sub")
+        if sub is None:
+            sub = SubtitleItem(id=project.next_subtitle_id(), start_ms=start, end_ms=end, text=text, clip_id=None)
+            holder["sub"] = sub
+        if sub not in project.subtitles:
+            project.subtitles.append(sub)
+        if out is not None:
+            out[:] = [sub]
+
+    def _revert() -> None:
+        sub = holder.get("sub")
+        if sub is not None and sub in project.subtitles:
+            project.subtitles.remove(sub)
+
+    return Command(_apply, _revert, description="Thêm phụ đề")
+
+
 def make_delete_subtitles_command(project: Project, sub_ids: list[int] | set[int]) -> Command | None:
     id_set = set(sub_ids)
     removed = [(idx, sub) for idx, sub in enumerate(project.subtitles) if sub.id in id_set]
