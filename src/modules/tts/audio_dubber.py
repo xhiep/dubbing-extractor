@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import shutil
 import subprocess
@@ -16,6 +17,8 @@ import numpy as np
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, probe_duration
 from ..transcription.srt_generator import write_srt
 from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
+from ...utils.timeline_locator import PARTIAL_FILENAME
+from ...timeline.live_edits import apply_edits, load_edits
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -37,6 +40,28 @@ _DUPLICATE_SEGMENT_TOLERANCE_SECONDS = 0.15
 def _log(log_cb, msg: str):
     if log_cb:
         log_cb(msg)
+
+
+def _format_lag(seconds: float) -> str:
+    return f"{seconds / 60.0:.1f} phut" if seconds >= 60.0 else f"{seconds:.1f}s"
+
+
+def summarize_dub_lag(lags: list[tuple[int, float]], threshold: float = 2.0) -> str | None:
+    """One-line summary of how late the voice is versus the subtitle (None when nothing is late).
+
+    Args:
+        lags: (cluster index, seconds the voice starts after its subtitle start)
+        threshold: lags up to this many seconds are not counted as late
+    """
+    late = [(index, lag) for index, lag in lags if lag > threshold]
+    if not late:
+        return None
+    worst_index, worst_lag = max(late, key=lambda item: item[1])
+    return (
+        f"! Tong ket do tre giong: {len(late)}/{len(lags)} cum tre hon {threshold:g}s so voi phu de; "
+        f"tre nhat {_format_lag(worst_lag)} o cum {worst_index}. Giong khong tu tang toc nen phan tran "
+        f"cong don; chinh tren Timeline (keo clip hoac rut ngan ban dich)."
+    )
 
 
 def _run(cmd: list[str], log_cb=None, cwd: Path | None = None):
@@ -276,7 +301,31 @@ def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]
     return clusters
 
 
+_MAX_MIX_INPUTS = 400  # mỗi lệnh ffmpeg trộn tối đa ngần này đầu vào (Windows giới hạn ~32.7K ký tự/dòng lệnh)
+
+
 def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
+    """Trộn các đoạn thoại vào một track; nhiều đoạn thì trộn theo đợt rồi trộn các đợt lại."""
+    if len(segment_files) <= _MAX_MIX_INPUTS:
+        return _mix_dub_segments(segment_files, total_duration, out_path, log_cb)
+
+    ordered = sorted(segment_files, key=lambda item: item[1])
+    batches = [ordered[i:i + _MAX_MIX_INPUTS] for i in range(0, len(ordered), _MAX_MIX_INPUTS)]
+    _log(log_cb, f"->  Nhieu doan ({len(ordered)}): tron theo {len(batches)} dot de khong vuot gioi han dong lenh...")
+    with tempfile.TemporaryDirectory(prefix="dub_mix_", dir=ordered[0][0].parent) as tmp:
+        parts: list[tuple[Path, float]] = []
+        for number, batch in enumerate(batches, start=1):
+            origin_ms = max(0, int(round(batch[0][1] * 1000)))
+            origin = origin_ms / 1000.0
+            end = max(start + probe_duration(path) for path, start in batch)
+            part = Path(tmp) / f"part_{number:03d}.wav"
+            relative = [(path, max(0.0, start - origin)) for path, start in batch]
+            _mix_dub_segments(relative, max(end - origin, 0.1), part, log_cb)
+            parts.append((part, origin))
+        return _build_dub_track(parts, total_duration, out_path, log_cb)
+
+
+def _mix_dub_segments(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
     ff = ffmpeg_cmd()
     work_dir = segment_files[0][0].parent
     cmd = [
@@ -438,6 +487,125 @@ def _fit_dub_segment_sync(
     return dst, speed
 
 
+_MIN_WAV_BYTES = 44  # nhỏ hơn phần đầu file WAV thì chắc chắn hỏng
+
+
+def normalize_voicestudio_api_base(remote_api_base: str) -> str:
+    return remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
+
+
+def _tts_key(text: str, mode: str, voice: str, api_base: str) -> str:
+    raw = "\n".join([text, mode, voice, normalize_voicestudio_api_base(api_base)])
+    return hashlib.sha1(raw.encode("utf-8")).hexdigest()
+
+
+def _tts_key_path(raw_wav: Path) -> Path:
+    return raw_wav.with_suffix(".key")
+
+
+def _write_tts_key(raw_wav: Path, key: str) -> None:
+    try:
+        _tts_key_path(raw_wav).write_text(key, encoding="utf-8")
+    except OSError:
+        pass  # mất dấu chỉ làm lần sau đọc lại cụm này
+
+
+tts_cache_key = _tts_key
+tts_key_path = _tts_key_path
+write_tts_key = _write_tts_key
+
+
+def _tts_reusable(raw_wav: Path, key: str) -> bool:
+    """File TTS dùng lại được khi có dấu .key khớp (văn bản + giọng) và file không rỗng/hỏng.
+
+    Dấu .key bị xoá TRƯỚC khi đọc và chỉ ghi SAU khi đọc xong, nên file dở của lần chạy
+    bị ngắt (tắt máy, bấm dừng) không bao giờ có dấu khớp.
+    """
+    try:
+        return (
+            raw_wav.stat().st_size > _MIN_WAV_BYTES
+            and _tts_key_path(raw_wav).read_text(encoding="utf-8").strip() == key
+        )
+    except OSError:
+        return False
+
+
+def _tts_raw_path(dub_dir: Path, key: str) -> Path:
+    """Tên file giọng theo nội dung: chèn/xoá dòng không làm lệch file của các câu khác."""
+    return dub_dir / f"tts_{key[:20]}_raw.wav"
+
+
+tts_raw_path = _tts_raw_path
+
+
+def _legacy_tts_files(dub_dir: Path) -> dict[str, Path]:
+    """Giọng đã tạo theo tên seg_*_raw*.wav (bản cũ hoặc 'Tạo lại giọng'), tra theo dấu .key mới nhất."""
+    found: dict[str, Path] = {}
+    for key_file in sorted(dub_dir.glob("seg_*_raw*.key"), key=lambda p: p.stat().st_mtime):
+        wav = key_file.with_suffix(".wav")
+        try:
+            key = key_file.read_text(encoding="utf-8").strip()
+        except OSError:
+            continue
+        if _tts_reusable(wav, key):
+            found[key] = wav
+    return found
+
+
+PARTIAL_TIMELINE_NAME = PARTIAL_FILENAME  # tab Biên tập đọc đúng tên này (utils/timeline_locator.py)
+DEFAULT_PARTIAL_EVERY = 50
+
+
+def _subtitle_entry(index: int, seg: dict, clip_id: Optional[int]) -> dict:
+    """Một phụ đề S1 của timeline; cửa sổ thời gian lấy từ câu gốc, không phụ thuộc vị trí clip giọng."""
+    target_start = float(seg["start"])
+    target_end = max(target_start + 0.1, float(seg["end"]))
+    t_start_ms = max(0, int(round(target_start * 1000)))
+    t_end_ms = max(t_start_ms + 40, int(round(target_end * 1000)))
+    entry = {
+        "id": index,
+        "start_ms": t_start_ms,
+        "end_ms": max(t_start_ms + 100, t_end_ms),
+        "text": seg["text"],
+    }
+    if clip_id is not None:
+        entry["clip_id"] = clip_id
+    return entry
+
+
+def _timeline_payload(
+    video_name: str, dub_track_name: str, source_volume: float, dub_volume: float,
+    clips: list[dict], subtitles: list[dict], scene_cuts: list[int], has_music_stem: bool,
+) -> dict:
+    """Nội dung ``dub_timeline.json`` (v2); dùng chung cho bản thật và bản dở để hai bản không lệch nhau."""
+    return {
+        "version": 2,
+        "video": video_name,
+        "fps": 30.0,
+        "audio_track": dub_track_name,
+        "source_volume": source_volume,
+        "music_volume": 0.5 if has_music_stem else 0.0,
+        "dub_volume": dub_volume,
+        "ducking": False,
+        "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": clips}],
+        "subtitles": subtitles,
+        "markers": [],
+        "scene_cuts": sorted(set(scene_cuts)),
+    }
+
+
+def _write_partial_timeline(out_dir: Path, payload: dict, done: int, total: int) -> Path:
+    """Ghi bản dở qua file tạm rồi đổi tên: người đọc (tab Biên tập) không bao giờ thấy file ghi nửa chừng.
+
+    Luôn là file riêng, KHÔNG đụng ``dub_timeline.json`` (có thể người dùng đã chỉnh tay).
+    """
+    target = out_dir / PARTIAL_TIMELINE_NAME
+    temp = target.with_suffix(".json.part")
+    temp.write_text(json.dumps({**payload, "partial": {"done": done, "total": total}}, ensure_ascii=False), encoding="utf-8")
+    os.replace(temp, target)
+    return target
+
+
 def render_dubbed_outputs(
     video_path: Path,
     segments: list[dict],
@@ -455,6 +623,9 @@ def render_dubbed_outputs(
     log_cb: Optional[Callable[[str], None]] = None,
     allow_speedup: bool = False,
     merge_clusters: bool = False,
+    render_video: bool = True,
+    partial_every: int = DEFAULT_PARTIAL_EVERY,
+    partial_cb: Optional[Callable[[Path, int, int], None]] = None,
 ) -> Dict[str, Path]:
     """Render dubbed video with Vietnamese TTS audio mixed with original.
 
@@ -480,6 +651,12 @@ def render_dubbed_outputs(
             and push later clips back)
         merge_clusters: Join adjacent subtitle lines into longer spoken phrases
             (AI or timing based). Default keeps one clip per line.
+        render_video: Mux the dubbed MP4. False builds only voices, dub track, SRT
+            and timeline (the video is made later by the timeline export).
+        partial_every: Cứ mỗi N câu (và câu đầu tiên) ghi ``dub_timeline.partial.json`` để tab
+            Biên tập mở sớm chỉ-đọc; 0 = tắt. Không bao giờ ghi vào ``dub_timeline.json``.
+        partial_cb: ``(đường dẫn, số câu đã xong, tổng số câu)`` gọi sau mỗi lần ghi bản dở;
+            lỗi trong callback chỉ được log, không làm hỏng việc lồng tiếng.
 
     Returns:
         Dictionary containing:
@@ -515,24 +692,43 @@ def render_dubbed_outputs(
     timeline_subtitles: list[dict] = []
     srt_entries: list[dict] = []
     scene_cuts: list[int] = []
+    reused = 0
+    legacy_files = _legacy_tts_files(dub_dir)
     cursor = 0.0
+    lags: list[tuple[int, float]] = []
+    source_volume_used = 0.0 if mix_mode == "tat_goc" else source_volume
+    has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
+    total_clusters = len(clusters)
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
         target_start = float(seg["start"])
         target_end = max(target_start + 0.1, float(seg["end"]))
         start = max(target_start, cursor)
-        raw_wav = dub_dir / f"seg_{index:04d}_raw.wav"
+        lags.append((index, start - target_start))
         fit_wav = dub_dir / f"seg_{index:04d}.wav"
-        _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
-        api_base = remote_api_base if (remote_api_base and "3900" in remote_api_base) else DEFAULT_API_BASE
-        synthesize_voicestudio_speech(
-            text=text,
-            out_path=raw_wav,
-            mode="preset",
-            remote_api_base=api_base,
-            preset_voice=preset_voice,
-            log_cb=log_cb,
-        )
+        api_base = normalize_voicestudio_api_base(remote_api_base)
+        tts_key = _tts_key(text, "preset", preset_voice, api_base)
+        raw_wav = _tts_raw_path(dub_dir, tts_key)
+        if not _tts_reusable(raw_wav, tts_key) and tts_key in legacy_files:
+            _tts_key_path(raw_wav).unlink(missing_ok=True)
+            shutil.copy2(legacy_files[tts_key], raw_wav)  # giữ file cũ cho timeline cũ
+            _write_tts_key(raw_wav, tts_key)
+        if _tts_reusable(raw_wav, tts_key):
+            reused += 1
+            if reused == 1 or reused % 500 == 0:
+                _log(log_cb, f"->  TTS cum {index}/{len(clusters)}: dung lai ban da tao ({reused} cum da dung lai)")
+        else:
+            _log(log_cb, f"->  TTS cum {index}/{len(clusters)}")
+            _tts_key_path(raw_wav).unlink(missing_ok=True)  # xoá dấu TRƯỚC khi đọc
+            synthesize_voicestudio_speech(
+                text=text,
+                out_path=raw_wav,
+                mode="preset",
+                remote_api_base=api_base,
+                preset_voice=preset_voice,
+                log_cb=log_cb,
+            )
+            _write_tts_key(raw_wav, tts_key)  # chỉ ghi dấu SAU khi đọc xong
         raw_duration = max(0.05, probe_duration(raw_wav))
         next_start = float(clusters[index]["start"]) if index < len(clusters) else video_duration
         desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, target_end - start))
@@ -564,6 +760,7 @@ def render_dubbed_outputs(
             "mute": False,
             "target": {"start_ms": t_start_ms, "end_ms": t_end_ms},
             "text": text,
+            "voice_text": text,
         })
         sub_end_ms = max(t_start_ms + 100, t_end_ms)
         timeline_subtitles.append({
@@ -579,40 +776,52 @@ def render_dubbed_outputs(
             "text": text,
         })
 
+        # Bản dở: đủ phụ đề cả video, nhưng chỉ có clip cho các câu đã đọc xong. Câu cuối thì bỏ qua:
+        # bản thật sắp được ghi ngay sau đó.
+        if partial_every > 0 and index < total_clusters and (index == 1 or index % partial_every == 0):
+            try:
+                snapshot = _timeline_payload(
+                    video_path.name, "audio_long_tieng.wav", source_volume_used, dub_volume, timeline_clips,
+                    [_subtitle_entry(i, c, i if i <= index else None) for i, c in enumerate(clusters, start=1)],
+                    scene_cuts, has_music_stem,
+                )
+                partial_path = _write_partial_timeline(out_dir, snapshot, index, total_clusters)
+                if partial_cb is not None:
+                    partial_cb(partial_path, index, total_clusters)
+            except Exception as exc:  # bản dở chỉ để xem trước: không được làm hỏng lượt lồng tiếng
+                _log(log_cb, f"! Khong ghi/bao duoc ban timeline do (bo qua): {exc}")
+
     if not placements:
         raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
+
+    lag_summary = summarize_dub_lag(lags)
+    if lag_summary:
+        _log(log_cb, lag_summary)
 
     total_duration = max(video_duration, max(start + probe_duration(path) for path, start in placements))
     dub_track = out_dir / "audio_long_tieng.wav"
     dubbed_video = out_dir / output_video_name
     _log(log_cb, "->  Dang ghep track long tieng...")
     _build_dub_track(placements, total_duration, dub_track, log_cb)
-    _log(log_cb, "->  Dang mux video long tieng...")
     final_source_volume = 0.0 if mix_mode == "tat_goc" else source_volume
-    _mux_dubbed_video(video_path, dub_track, dubbed_video, final_source_volume, dub_volume, log_cb)
+    if render_video:
+        _log(log_cb, "->  Dang mux video long tieng...")
+        _mux_dubbed_video(video_path, dub_track, dubbed_video, final_source_volume, dub_volume, log_cb)
     dub_srt = out_dir / "file_sub_viet_long_tieng.srt"
     write_srt(srt_entries, dub_srt)
     timeline_path = out_dir / "dub_timeline.json"
-    has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
-    timeline_path.write_text(json.dumps({
-        "version": 2,
-        "video": video_path.name,
-        "fps": 30.0,
-        "audio_track": dub_track.name,
-        "source_volume": final_source_volume,
-        "music_volume": 0.5 if has_music_stem else 0.0,
-        "dub_volume": dub_volume,
-        "ducking": False,
-        "tracks": [{"id": "A2", "type": "dub", "mute": False, "solo": False, "clips": timeline_clips}],
-        "subtitles": timeline_subtitles,
-        "markers": [],
-        "scene_cuts": sorted(set(scene_cuts)),
-    }, ensure_ascii=False, indent=2), encoding="utf-8")
+    final_payload = _timeline_payload(
+        video_path.name, dub_track.name, final_source_volume, dub_volume,
+        timeline_clips, timeline_subtitles, scene_cuts, has_music_stem,
+    )
+    # U6e: giữ chỉnh sửa người dùng làm trên bản dở. File chỉnh sửa do tab Biên tập xoá khi nạp bản thật,
+    # để chỉnh sửa lưu ngay sau dòng này không bị mất.
+    final_payload = apply_edits(final_payload, load_edits(out_dir))
+    timeline_path.write_text(json.dumps(final_payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / PARTIAL_TIMELINE_NAME).unlink(missing_ok=True)  # bản thật đã có, bản dở hết tác dụng
     _log(log_cb, f"✓  Exported: {timeline_path.name} (chinh sua long tieng)")
     _log(log_cb, f"✓  Exported: {dub_srt.name} (khop timeline long tieng)")
-    return {
-        "dub_track": dub_track,
-        "dub_video": dubbed_video,
-        "timeline": timeline_path,
-        "dub_srt": dub_srt,
-    }
+    result = {"dub_track": dub_track, "timeline": timeline_path, "dub_srt": dub_srt}
+    if render_video:
+        result["dub_video"] = dubbed_video
+    return result

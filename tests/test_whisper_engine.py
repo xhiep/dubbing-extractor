@@ -97,3 +97,66 @@ class WhisperEngineTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WhisperChunkedTests(unittest.TestCase):
+    """V5: video dài được nhận dạng theo đoạn, có tiến độ, chạy lại thì bỏ qua đoạn đã xong."""
+
+    SECONDS = 2000  # > 900s nên bị chia đoạn
+
+    def _samples(self):
+        import numpy as np
+        return np.zeros(whisper_engine.whisper_chunks.SAMPLE_RATE * self.SECONDS, dtype=np.float32)
+
+    def _model(self, fail_on_call=None):
+        calls = []
+
+        class _Model(_DummyModel):
+            def transcribe(inner, audio, **_kwargs):
+                if isinstance(audio, str):
+                    raise AssertionError("video dài phải đi đường theo đoạn")
+                calls.append(len(audio))
+                if fail_on_call is not None and len(calls) == fail_on_call:
+                    raise RuntimeError("giả lập app chết")
+                return {"segments": [{"id": 0, "start": 1.0, "end": 2.0, "text": f"c{len(calls)}",
+                                      "words": [{"word": "x", "start": 1.0, "end": 2.0}]}], "language": "zh"}
+
+        return _Model({}), calls
+
+    def _run(self, model, workdir):
+        audio = Path(workdir) / "audio.wav"
+        if not audio.exists():  # KHÔNG ghi lại: mtime đổi là khoá tiến độ không khớp (đúng chủ ý), test sẽ chập chờn
+            audio.write_bytes(b"x")
+        p = _patch_cuda(False)
+        with p[0], p[1], p[2], p[3], \
+                patch.object(whisper_engine, "LOCAL_FFMPEG", Path("C:/ffmpeg/ffmpeg.exe")), \
+                patch.object(whisper_engine.whisper, "load_model", return_value=model), \
+                patch.object(whisper_engine.whisper, "load_audio", return_value=self._samples()):
+            return whisper_engine.transcribe(audio), audio
+
+    def test_long_audio_is_split_and_timestamps_are_offset(self):
+        import tempfile
+        model, calls = self._model()
+        with tempfile.TemporaryDirectory() as d:
+            segs, audio = self._run(model, d)
+            self.assertGreater(len(calls), 1)
+            self.assertEqual(len(segs), len(calls))
+            starts = [s["start"] for s in segs]
+            self.assertEqual(starts, sorted(starts))
+            self.assertGreater(starts[-1], 1000)  # đoạn cuối đã cộng offset
+            self.assertEqual([s["id"] for s in segs], list(range(len(segs))))
+            self.assertFalse((audio.parent / "whisper_progress.json").exists())
+
+    def test_resume_skips_finished_chunks_after_crash(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            crashing, calls1 = self._model(fail_on_call=3)
+            with self.assertRaises(RuntimeError):
+                self._run(crashing, d)
+            self.assertEqual(len(calls1), 3)
+            self.assertTrue((Path(d) / "whisper_progress.json").exists())
+            model, calls2 = self._model()
+            segs, _ = self._run(model, d)
+            total = len(calls1) - 1 + len(calls2)  # 2 đoạn đã xong + phần còn lại
+            self.assertEqual(len(segs), total)
+            self.assertEqual(len(calls2), total - 2)  # không nhận dạng lại 2 đoạn đã xong

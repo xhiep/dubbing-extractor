@@ -10,6 +10,7 @@ from typing import Callable, Optional
 
 import numpy as np
 
+from ...utils.progress import ProgressReporter
 from ...utils.runtime_env import ensure_local_runtime_env
 from ..video_processing.ffmpeg_wrapper import ffmpeg_cmd, ffprobe_cmd
 
@@ -119,6 +120,7 @@ def _separate_with_hdemucs(
             weights = np.zeros(total, dtype=np.float32)
 
             stride = max(sample_rate, chunk_len - overlap)
+            progress = ProgressReporter("Tach nhac nen", total / sample_rate, log_cb)
             start = 0
             while start < total:
                 end = min(total, start + chunk_len)
@@ -145,6 +147,7 @@ def _separate_with_hdemucs(
                 vocals_out[:, start:end] += v_chunk * w[None, :]
                 music_out[:, start:end] += m_chunk * w[None, :]
                 weights[start:end] += w
+                progress.update(end / sample_rate)
                 if end >= total:
                     break
                 start += stride

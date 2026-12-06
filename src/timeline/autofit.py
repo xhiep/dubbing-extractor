@@ -13,6 +13,44 @@ class AutofitResult:
     red_clip_ids: list[int] = field(default_factory=list)
 
 
+@dataclass
+class PackResult:
+    moved_count: int = 0
+    recovered_ms: int = 0  # tổng số ms đã dời sang trái, cộng dồn mọi clip
+    max_lag_after_ms: int = 0  # clip còn trễ nhất so với sub của nó sau khi dồn (0 = khớp)
+
+
+def pack_left(clips: list[Clip], anchor_clip_id: int | None = None, min_gap_ms: int = 40) -> PackResult:
+    """Dồn các clip đứng SAU clip neo về bên trái, càng gần sub của chúng càng tốt.
+
+    Mỗi clip (theo thứ tự vị trí hiện tại) được đặt tại max(target_start, cuối clip trước + min_gap_ms).
+    Chỉ dời sang trái hoặc giữ nguyên, không đổi tốc độ, không đụng clip neo và các clip đứng trước nó.
+    anchor_clip_id=None: dồn cả track từ đầu. Neo không tồn tại: không làm gì.
+    """
+    result = PackResult()
+    ordered = sorted(clips, key=lambda c: (c.start_ms, c.id))
+    if anchor_clip_id is None:
+        tail, cursor = ordered, 0
+    else:
+        anchor_idx = next((i for i, c in enumerate(ordered) if c.id == anchor_clip_id), None)
+        if anchor_idx is None:
+            return result
+        tail = ordered[anchor_idx + 1:]
+        cursor = ordered[anchor_idx].end_ms + max(0, int(min_gap_ms))
+
+    gap = max(0, int(min_gap_ms))
+    for clip in tail:
+        target = int(clip.target_start_ms if clip.target_start_ms is not None else clip.start_ms)
+        new_start = max(target, cursor)
+        if new_start < clip.start_ms:
+            result.moved_count += 1
+            result.recovered_ms += clip.start_ms - new_start
+            clip.start_ms = new_start
+        result.max_lag_after_ms = max(result.max_lag_after_ms, clip.start_ms - target)
+        cursor = max(cursor, clip.end_ms + gap)
+    return result
+
+
 def autofit_clip(clip: Clip, window_start_ms: int, window_end_ms: int, max_speed: float = 2.0) -> bool:
     """Fit one clip into [window_start_ms, window_end_ms] up to max_speed."""
     window = max(1, int(window_end_ms) - int(window_start_ms))

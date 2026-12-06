@@ -41,3 +41,6 @@ bin/
 
 # Temp
 .tmp/
+
+# Thu muc cong cu cai rieng tren may (vd. ProPainter cu), khong commit
+tools/

@@ -10,8 +10,16 @@ from typing import Callable, Optional
 
 from ..modules.transcription.srt_generator import write_srt
 from ..modules.tts.audio_dubber import _atempo_chain, _build_dub_track, _mux_dubbed_video
-from ..modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, ffprobe_cmd, probe_duration
-from ..modules.video_processing.subtitle_burner import burn_subtitle
+from ..modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, ffprobe_cmd, get_dims, probe_duration
+from ..modules.video_processing.subtitle_burner import (
+    build_burn_force_style,
+    burn_subtitle,
+    compute_subtitle_layout,
+)
+from ..modules.video_processing.video_encoder import build_cover_chains, clamp_band
+from ..utils.cover_band import cover_settings_from_meta
+from ..utils.top_box_text import render_top_box_text
+from .cover_at_export import cover_at_export_enabled, cover_geometry, ensure_covered_video
 from .model import Clip, Project
 
 
@@ -148,6 +156,93 @@ def build_subtitle_srt_segments(
     ]
 
 
+def render_export_preview_frame(
+    video_path: Path,
+    time_sec: float,
+    text: str,
+    cache_dir: Path,
+    burn_sub: bool,
+    cover_meta: Optional[dict] = None,
+    font_scale: float = 1.0,
+    font_size_override: int = 0,
+    margin_offset: int = 0,
+) -> Path:
+    """Dựng một khung đúng như file xuất sẽ có: cùng ``write_srt`` + ``burn_subtitle`` style.
+
+    Khi meta có ``cover_at_export``, che sub gốc / ô đen bằng cùng filter với bước Xuất, rồi mới ghi sub.
+
+    Raises:
+        RuntimeError: Nếu FFmpeg không dựng được khung (vd. thời điểm ngoài video).
+    """
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    subtitle_filter = ""
+    if burn_sub and text.strip():
+        srt_path = cache_dir / "real_frame.srt"
+        write_srt([{"start": 0.0, "end": 3600.0, "text": text}], srt_path)
+        meta = cover_meta or {}
+        layout = compute_subtitle_layout(
+            get_dims(video_path)[1],
+            meta.get("subtitle_top_y"),
+            meta.get("subtitle_bottom_y"),
+            font_scale=font_scale,
+            font_size_override=font_size_override,
+            margin_offset=margin_offset,
+        )
+        style = build_burn_force_style(layout["font_size"], layout["margin_v"])
+        escaped = str(srt_path).replace("\\", "\\\\").replace(":", "\\:")
+        subtitle_filter = f"subtitles='{escaped}':force_style='{style}'"
+
+    extra_inputs, chains, label = _preview_cover_filters(video_path, cache_dir, cover_meta)
+    if chains:
+        if subtitle_filter:
+            chains.append(f"{label}{subtitle_filter}[vsub]")
+            label = "[vsub]"
+        filters = [*extra_inputs, "-filter_complex", ";".join(chains), "-map", label]
+    else:
+        filters = ["-vf", subtitle_filter] if subtitle_filter else []
+    return _grab_frame(video_path, time_sec, cache_dir / "real_frame.png", filters)
+
+
+def _preview_cover_filters(
+    video_path: Path, cache_dir: Path, cover_meta: Optional[dict],
+) -> tuple[list[str], list[str], str]:
+    """``(input thêm, các đoạn filter che, nhãn đầu ra)`` cho 'Khung thật'; rỗng nếu không che lúc xuất."""
+    if not cover_at_export_enabled(cover_meta):
+        return [], [], "[0:v]"
+    settings = cover_settings_from_meta(cover_meta)
+    width, height = get_dims(video_path)
+    mode, band, top_box = cover_geometry(settings, width, height)
+    if band is not None:
+        band = clamp_band(height, band)
+    text_image = None
+    if top_box is not None and settings["top_box_text"].strip():
+        text_image = render_top_box_text(
+            settings["top_box_text"], top_box[2], top_box[3], cache_dir / "real_frame_top_box.png")
+    chains, label = build_cover_chains(mode, band, settings["blur_power"], top_box, text_image is not None)
+    extra_inputs = ["-i", str(text_image)] if text_image is not None else []
+    return extra_inputs, chains, label
+
+
+def extract_video_frame(video_path: Path, time_sec: float, cache_dir: Path) -> Path:
+    """Lấy nguyên một khung từ file video có sẵn (dùng để soi lại file vừa xuất).
+
+    Raises:
+        RuntimeError: Nếu FFmpeg không lấy được khung.
+    """
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return _grab_frame(video_path, time_sec, cache_dir / "exported_frame.png", [])
+
+
+def _grab_frame(video_path: Path, time_sec: float, out_path: Path, filters: list[str]) -> Path:
+    out_path.unlink(missing_ok=True)
+    cmd = [ffmpeg_cmd(), "-y", "-ss", f"{max(0.0, time_sec):.3f}", "-i", str(video_path), *filters]
+    cmd += ["-frames:v", "1", "-update", "1", str(out_path)]
+    proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if proc.returncode != 0 or not out_path.exists():
+        raise RuntimeError(f"FFmpeg không dựng được khung:\n{(proc.stderr or '')[-500:]}")
+    return out_path
+
+
 def export_timeline_project(
     video_path: Path,
     out_dir: Path,
@@ -165,6 +260,10 @@ def export_timeline_project(
     plans = build_export_plans(project, dub_dir)
     if not plans:
         raise ValueError("Timeline lồng tiếng không có clip nào đang bật.")
+
+    if cover_at_export_enabled(cover_meta):
+        # Video nền chưa che sub gốc: che ở đây (một lần, có cache) rồi trộn giọng/ghi sub lên bản đã che.
+        video_path = ensure_covered_video(video_path, out_dir, cover_meta, log_cb=log_cb)
 
     clip_by_id = {c.id: c for t in project.tracks for c in t.clips}
     placements: list[tuple[Path, float]] = []

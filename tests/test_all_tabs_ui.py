@@ -2,6 +2,7 @@ import json
 import os
 import shutil
 import tempfile
+import threading
 import unittest
 import wave
 from pathlib import Path
@@ -57,13 +58,13 @@ class AllTabsEndToEndTests(unittest.TestCase):
             win._start()
             self.assertIn("Bật dịch AI cần", win.status.text())
 
-            # Valid start -> switches to Nhật ký tab (4) and updates status on complete/fail
+            # Valid start -> switches to Nhật ký tab (3) and updates status on complete/fail
             win.ai_enabled.setChecked(False)
             with patch("src.qt_app.save_app_config"), \
                     patch("src.qt_app.Worker.start") as mock_start:
                 win._start()
                 mock_start.assert_called_once()
-            self.assertEqual(win.pages.currentIndex(), 4)
+            self.assertEqual(win.pages.currentIndex(), 3)
             self.assertFalse(win.start_button.isEnabled())
             with patch("src.qt_app.save_app_config"):
                 win._complete("output/job_1")
@@ -116,7 +117,8 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
     def test_tab3_timeline_editor_all_controls_and_real_export(self):
         sample_mp4 = Path("data/sample/test.mp4")
-        with tempfile.TemporaryDirectory() as tmp:
+        # ignore_cleanup_errors: lưới an toàn nếu Windows nhả file chậm.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             job = Path(tmp) / "job"
             dub_dir = job / "dub_segments"
             dub_dir.mkdir(parents=True)
@@ -145,7 +147,7 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
             win = self._make_window({"last_render_dir": str(job)})
             ed = win.timeline_editor
-            win.pages.setCurrentIndex(3)
+            win.pages.setCurrentIndex(1)
             ed.load_path(json_path)
             if ed._prep_worker:
                 ed._prep_worker.cancel()
@@ -169,7 +171,7 @@ class AllTabsEndToEndTests(unittest.TestCase):
 
             # Regenerate voice callback
             _write_wav(dub_dir / "seg_0001_raw_regen.wav", dur=0.9)
-            ed._on_regen_done(1, "seg_0001_raw_regen.wav", 900)
+            ed._on_regen_done(1, "seg_0001_raw_regen.wav", 900, "Xin chào")
             self.assertEqual(ed.project.dub_track.clip_by_id(1).raw_duration_ms, 900)
 
             # Real v2 export
@@ -180,13 +182,17 @@ class AllTabsEndToEndTests(unittest.TestCase):
             self.assertLessEqual(abs(v_dur - a_dur), 1.0 / 30.0 + 0.005)
             self.assertIn("Câu một đã sửa", res["dub_srt"].read_text(encoding="utf-8"))
 
+            # cancel() chỉ đặt cờ: đợi thread ffmpeg xong rồi mới nhả video và xoá thư mục (Windows).
+            for thread in threading.enumerate():
+                if thread.name == "timeline-media-prep":
+                    thread.join(timeout=30)
             ed.playback.unload()
             win.deleteLater()
             QApplication.processEvents()
 
     def test_tab4_activity_log_copy_and_clear(self):
         win = self._make_window()
-        win.pages.setCurrentIndex(4)
+        win.pages.setCurrentIndex(3)
         win.log.append("[INFO] Dòng nhật ký thử nghiệm")
         win.copy_log_btn.click()
         self.assertIn("Dòng nhật ký thử nghiệm", QApplication.clipboard().text())

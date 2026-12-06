@@ -8,7 +8,7 @@ from src.helpers.preview_helpers import resolve_latest_srt_output
 
 class QtAppTests(unittest.TestCase):
     def test_build_options_keeps_pipeline_contract(self):
-        options = build_options({"source": " https://example.test/video ", "cover_mode": "blur", "whisper_model": "base", "video_speed": 0.75, "burn_sub": True, "enable_dub": True, "voice": "youtube 2", "subtitle_offset_sec": 0.0, "subtitle_timing_scale": 1.0, "srt_max_chars_per_line": 45, "subtitle_font_scale": 1.0, "subtitle_font_size": 0, "subtitle_margin_px": 0, "blur_padding_px": 12, "cover_offset_px": 0, "blur_power": 4})
+        options = build_options({"source": " https://example.test/video ", "cover_mode": "blur", "whisper_model": "base", "video_speed": 0.75, "burn_sub": True, "enable_dub": True, "voice": "youtube 2", "subtitle_offset_sec": 0.0, "subtitle_timing_scale": 1.0, "srt_max_chars_per_line": 45, "subtitle_font_scale": 1.0, "subtitle_font_size": 0, "subtitle_margin_px": 0, "cover_band_bottom_pct": 5.0, "cover_band_height_pct": 14.0, "blur_power": 4})
         self.assertEqual(options["source_input"], "https://example.test/video")
         self.assertNotIn("whisper_model", options)
         self.assertEqual(options["dub_backend_mode"], "voicestudio")

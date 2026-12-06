@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from . import workflow
+from ..utils.segment_filter import drop_junk_segments
 from ..utils.translation_io import export_for_manual_translation, import_manual_translation
 
 _NEED_STEP_2 = (
@@ -24,7 +25,12 @@ def _pending(source_input: str) -> tuple[dict, list[dict]]:
     if not found or int(found[1].get("current_step", 0)) != 2:
         raise ValueError(_NEED_STEP_2)
     segs = found[1].get("segs")
-    if not isinstance(segs, list) or not segs:
+    if not isinstance(segs, list):
+        raise ValueError(_NEED_STEP_2)
+    # Giống step3_translate: bỏ đoạn Whisper trống/chỉ ký hiệu. Xuất và nhập cùng đi qua đây
+    # nên id trong file gửi AI và file nhận lại luôn khớp nhau (video dài hay có các đoạn này).
+    segs = drop_junk_segments(segs)[0]
+    if not segs:
         raise ValueError(_NEED_STEP_2)
     return found[1], segs
 

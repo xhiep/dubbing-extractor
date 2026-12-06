@@ -6,8 +6,10 @@ from pathlib import Path
 from typing import Optional
 
 from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd, get_dims
-from src.modules.video_processing.subtitle_burner import compute_subtitle_layout
-from src.utils.ui_helpers import expand_band_from_center, shift_band
+from src.modules.video_processing.subtitle_burner import build_burn_force_style, compute_subtitle_layout
+from src.modules.video_processing.video_encoder import boxblur_radii
+from src.utils.cover_band import band_from_percent, top_box_from_percent
+from src.utils.top_box_text import render_top_box_text
 
 
 def format_duration(seconds: float) -> str:
@@ -108,9 +110,11 @@ def render_local_preview_composite(
     margin: int,
     preview_text: str,
     cover_mode: str,
-    blur_padding: int,
-    cover_offset: int,
+    band_bottom_pct: float,
+    band_height_pct: float,
     blur_power: int,
+    top_box_pct: Optional[tuple] = None,
+    top_box_text: str = "",
 ) -> Path:
     """Render local preview with subtitle overlay and cover effects."""
     preview_dir = output_dir / "_preview_cache"
@@ -132,46 +136,18 @@ def render_local_preview_composite(
     )
 
     srt_path = write_preview_srt(preview_text, output_dir)
-    style = (
-        f"FontName=Arial,"
-        f"FontSize={layout['font_size']},"
-        f"PrimaryColour=&H00FFFFFF,"
-        f"OutlineColour=&H00000000,"
-        f"BackColour=&H60000000,"
-        f"Bold=1,"
-        f"Outline=2,"
-        f"Shadow=1,"
-        f"Alignment=2,"
-        f"MarginV={layout['margin_v']}"
-    )
+    style = build_burn_force_style(layout["font_size"], layout["margin_v"])
 
     filter_parts = []
     current_label = "[0:v]"
 
     if cover_mode in ("blur", "blackbar"):
-        cover_top_y = render_meta.get("cover_top_y")
-        cover_bottom_y = render_meta.get("cover_bottom_y")
-        if cover_top_y is not None and cover_bottom_y is not None:
-            top_y, bottom_y = shift_band(int(cover_top_y), int(cover_bottom_y), src_h, cover_offset)
-        elif meta_top_y is not None and meta_bottom_y is not None:
-            top_y, bottom_y = expand_band_from_center(meta_top_y, meta_bottom_y, src_h, blur_padding)
-            top_y, bottom_y = shift_band(top_y, bottom_y, src_h, cover_offset)
-        else:
-            approx_bottom = src_h - layout["margin_v"]
-            approx_height = max(layout["font_size"] * 2 + 24, int(src_h * 0.10))
-            top_y, bottom_y = expand_band_from_center(
-                int(approx_bottom - approx_height),
-                int(approx_bottom),
-                src_h,
-                blur_padding,
-            )
-            top_y, bottom_y = shift_band(top_y, bottom_y, src_h, cover_offset)
+        top_y, bottom_y = band_from_percent(src_h, band_bottom_pct, band_height_pct)
         band_h = max(2, bottom_y - top_y + 1)
 
         if cover_mode == "blur":
             power = max(1, min(10, blur_power))
-            luma_r = min(25, max(1, (band_h - 1) // 2))
-            chroma_r = min(25, max(1, (band_h // 2 - 1) // 2))
+            luma_r, chroma_r = boxblur_radii(band_h)
             filter_parts.append(f"{current_label}split=2[base][src]")
             filter_parts.append(
                 f"[src]crop=iw:{band_h}:0:{top_y},"
@@ -186,6 +162,16 @@ def render_local_preview_composite(
             )
             current_label = "[covered]"
 
+    text_image = None
+    if top_box_pct is not None:
+        x, y, box_w, box_h = top_box_from_percent(src_w, src_h, *top_box_pct)
+        filter_parts.append(f"{current_label}drawbox=x={x}:y={y}:w={box_w}:h={box_h}:color=black:t=fill[topbox]")
+        current_label = "[topbox]"
+        text_image = render_top_box_text(top_box_text, box_w, box_h, preview_dir / "top_box_text.png")
+        if text_image is not None:
+            filter_parts.append(f"{current_label}[1:v]overlay={x}:{y}[toptext]")
+            current_label = "[toptext]"
+
     filter_parts.append(
         f"{current_label}subtitles='{escape_sub_path(srt_path)}':force_style='{style}',scale=480:-1[out]"
     )
@@ -194,6 +180,7 @@ def render_local_preview_composite(
         ffmpeg_cmd(), "-y",
         "-ss", f"{max(0.0, timestamp):.2f}",
         "-i", video_path,
+        *(["-i", str(text_image)] if text_image is not None else []),
         "-frames:v", "1",
         "-filter_complex", ";".join(filter_parts),
         "-map", "[out]",

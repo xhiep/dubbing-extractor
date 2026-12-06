@@ -14,6 +14,7 @@ from typing import Callable, Optional, Sequence
 
 from .review_table import rows_to_segments
 from .text_utils import ensure_sentence_end
+from .translation_style import DUBBING_FIT_RULES, VIETNAMESE_STYLE_RULES
 
 logger = logging.getLogger(__name__)
 
@@ -21,58 +22,79 @@ EXPORT_FILE_NAME = "ban_dich_can_sua.json"
 GUIDE_FILE_NAME = "huong_dan_cho_AI.txt"
 MANUAL_EXPORT_FILE_NAME = "ban_goc_can_dich.json"
 MANUAL_PROMPT_FILE_NAME = "prompt_gemini_dich.txt"
+CONTEXT_FILE_NAME = "ngu_canh_ai.txt"
 _OVERLAP_TOLERANCE = 0.0006  # same half-millisecond slack as the review table
 _CODE_FENCE_RE = re.compile(r"\A```[a-zA-Z]*\s*\n(.*?)\n?```\Z", re.DOTALL)
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
-_GUIDE = """HƯỚNG DẪN CHO AI SỬA BẢN DỊCH (dán nội dung này kèm file {file_name})
+_GUIDE = """HƯỚNG DẪN CHO AI SỬA BẢN DỊCH (dán nội dung này kèm file {file_name}; có thể đính kèm thêm ngu_canh_ai.txt để đọc mạch truyện nhanh)
 
-Bạn là biên tập viên phụ đề lồng tiếng. Hãy sửa trường "text" (tiếng Việt) cho đúng nghĩa
-với "original" (tiếng gốc), tự nhiên khi đọc thành tiếng và đủ ngắn để đọc kịp khung thời gian.
+BỐI CẢNH VIDEO (bạn điền trước khi dán; bỏ trống thì AI tự suy ra từ nội dung):
+- Thể loại, nội dung chính: ........
+- Nhân vật (tên, giới tính, tuổi, quan hệ với nhau): ........
+- Xưng hô muốn dùng (ví dụ: chủ nuôi xưng "mình", gọi khán giả là "mọi người"): ........
+
+Bạn là biên tập viên phụ đề lồng tiếng tiếng Việt. Hãy sửa trường "text" (tiếng Việt) cho đúng nghĩa
+với "original" (tiếng gốc), đúng xưng hô theo ngữ cảnh, đúng văn phong tiếng Việt và đủ ngắn để đọc kịp
+khung thời gian. "text" hiện tại thường là bản máy dịch nên hay sai xưng hô và cứng câu chữ: đừng chỉ vá
+vài từ, hãy hiểu "original" rồi viết lại. Dòng nào đã đúng và tự nhiên thì giữ nguyên.
+
+CÁCH LÀM
+1. Đọc toàn bộ file trước, nắm mạch truyện và chốt bảng xưng hô giữa các nhân vật (tự ghi nhớ, KHÔNG in ra).
+   Mục BỐI CẢNH VIDEO ở trên nếu đã điền thì phải làm theo.
+2. Sửa "text" từng dòng theo các yêu cầu dưới đây.
+3. Trước khi trả kết quả, đọc lại toàn bộ "text" từ đầu đến cuối như đang nghe lồng tiếng: chỗ nào xưng hô
+   lệch hoặc nghe như máy dịch thì viết lại.
+
+{style_rules}
+
+{fit_rules}
 
 QUY TẮC BẮT BUỘC
 1. Giữ nguyên "id" của mọi dòng.
 2. KHÔNG gộp câu, KHÔNG tách câu, KHÔNG xóa dòng, KHÔNG thêm dòng. File có {count} dòng,
    kết quả phải có đúng {count} dòng, id từ 1 đến {count}.
 3. Nội dung của dòng nào ở lại đúng dòng đó, không chuyển chữ sang dòng khác.
-4. Mỗi "text" không được để trống và phải kết thúc bằng dấu chấm câu (. ! ? …).
+4. Mỗi "text" không được để trống, không còn chữ Hán, và phải kết thúc bằng dấu chấm câu (. ! hoặc ?), không dùng dấu ba chấm.
 5. Không sửa "original".
 6. Thời gian "start"/"end" có dạng phút:giây.mili (ví dụ "01:02.345"). Nên giữ nguyên.
    Nếu buộc phải sửa: end lớn hơn start, và các dòng không được chồng thời gian lên nhau.
 7. CHỈ trả về JSON (cùng cấu trúc với file đầu vào), không giải thích, không thêm chữ nào khác.
+8. Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả một danh sách JSON hợp lệ
+   bắt đầu từ trọn dòng id N đến hết, giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
 """
 
 _MANUAL_PROMPT = """PROMPT DỊCH PHỤ ĐỀ LỒNG TIẾNG SANG TIẾNG VIỆT
-(Dán toàn bộ nội dung này vào Gemini, rồi đính kèm hoặc dán nội dung file {file_name})
+(Dán toàn bộ nội dung này vào Gemini, rồi đính kèm hoặc dán nội dung file {file_name}; có thể đính kèm thêm ngu_canh_ai.txt để đọc mạch truyện nhanh)
 
-BỐI CẢNH VIDEO (bạn điền trước khi dán, bỏ trống nếu không biết):
-Thể loại / nhân vật / quan hệ giữa họ / bối cảnh: ........
+BỐI CẢNH VIDEO (bạn điền trước khi dán; bỏ trống thì AI tự suy ra từ nội dung):
+- Thể loại, nội dung chính: ........
+- Nhân vật (tên, giới tính, tuổi, quan hệ với nhau): ........
+- Xưng hô muốn dùng (ví dụ: chủ nuôi xưng "mình", gọi khán giả là "mọi người"): ........
 
-Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng. File JSON có {count} dòng; mỗi dòng
+Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng tiếng Việt. File JSON có {count} dòng; mỗi dòng
 gồm "id", "start", "end", "original" (câu gốc, thường là tiếng Trung) và "text" (đang để trống).
 Hãy dịch "original" sang tiếng Việt và điền vào "text".
 
 CÁCH LÀM
-1. Đọc toàn bộ file trước để nắm mạch truyện, cảm xúc và quan hệ giữa các nhân vật, rồi mới dịch.
-2. Xưng hô tự nhiên, đúng ngữ cảnh (tôi/bạn, anh/em, cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...)
-   và nhất quán xuyên suốt, không đổi ngôi giữa chừng.
-3. Dịch thoát ý bằng văn nói tiếng Việt tự nhiên, gãy gọn; không dịch từng chữ một, không dùng từ
-   Hán Việt nặng nề khi đã có từ thuần Việt thông dụng.
-4. Mỗi câu phải đọc kịp trong khung thời gian (end - start): ngắn gọn, bỏ chữ thừa nhưng không mất ý.
-5. Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.
-   Mỗi "text" kết thúc bằng dấu . ! ? hoặc …
-6. Tên riêng: dùng MỘT cách phiên âm duy nhất cho cả file. Số, đơn vị, ngày tháng viết theo cách
-   đọc tự nhiên bằng tiếng Việt.
-7. Tiếng đệm, tiếng cười, từ cảm thán: dịch ngắn gọn, nhưng "text" vẫn phải có chữ (không để trống).
+1. Đọc toàn bộ file trước, nắm mạch truyện, cảm xúc và chốt bảng xưng hô giữa các nhân vật
+   (tự ghi nhớ, KHÔNG in ra). Mục BỐI CẢNH VIDEO ở trên nếu đã điền thì phải làm theo.
+2. Dịch từng dòng theo các yêu cầu dưới đây.
+3. Trước khi trả kết quả, đọc lại toàn bộ "text" từ đầu đến cuối như đang nghe lồng tiếng: chỗ nào xưng hô
+   lệch hoặc nghe như máy dịch thì viết lại.
 
-QUY TẮC BẮT BUỘC (vi phạm một điều là app từ chối file)
+{style_rules}
+
+{fit_rules}
+
+QUY TẮC BẮT BUỘC (vi phạm thì app từ chối file hoặc lồng tiếng sai)
 - Giữ nguyên "id", "start", "end", "original" của mọi dòng; chỉ điền "text".
 - Đúng {count} dòng, id từ 1 đến {count}: KHÔNG gộp, KHÔNG tách, KHÔNG xóa, KHÔNG thêm dòng;
   nội dung của dòng nào ở lại đúng dòng đó.
-- "text" không để trống và không còn chữ Hán.
+- "text" không để trống, không còn chữ Hán, và kết thúc bằng dấu . ! hoặc ?, không dùng dấu ba chấm
 - CHỈ trả về JSON cùng cấu trúc với file đầu vào, không giải thích, không thêm chữ nào khác.
-- Nếu câu trả lời bị cắt giữa chừng, gõ "tiếp tục từ id N" để Gemini trả nốt phần còn lại,
-  rồi ghép các phần thành MỘT danh sách JSON duy nhất trước khi nhập vào app.
+- Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả một danh sách JSON hợp lệ
+  bắt đầu từ trọn dòng id N đến hết, giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.
 """
 
 
@@ -82,8 +104,29 @@ def _format_time(seconds: float) -> str:
     return f"{minutes:02d}:{millis // 1000:02d}.{millis % 1000:03d}"
 
 
+def guide_text(count: int, file_name: str = EXPORT_FILE_NAME) -> str:
+    """Instructions for the external AI that corrects an existing translation."""
+    return _GUIDE.format(
+        file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES, fit_rules=DUBBING_FIT_RULES
+    )
+
+
+def _write_context_file(rows: Sequence[dict], out_dir: Path) -> Path:
+    """Write a compact 'id: text' transcript so an external AI can scan full-video context cheaply."""
+    lines = [
+        f"BẢN ĐỌC NGỮ CẢNH TOÀN VIDEO ({len(rows)} dòng — chỉ để AI nắm mạch truyện, nhân vật, xưng hô; KHÔNG nhập file này vào app)",
+        "",
+    ]
+    for row in rows:
+        body = " ".join(str(row.get("original") or row.get("text") or "").split())
+        lines.append(f"{row['id']}: {body}")
+    context_path = out_dir / CONTEXT_FILE_NAME
+    context_path.write_text("\n".join(lines), encoding="utf-8")
+    return context_path
+
+
 def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:
-    """Write the editable JSON and the instructions for the external AI.
+    """Write the editable JSON, instructions and compact context file for the external AI.
 
     Returns:
         (json_path, guide_path)
@@ -109,13 +152,16 @@ def export_for_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, P
     json_path = out_dir / EXPORT_FILE_NAME
     json_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     guide_path = out_dir / GUIDE_FILE_NAME
-    guide_path.write_text(_GUIDE.format(file_name=EXPORT_FILE_NAME, count=len(rows)), encoding="utf-8")
+    guide_path.write_text(guide_text(len(rows)), encoding="utf-8")
+    _write_context_file(rows, out_dir)
     return json_path, guide_path
 
 
 def manual_prompt_text(count: int, file_name: str = MANUAL_EXPORT_FILE_NAME) -> str:
     """Prompt to paste into an external AI (Gemini) together with the exported file."""
-    return _MANUAL_PROMPT.format(file_name=file_name, count=count)
+    return _MANUAL_PROMPT.format(
+        file_name=file_name, count=count, style_rules=VIETNAMESE_STYLE_RULES, fit_rules=DUBBING_FIT_RULES
+    )
 
 
 def export_for_manual_translation(segs: Sequence[dict], out_dir: Path) -> tuple[Path, Path]:
@@ -149,6 +195,7 @@ def export_for_manual_translation(segs: Sequence[dict], out_dir: Path) -> tuple[
     json_path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
     prompt_path = out_dir / MANUAL_PROMPT_FILE_NAME
     prompt_path.write_text(manual_prompt_text(len(rows)), encoding="utf-8")
+    _write_context_file(rows, out_dir)
     return json_path, prompt_path
 
 

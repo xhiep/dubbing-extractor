@@ -2,9 +2,12 @@
 from __future__ import annotations
 
 import logging
+import math
+import os
+import shutil
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from PySide6.QtCore import (
     QAbstractListModel,
@@ -18,15 +21,21 @@ from PySide6.QtCore import (
     QTimer,
     Signal,
 )
-from PySide6.QtGui import QColor, QFont, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
+from PySide6.QtGui import QColor, QFont, QFontMetrics, QFontMetricsF, QImage, QKeySequence, QPainter, QPainterPath, QShortcut
 from PySide6.QtMultimedia import QVideoFrame, QVideoSink
+from PySide6.QtGui import QPixmap
 from PySide6.QtWidgets import (
+    QDialog,
+    QDialogButtonBox,
     QCheckBox,
+    QComboBox,
     QDoubleSpinBox,
     QFormLayout,
     QFrame,
+    QGroupBox,
     QHBoxLayout,
     QLabel,
+    QLineEdit,
     QListView,
     QMessageBox,
     QPlainTextEdit,
@@ -41,20 +50,35 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
-from ..utils.timeline_locator import locate_dub_timeline
+from ..utils.timeline_locator import PARTIAL_FILENAME, TIMELINE_FILENAME, locate_dub_timeline, plan_timeline_reload
+from ..timeline.live_edits import EDITS_FILENAME, apply_edits, diff_edits, load_edits, save_edits
+from ..timeline.stem_speed import stretched_sources
+from ..timeline.subtitle_edits import subtitle_edits_open
+from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
+from ..modules.tts.audio_dubber import (
+    normalize_voicestudio_api_base,
+    tts_cache_key,
+    tts_key_path,
+    tts_raw_path,
+    write_tts_key,
+)
 from ..modules.tts.voicestudio_engine import (
     DEFAULT_API_BASE,
-    is_voicestudio_available,
     list_preset_voices,
     synthesize_speech as synthesize_voicestudio_speech,
 )
 from ..modules.video_processing.ffmpeg_wrapper import get_dims, probe_duration
-from ..modules.video_processing.subtitle_burner import compute_subtitle_layout
+from ..modules.video_processing.subtitle_burner import compute_subtitle_layout, project_layout_to_frame
 from ..timeline.commands import (
     CommandStack,
     make_add_marker_command,
+    make_add_subtitle_command,
+    make_add_subtitles_command,
+    make_attach_voice_clip_command,
     make_autofit_command,
+    make_pack_left_command,
     make_delete_clips_command,
     make_delete_subtitles_command,
     make_edit_clip_command,
@@ -66,10 +90,19 @@ from ..timeline.commands import (
     make_trim_clip_command,
     make_trim_subtitle_command,
 )
-from ..timeline.export import export_timeline_project
-from ..timeline.subtitles import subtitle_at
+from ..timeline.cover_at_export import cover_at_export_enabled
+from ..timeline.cover_edit import apply_cover_edit, cover_form_state, cover_values_from_form
+from ..timeline.cover_preview import cover_preview_regions, map_rect
+from ..timeline.redetect import (
+    format_range_summary, parse_range_text, rows_from_translated, suggest_range, timeline_ms_to_audio_s,
+    timing_params, validate_range,
+)
+from ..timeline.export import export_timeline_project, extract_video_frame, render_export_preview_frame
+from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
+from ..modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
+    MIN_SUBTITLE_DURATION_MS,
     SPEED_MAX_SAFE,
     SPEED_MIN_SAFE,
     Clip,
@@ -83,6 +116,16 @@ from ..timeline.model import (
 )
 from ..timeline.peaks import extract_peaks
 from ..timeline.playback import SyncPlaybackEngine
+from ..timeline.video_speed import (
+    VideoPlan,
+    clamp_video_speed,
+    cuts_to_timeline,
+    find_original_video,
+    plan_video_source,
+    resolve_video_speed,
+    speed_control_state,
+    timeline_duration_ms,
+)
 from ..timeline.proxy import detect_scene_cuts, ensure_preview_proxy, get_cached_proxy_path, get_cached_scene_cuts
 from .timeline_canvas import TimelineCanvas
 
@@ -102,6 +145,9 @@ class VideoPreviewWidget(QWidget):
         self._sink = QVideoSink(self)
         self._frame_image = QImage()
         self._video_size = QSize()
+        self._cover_regions: list[tuple[str, tuple[int, int, int, int]]] = []
+        self._cover_text = ""
+        self._cover_source: tuple[int, int] = (0, 0)
         self._sink.videoFrameChanged.connect(self._on_video_frame)
         self.setAttribute(Qt.WA_OpaquePaintEvent, False)
 
@@ -123,6 +169,42 @@ class VideoPreviewWidget(QWidget):
         if not self._frame_image.isNull():
             return self._frame_image.width(), self._frame_image.height()
         return max(1, self.width()), max(1, self.height())
+
+    def set_cover_regions(self, regions, source_size, text: str = "") -> None:
+        """Vùng sẽ bị che lúc Xuất (pixel video nền cỡ ``source_size``); ``[]`` để tắt lớp phủ."""
+        self._cover_regions = list(regions)
+        self._cover_source = tuple(source_size) if self._cover_regions else (0, 0)
+        self._cover_text = text
+        self.update()
+
+    def _paint_cover_regions(self, painter: QPainter) -> None:
+        """Lớp phủ XẤP XỈ: Qt không dựng lại được blur của FFmpeg; khung đúng xem bằng 'Khung thật'."""
+        if not self._cover_regions:
+            return
+        area = self.video_rect()
+        view = (area.x(), area.y(), area.width(), area.height())
+        for kind, rect in self._cover_regions:
+            target = QRect(*map_rect(rect, self._cover_source, view))
+            painter.fillRect(target, QColor(128, 128, 128, 170) if kind == "blur" else QColor(0, 0, 0, 255))
+            painter.setPen(QColor("#fbbf24"))
+            painter.drawRect(target.adjusted(0, 0, -1, -1))
+            if kind == "top_box" and self._cover_text:
+                box_font = painter.font()
+                box_font.setBold(True)
+                box_font.setPixelSize(max(6, int(target.height() * 0.45)))
+                width = QFontMetrics(box_font).horizontalAdvance(self._cover_text)
+                if width > target.width() - 8:  # chữ dài hơn ô: thu nhỏ cho vừa
+                    box_font.setPixelSize(max(6, int(box_font.pixelSize() * (target.width() - 8) / width)))
+                painter.save()
+                painter.setFont(box_font)
+                painter.setPen(QColor("#ffffff"))
+                painter.drawText(target, Qt.AlignCenter, self._cover_text)
+                painter.restore()
+        font = painter.font()
+        font.setPixelSize(11)
+        painter.setFont(font)
+        painter.setPen(QColor("#fbbf24"))
+        painter.drawText(area.adjusted(8, 6, -8, -6), Qt.AlignLeft | Qt.AlignVCenter, "Vùng che: xấp xỉ (xem đúng bằng 'Khung thật')")
 
     def clear_frame(self) -> None:
         self._frame_image = QImage()
@@ -164,6 +246,7 @@ class VideoPreviewWidget(QWidget):
         painter.fillRect(self.rect(), QColor("#0b1320"))
         if not self._frame_image.isNull():
             painter.drawImage(self.video_rect(), self._frame_image)
+        self._paint_cover_regions(painter)
 
 
 class SubtitleOverlayLabel(QLabel):
@@ -175,6 +258,7 @@ class SubtitleOverlayLabel(QLabel):
         self._outline_color = QColor("#000000")
         self._outline_px = 2
         self._custom_font: QFont | None = None
+        self._clip_rect: QRect | None = None
 
     def set_colors(self, text_color: str = "#ffffff", outline_color: str = "#000000") -> None:
         self._text_color = QColor(text_color or "#ffffff")
@@ -190,6 +274,38 @@ class SubtitleOverlayLabel(QLabel):
             f"font-size:{font.pixelSize()}px; font-weight:700; }}"
         )
 
+    def set_clip_rect(self, rect: QRect | None) -> None:
+        """Chỉ vẽ trong ``rect`` (tọa độ label). Chữ bị đẩy ra ngoài video thì video xuất cũng không có."""
+        if rect != self._clip_rect:
+            self._clip_rect = rect
+            self.update()
+
+    def _edge_padding(self) -> int:
+        return overlay_edge_padding(self._outline_px)
+
+    def _text_rect(self) -> QRect:
+        """Vùng vẽ chữ = toàn label trừ lề (để viền chữ không bị cắt ở mép)."""
+        pad = self._edge_padding()
+        return self.rect().adjusted(pad, pad, -pad, -pad)
+
+    def fit_to_width(self, max_width: int) -> None:
+        """Đặt kích thước label: ôm sát dòng dài nhất, chỉ chạm ``max_width`` khi dòng không vừa.
+
+        Không dùng ``adjustSize()``: với QLabel wordWrap nó chọn bề rộng theo tỉ lệ khung
+        nên câu ngắn vẫn bị chẻ dòng. Đo bằng đúng font mà ``paintEvent`` dùng để vẽ.
+        """
+        font = self._custom_font or self.font()
+        fm = QFontMetrics(font)
+        fm_f = QFontMetricsF(font)  # advance số thực; QFontMetrics cắt phần lẻ -> label hẹp hơn 1px -> ngắt oan
+        txt = self.text()
+        widest = max((math.ceil(fm_f.horizontalAdvance(line)) for line in txt.split("\n")), default=0)
+        pad = self._edge_padding()
+        width = fitted_overlay_width(widest, max_width, pad)
+        inner_w = max(1, width - 2 * pad)
+        flags = int(Qt.AlignCenter | Qt.TextWordWrap)
+        text_h = fm.boundingRect(QRect(0, 0, inner_w, 100000), flags, txt or " ").height()
+        self.setFixedSize(width, max(1, text_h + 2 * pad))
+
     def paintEvent(self, _event) -> None:  # noqa: N802 (Qt API)
         txt = self.text()
         if not txt:
@@ -197,7 +313,9 @@ class SubtitleOverlayLabel(QLabel):
         p = QPainter(self)
         p.setRenderHint(QPainter.TextAntialiasing, True)
         p.setFont(self._custom_font or self.font())
-        rect = self.contentsRect()
+        if self._clip_rect is not None:
+            p.setClipRect(self._clip_rect)
+        rect = self._text_rect()
         flags = Qt.AlignCenter | Qt.TextWordWrap
         r = max(1, self._outline_px)
         p.setPen(self._outline_color)
@@ -209,6 +327,19 @@ class SubtitleOverlayLabel(QLabel):
                     p.drawText(rect.translated(ox, oy), flags, txt)
         p.setPen(self._text_color)
         p.drawText(rect, flags, txt)
+
+
+def _pixel_size_for_cell(font: QFont, cell_px: float) -> int:
+    """``QFont.pixelSize`` sao cho ascent + descent = ``cell_px``.
+
+    libass hiểu FontSize là chiều cao ô chữ (ascent + descent), còn Qt hiểu pixelSize là cỡ em
+    (Arial: ô chữ ≈ 1.117 em), nên đặt thẳng pixelSize = FontSize sẽ ra chữ to hơn video xuất.
+    """
+    probe = QFont(font)
+    probe.setPixelSize(200)
+    metrics = QFontMetricsF(probe)
+    ratio = (metrics.ascent() + metrics.descent()) / 200
+    return max(1, int(round(cell_px / ratio)))
 
 
 class ClipListModel(QAbstractListModel):
@@ -253,6 +384,8 @@ class ClipListModel(QAbstractListModel):
                 tag = "[CHỒNG] "
             elif clip.speed_warning:
                 tag = f"[{clip.speed:.2f}x] "
+            if clip.voice_stale:
+                tag = f"[GIỌNG CŨ] {tag}"
             return f"#{clip.id:03d}  {format_ms_timecode(clip.start_ms)}  {tag}{clip.text[:36]}"
         if role == Qt.EditRole:
             return clip.text
@@ -261,6 +394,8 @@ class ClipListModel(QAbstractListModel):
                 return QColor("#94a3b8")
             if clip.id in self._red_ids:
                 return QColor("#dc2626")
+            if clip.voice_stale:
+                return QColor("#7c3aed")
             if clip.id in self._overlap_ids or clip.speed_warning:
                 return QColor("#d97706")
         return None
@@ -285,6 +420,10 @@ class MediaPrepWorker(QObject):
     scenesReady = Signal(object) # list[int] scene cut timestamps in ms
     status = Signal(str)
 
+    # cancel() không dừng được FFmpeg đang chạy: các luồng cùng thư mục cache phải xếp hàng,
+    # nếu không chúng ghi chồng một file tạm (Windows: WinError 5) hoặc đọc proxy đang ghi dở.
+    _cache_locks: dict[str, Any] = {}
+
     def __init__(
         self,
         video_path: Path,
@@ -294,8 +433,12 @@ class MediaPrepWorker(QObject):
         need_scenes: bool,
         vocals_path: Path | None = None,
         music_path: Path | None = None,
+        video_speed: float | None = None,
+        scene_speed: float = 1.0,
     ) -> None:
         super().__init__()
+        self.scene_speed = scene_speed  # Z4: mốc cắt cảnh đo trên video gốc -> đổi sang mốc timeline
+        self.video_speed = video_speed  # Z3: None/~1.0 = giữ nguyên; khác thì co giãn Giọng gốc + Nhạc nền
         self.video_path = video_path
         self.dub_dir = dub_dir
         self.cache_dir = cache_dir
@@ -312,6 +455,12 @@ class MediaPrepWorker(QObject):
         threading.Thread(target=self._run, name="timeline-media-prep", daemon=True).start()
 
     def _run(self) -> None:
+        lock = self._cache_locks.setdefault(str(self.cache_dir.resolve()), threading.Lock())
+        with lock:
+            if not self._cancelled:
+                self._prepare()
+
+    def _prepare(self) -> None:
         try:
             proxy = self.video_path
             if self.video_path.exists():
@@ -325,7 +474,20 @@ class MediaPrepWorker(QObject):
                 if (self.vocals_path and self.vocals_path.exists() and self.vocals_path.stat().st_size > 44)
                 else self.video_path
             )
-            a1_peaks = extract_peaks(a1_source, self.cache_dir) if a1_source.exists() else None
+            music_source = (
+                self.music_path
+                if (self.music_path and self.music_path.exists() and self.music_path.stat().st_size > 44)
+                else None
+            )
+            if a1_source.exists() and abs(float(self.video_speed or 1.0) - 1.0) >= 0.005:
+                self.status.emit(f"Đang co giãn Giọng gốc/Nhạc nền theo tốc độ {float(self.video_speed):.2f}x…")
+            stems = stretched_sources(a1_source if a1_source.exists() else None, music_source, self.cache_dir, self.video_speed)
+            for warning in stems.warnings:
+                self.status.emit(warning)
+            a1_source, music_source = stems.a1, stems.music
+            if self._cancelled:
+                return
+            a1_peaks = extract_peaks(a1_source, self.cache_dir) if a1_source is not None else None
             clip_peaks: dict[str, Any] = {}
             for name in sorted(set(self.raw_names)):
                 if self._cancelled:
@@ -334,13 +496,11 @@ class MediaPrepWorker(QObject):
                 if wav_path.exists():
                     clip_peaks[name] = extract_peaks(wav_path, self.cache_dir)
 
-            a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source.exists() else None
-            music_mm = (
-                ensure_pcm_f32_memmap(self.music_path, self.cache_dir)
-                if (self.music_path and self.music_path.exists() and self.music_path.stat().st_size > 44)
-                else None
-            )
+            a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source is not None else None
+            music_mm = ensure_pcm_f32_memmap(music_source, self.cache_dir) if music_source is not None else None
             cached_scenes = get_cached_scene_cuts(self.video_path, self.cache_dir) if self.need_scenes else []
+            if cached_scenes and abs(self.scene_speed - 1.0) >= 0.005:
+                cached_scenes = cuts_to_timeline(cached_scenes, self.scene_speed)
             if not self._cancelled:
                 self.ready.emit({
                     "proxy": proxy,
@@ -354,6 +514,8 @@ class MediaPrepWorker(QObject):
             if self.need_scenes and cached_scenes is None and self.video_path.exists() and not self._cancelled:
                 scenes = detect_scene_cuts(self.video_path, self.cache_dir, source_for_decode=proxy)
                 if not self._cancelled and scenes:
+                    if abs(self.scene_speed - 1.0) >= 0.005:
+                        scenes = cuts_to_timeline(scenes, self.scene_speed)
                     self.scenesReady.emit(scenes)
         except Exception as exc:
             self.status.emit(f"Chuẩn bị media lỗi: {exc}")
@@ -408,10 +570,38 @@ class ExportWorker(QObject):
             self.failed.emit(str(exc))
 
 
+class RealFrameWorker(QObject):
+    """Dựng 'khung thật' bằng FFmpeg ở luồng nền."""
+
+    done = Signal(str)
+    failed = Signal(str)
+
+    render = staticmethod(lambda *args, **kwargs: render_export_preview_frame(*args, **kwargs))
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__()
+        self._args, self._kwargs = args, kwargs
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="timeline-real-frame", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            self.done.emit(str(self.render(*self._args, **self._kwargs)))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+
+class ExportedFrameWorker(RealFrameWorker):
+    """Lấy khung từ chính file đã xuất ở luồng nền."""
+
+    render = staticmethod(lambda *args: extract_video_frame(*args))
+
+
 class RegenerateVoiceWorker(QObject):
     """Synthesize replacement TTS audio for a single clip without blocking UI."""
 
-    done = Signal(int, str, int)  # clip_id, raw_audio_name, raw_duration_ms
+    done = Signal(int, str, int, str)  # clip_id, raw_audio_name, raw_duration_ms, chữ đã đọc
     failed = Signal(str)
 
     def __init__(self, clip_id: int, text: str, dub_dir: Path, config: dict) -> None:
@@ -431,10 +621,11 @@ class RegenerateVoiceWorker(QObject):
                 raise ValueError("Lời đọc đang trống.")
             out_name = f"seg_{self.clip_id:04d}_raw_{int(time.time())}.wav"
             out_path = self.dub_dir / out_name
-            api_base = str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
+            api_base = normalize_voicestudio_api_base(
+                str(self.config.get("remote_api_base", DEFAULT_API_BASE) or DEFAULT_API_BASE)
+            )
             voice = str(self.config.get("dub_preset_voice", "") or "")
-            if not is_voicestudio_available(api_base):
-                raise RuntimeError(f"VoiceStudio chưa sẵn sàng tại {api_base}")
+            ensure_voicestudio_ready(api_base)
             if not voice:
                 voices = list_preset_voices(api_base)
                 voice = voices[0] if voices else ""
@@ -445,16 +636,74 @@ class RegenerateVoiceWorker(QObject):
                 preset_voice=voice,
                 remote_api_base=api_base,
             )
+            key = tts_cache_key(text, "preset", voice, api_base)
+            write_tts_key(out_path, key)
+            canonical = tts_raw_path(self.dub_dir, key)
+            if canonical != out_path:
+                temp_wav = canonical.with_suffix(".wav.part")
+                try:
+                    tts_key_path(canonical).unlink(missing_ok=True)
+                    shutil.copy2(out_path, temp_wav)
+                    os.replace(temp_wav, canonical)
+                    write_tts_key(canonical, key)
+                except OSError:
+                    temp_wav.unlink(missing_ok=True)
             dur_ms = max(40, int(round(probe_duration(out_path) * 1000.0)))
-            self.done.emit(self.clip_id, out_name, dur_ms)
+            self.done.emit(self.clip_id, out_name, dur_ms, text)
         except Exception as exc:
             self.failed.emit(str(exc))
+
+
+class RedetectWorker(QObject):
+    """Y2: nhận dạng lại một khoảng audio (Whisper) rồi dịch, không chặn giao diện."""
+
+    done = Signal(list)  # các câu đã dịch, mốc = giây audio gốc (rỗng nếu không nghe thấy gì)
+    failed = Signal(str)
+    progress = Signal(str)
+
+    def __init__(self, audio: Path, start_s: float, end_s: float, label: str = "") -> None:
+        super().__init__()
+        self.audio = audio
+        self.start_s = start_s
+        self.end_s = end_s
+        self.label = label  # Y3: engine dịch + Whisper đang dùng, chỉ để hiện cho người dùng
+
+    def start(self) -> None:
+        threading.Thread(target=self._run, name="timeline-redetect", daemon=True).start()
+
+    def _run(self) -> None:
+        try:
+            # nạp muộn: whisper/torch nặng, chỉ cần khi người dùng bấm nút
+            from ..modules.transcription.translator import translate
+            from ..modules.transcription.whisper_engine import transcribe_range
+            from ..utils.segment_filter import drop_junk_segments
+
+            segments = transcribe_range(self.audio, self.start_s, self.end_s, self.progress.emit)
+            segments, _dropped = drop_junk_segments(segments)
+            if not segments:
+                self.done.emit([])
+                return
+            via = f" bằng {self.label}" if self.label else ""
+            self.progress.emit(f"Đang dịch {len(segments)} câu vừa nhận dạng{via}…")
+            self.done.emit(list(translate(segments, self.progress.emit)))
+        except Exception as exc:
+            logger.exception("Nhận diện lại khoảng lỗi")
+            self.failed.emit(str(exc))
+
+
+def _set_text_if_changed(box, text: str) -> None:
+    """setPlainText đưa con trỏ về đầu, nên không ghi lại khi ô đã đúng nội dung (đang gõ)."""
+    if box.toPlainText() != text:
+        box.setPlainText(text)
 
 
 class TimelineEditor(QWidget):
     """Multi-track timeline editor mounted by StudioWindow."""
 
     statusChanged = Signal(str)
+    logMessage = Signal(str)  # Y3c: dòng cho tab Nhật ký của cửa sổ chính
+    subtitleStyleEdited = Signal(int, int)  # (cỡ chữ, lề lên/xuống) do người dùng chỉnh ở tab này
+    burnSubEdited = Signal(bool)  # người dùng bật/tắt ghi sub vào video ở tab này
 
     def __init__(self, config: dict, parent=None) -> None:
         super().__init__(parent)
@@ -463,6 +712,7 @@ class TimelineEditor(QWidget):
         self.path: Optional[Path] = None
         self.output_dir: Optional[Path] = None
         self.video: Optional[Path] = None
+        self._video_plan: VideoPlan = VideoPlan(None, 1.0, False)  # Z4: hình thật sự phát/chuẩn bị + tốc độ
         self.duration_ms: int = 10_000
         self.commands = CommandStack()
         self.commands.on_change = self._on_command_stack_changed
@@ -472,9 +722,26 @@ class TimelineEditor(QWidget):
         self._prep_worker: Optional[MediaPrepWorker] = None
         self._export_worker: Optional[ExportWorker] = None
         self._regen_worker: Optional[RegenerateVoiceWorker] = None
+        self._regen_sub_id: Optional[int] = None  # Y1: đang tạo giọng cho phụ đề CHƯA có clip
+        self._redetect_worker: Optional[RedetectWorker] = None  # Y2: đang nhận diện lại một khoảng
+        # Y3: do cửa sổ chính gắn; trả (lỗi, nhãn) sau khi áp ô AI/Whisper đang chọn. None = dùng cấu hình sẵn có.
+        self.settings_provider: Optional[Callable[[], tuple[Optional[str], str]]] = None
+        self._redetect_auto_voice = False  # Y2d: tạo giọng luôn cho sub mới sau khi nhận diện
+        self._voice_queue: list[int] = []  # Y2d: phụ đề chờ tạo giọng (tuần tự, mỗi lần một cái)
+        self._voice_batch_total = 0
+        self._voice_batch_made = 0
+        self._redetect_job: tuple[int, int, tuple[float, float, float]] | None = None  # (từ ms, đến ms, mốc timeline)
         self._inspector_guard = False
+        self._style_guard = False  # chặn phát lại subtitleStyleEdited khi giá trị đến từ bên ngoài
         self._dirty = False
+        # U6d: bản timeline dở (đang tạo giọng) chỉ để xem + nghe thử, không ghi file.
+        self._read_only = False  # đang mở bản dở: không ghi vào file đó, không Xuất
+        self._live_base: dict = {}  # bản dở đúng như lượt lồng tiếng ghi, để tính chỉnh sửa
+        self._subs_open = False  # U11: preview without voices and before the lock point -> subtitles editable
+        self._app_sections: list[QWidget] = []
         self._render_meta: dict[str, Any] = {}
+        # Kích thước video GỐC đo từ file lúc mở project; khác với khung proxy 480p đang phát.
+        self._probed_video_dims: tuple[int, int] | None = None
         self._sub_font_name = str(config.get("subtitle_font_name", "Arial") or "Arial")
         self._sub_font_scale = float(config.get("subtitle_font_scale", 1.0) or 1.0)
         self._sub_font_size = int(config.get("subtitle_font_size", 0) or 0)
@@ -498,7 +765,7 @@ class TimelineEditor(QWidget):
         # Header bar
         header = QHBoxLayout()
         header.setSpacing(8)
-        title = QLabel("Chỉnh lồng tiếng · Timeline")
+        title = QLabel("Biên tập video · Timeline")
         title.setObjectName("sectionTitle")
         header.addWidget(title)
         header.addStretch()
@@ -511,6 +778,7 @@ class TimelineEditor(QWidget):
         for label, slot, obj, name in (
             ("Tải", self._on_load_clicked, "secondaryButton", "Tải timeline"),
             ("Auto-fit", self.autofit_all, "secondaryButton", "Auto-fit toàn bộ clip"),
+            ("Dồn giọng", self.pack_voices_left, "secondaryButton", "Dồn các giọng phía sau clip đang chọn về bên trái"),
             ("Lưu", self.save, "secondaryButton", "Lưu timeline"),
             ("Xuất", self.export, "primaryButton", "Xuất video lồng tiếng"),
         ):
@@ -607,6 +875,8 @@ class TimelineEditor(QWidget):
             ("Hoàn tác", self.undo, "Hoàn tác", "Hoàn tác (Ctrl+Z)"),
             ("Làm lại", self.redo, "Làm lại", "Làm lại (Ctrl+Y)"),
             ("+M", self.add_marker, "Thêm marker", "Thêm marker tại playhead (M)"),
+            ("Thêm sub", self.add_subtitle_at_playhead, "Thêm phụ đề tại playhead", "Thêm phụ đề mới tại playhead (để sửa tay chỗ sót sub)"),
+            ("Nhận diện lại", self.open_redetect_dialog, "Nhận diện lại một khoảng", "Nhận diện + dịch lại chỗ sót phụ đề. Mẹo: giữ Shift và kéo trên thước thời gian để chọn khoảng trước"),
         ):
             b = QPushButton(lbl)
             b.setObjectName("secondaryButton")
@@ -615,7 +885,11 @@ class TimelineEditor(QWidget):
             b.setToolTip(tip)
             b.clicked.connect(slot)
             transport.addWidget(b)
-            if lbl == "Hoàn tác":
+            if lbl == "Thêm sub":
+                self.add_sub_btn = b
+            elif lbl == "Nhận diện lại":
+                self.redetect_btn = b
+            elif lbl == "Hoàn tác":
                 self.undo_btn = b
             elif lbl == "Làm lại":
                 self.redo_btn = b
@@ -632,12 +906,13 @@ class TimelineEditor(QWidget):
         mix_bar.setSpacing(6)
         chk_qss = "QCheckBox { font-size:11px; spacing:5px; } QCheckBox::indicator { width:16px; height:16px; border-radius:5px; }"
         self.snap_chk = QCheckBox("Snap")
-        self.snap_chk.setChecked(True)
+        self.snap_chk.setChecked(bool(self.config.get("timeline_snap", True)))
         self.snap_chk.setStyleSheet(chk_qss)
         self.snap_chk.toggled.connect(lambda v: setattr(self.canvas, "snap_enabled", v))
         mix_bar.addWidget(self.snap_chk)
 
         self.ripple_chk = QCheckBox("Ripple")
+        self.ripple_chk.setChecked(bool(self.config.get("timeline_ripple", False)))
         self.ripple_chk.setStyleSheet(chk_qss)
         mix_bar.addWidget(self.ripple_chk)
 
@@ -693,6 +968,34 @@ class TimelineEditor(QWidget):
         self.a2_vol.setToolTip("Âm lượng giọng lồng tiếng (A2)")
         self.a2_vol.valueChanged.connect(self._on_mix_changed)
         mix_bar.addWidget(self.a2_vol)
+
+        vspeed_lbl = QLabel("Tốc độ video")
+        vspeed_lbl.setStyleSheet("font-size:11px; font-weight:600;")
+        mix_bar.addWidget(vspeed_lbl)
+        self.video_speed_spin = QDoubleSpinBox()
+        self.video_speed_spin.setRange(0.5, 4.0)
+        self.video_speed_spin.setSingleStep(0.05)
+        self.video_speed_spin.setDecimals(2)
+        self.video_speed_spin.setValue(1.0)
+        self.video_speed_spin.setSuffix("x")
+        self.video_speed_spin.setKeyboardTracking(False)
+        self.video_speed_spin.setFixedWidth(96)
+        # STYLESHEET toàn app đặt padding ngang tới 44px khiến QLineEdit bên trong co về 0px ở ô hẹp.
+        self.video_speed_spin.setStyleSheet(
+            "QDoubleSpinBox { min-height:18px; padding:2px 24px 2px 8px; border-radius:10px; font-size:11px; font-weight:600; }"
+            "QDoubleSpinBox:focus { padding:1px 23px 1px 7px; }"
+            "QDoubleSpinBox::up-button, QDoubleSpinBox::down-button { width:20px; margin:1px 2px 1px 0; }"
+        )
+        self.video_speed_spin.setAccessibleName("Tốc độ video")
+        self.video_speed_spin.setToolTip(
+            "Tốc độ cả video (hình + giọng gốc + nhạc nền đổi theo). Giọng lồng tiếng và phụ đề giữ nguyên vị trí."
+        )
+        self.video_speed_spin.valueChanged.connect(self._on_video_speed_changed)
+        mix_bar.addWidget(self.video_speed_spin)
+        self._video_speed_timer = QTimer(self)  # dồn nhiều lần bấm mũi tên thành MỘT lần dựng lại hình/stem
+        self._video_speed_timer.setSingleShot(True)
+        self._video_speed_timer.setInterval(500)
+        self._video_speed_timer.timeout.connect(self._apply_video_speed)
         center_l.addLayout(mix_bar)
         top_split.addWidget(center_box)
 
@@ -774,7 +1077,7 @@ class TimelineEditor(QWidget):
 
         self.show_sub_chk = QCheckBox("Hiện phụ đề")
         self.show_sub_chk.setAccessibleName("Hiện phụ đề trên video")
-        self.show_sub_chk.setChecked(True)
+        self.show_sub_chk.setChecked(bool(self.config.get("timeline_show_sub", True)))
         self.show_sub_chk.toggled.connect(lambda _v: self._update_sub_overlay(self.playback.playhead_ms))
 
         form.addRow("Bắt đầu (s)", self.start_spin)
@@ -808,7 +1111,95 @@ class TimelineEditor(QWidget):
         sub_form.addRow("Bắt đầu (s)", self.sub_start_spin)
         sub_form.addRow("Kết thúc (s)", self.sub_end_spin)
         sub_form.addRow("", self.show_sub_chk)
+
+        # Kiểu hiển thị sub Việt (chung cho cả video, không phải dữ liệu của từng dòng): chỉ lên/xuống + cỡ chữ.
+        # Dùng chung khóa config với cửa sổ xem vùng che (subtitle_margin_px / subtitle_font_size).
+        self.sub_margin_spin = QSpinBox()
+        self.sub_margin_spin.setRange(-240, 240)
+        self.sub_margin_spin.setSingleStep(4)
+        self.sub_margin_spin.setSuffix(" px")
+        self.sub_margin_spin.setValue(self._sub_margin_px)
+        self.sub_margin_spin.setAccessibleName("Nâng phụ đề Việt lên (px), số âm là hạ xuống")
+        self.sub_margin_spin.setToolTip("Số dương: nâng sub lên; số âm: hạ xuống; 0: vị trí mặc định. Cùng giá trị với ô 'Lệch vị trí phụ đề' ở cửa sổ xem vùng che.")
+        self.sub_margin_spin.valueChanged.connect(self._on_sub_style_changed)
+
+        self.sub_fontsize_spin = QSpinBox()
+        self.sub_fontsize_spin.setRange(0, 96)
+        self.sub_fontsize_spin.setSpecialValueText("Tự động")
+        self.sub_fontsize_spin.setValue(self._sub_font_size)
+        self.sub_fontsize_spin.setAccessibleName("Cỡ chữ phụ đề Việt (0 là tự động)")
+        self.sub_fontsize_spin.setToolTip("0 = tự động theo độ phân giải video. Cùng giá trị với ô 'Cỡ chữ' ở cửa sổ xem vùng che.")
+        self.sub_fontsize_spin.valueChanged.connect(self._on_sub_style_changed)
+
+        self.sub_style_reset_btn = QPushButton("Đặt lại vị trí && cỡ chữ")
+        self.sub_style_reset_btn.setAccessibleName("Đặt lại vị trí và cỡ chữ phụ đề")
+        self.sub_style_reset_btn.clicked.connect(self._reset_sub_style)
+
+        sub_form.addRow("Nâng sub lên", self.sub_margin_spin)
+        sub_form.addRow("Cỡ chữ", self.sub_fontsize_spin)
+        sub_form.addRow("", self.sub_style_reset_btn)
+        self.burn_sub_check = QCheckBox("Ghi phụ đề Việt vào video xuất")
+        self.burn_sub_check.setChecked(bool(self.config.get("burn_sub", False)))
+        self.burn_sub_check.setToolTip("Tắt: video xuất không có chữ, chỉnh vị trí/cỡ sub không ảnh hưởng file video.")
+        self.burn_sub_check.toggled.connect(self._on_burn_sub_toggled)
+        sub_form.addRow(self.burn_sub_check)
+        self.real_frame_btn = QPushButton("Khung thật")
+        self.real_frame_btn.setToolTip("Dựng khung tại vị trí đang dừng bằng FFmpeg, đúng như video xuất.")
+        self.real_frame_btn.clicked.connect(self.show_real_frame)
+        sub_form.addRow(self.real_frame_btn)
+        self._real_frame_dialog: Optional[QDialog] = None
+        self._real_frame_label: Optional[QLabel] = None
+        self._export_verify_ms = 0
+        self._export_summary = "Đã xuất"
         insp_l.addLayout(sub_form)
+
+        # Vùng che sub gốc (U5e-2): chỉ chỉnh được khi video nền CHƯA che (sẽ che lúc Xuất).
+        # Chỉ bấm "Áp dụng" mới ghi render_meta.json, không ghi theo từng lần gõ.
+        self.cover_group = QGroupBox("Vùng che sub gốc (che lúc Xuất)")
+        cover_form = QFormLayout(self.cover_group)
+        cover_form.setSpacing(6)
+        self.cover_mode_combo = QComboBox()
+        for label, mode in (("Làm mờ", "blur"), ("Bôi đen", "blackbar"), ("Không che", "none")):
+            self.cover_mode_combo.addItem(label, mode)
+        self.cover_mode_combo.setAccessibleName("Kiểu che sub gốc")
+        self.cover_bottom_spin = self._make_percent_spin("Dải che: cách đáy video (%)")
+        self.cover_height_spin = self._make_percent_spin("Dải che: độ cao (%)")
+        self.cover_box_chk = QCheckBox("Ô đen che logo ở mép trên")
+        self.cover_box_left_spin = self._make_percent_spin("Ô đen: cách mép trái (%)")
+        self.cover_box_width_spin = self._make_percent_spin("Ô đen: độ rộng (%)")
+        self.cover_box_height_spin = self._make_percent_spin("Ô đen: độ cao (%)")
+        self.cover_box_text_edit = QLineEdit()
+        self.cover_box_text_edit.setAccessibleName("Chữ trên ô đen")
+        self.cover_apply_btn = QPushButton("Áp dụng vùng che")
+        self.cover_apply_btn.setToolTip("Lưu vùng che; video chỉ được che thật khi bấm Xuất. Bấm 'Khung thật' để xem trước.")
+        self.cover_apply_btn.clicked.connect(self._apply_cover_edit)
+        # U9: đổi ô nào cũng cập nhật khung xem và lưu sau một nhịp ngắn, không bắt bấm nút.
+        self._cover_guard = False
+        self._cover_blur_power: int | None = None
+        self._cover_timer = QTimer(self)
+        self._cover_timer.setSingleShot(True)
+        self._cover_timer.setInterval(300)
+        self._cover_timer.timeout.connect(self._flush_cover_edit)
+        for signal in (self.cover_mode_combo.currentIndexChanged, self.cover_bottom_spin.valueChanged,
+                       self.cover_height_spin.valueChanged, self.cover_box_chk.toggled,
+                       self.cover_box_left_spin.valueChanged, self.cover_box_width_spin.valueChanged,
+                       self.cover_box_height_spin.valueChanged, self.cover_box_text_edit.textChanged):
+            signal.connect(lambda *_: self._schedule_cover_edit())
+        self.cover_note = QLabel("Tải timeline để chỉnh vùng che.")
+        self.cover_note.setObjectName("muted")
+        self.cover_note.setWordWrap(True)
+        cover_form.addRow("Kiểu che", self.cover_mode_combo)
+        cover_form.addRow("Cách đáy", self.cover_bottom_spin)
+        cover_form.addRow("Độ cao dải", self.cover_height_spin)
+        cover_form.addRow(self.cover_box_chk)
+        cover_form.addRow("Ô đen: trái", self.cover_box_left_spin)
+        cover_form.addRow("Ô đen: rộng", self.cover_box_width_spin)
+        cover_form.addRow("Ô đen: cao", self.cover_box_height_spin)
+        cover_form.addRow("Chữ trên ô", self.cover_box_text_edit)
+        cover_form.addRow(self.cover_apply_btn)
+        cover_form.addRow(self.cover_note)
+        self.cover_group.setEnabled(False)
+        insp_l.addWidget(self.cover_group)
 
         self.sub_text_edit = QPlainTextEdit()
         self.sub_text_edit.setFixedHeight(64)
@@ -821,6 +1212,7 @@ class TimelineEditor(QWidget):
         )
         self.sub_text_edit.textChanged.connect(self._on_sub_inspector_changed)
         insp_l.addWidget(self.sub_text_edit)
+        self._insp_layout = insp_l
         insp_l.addStretch()
         self.insp_scroll.setWidget(insp_body)
         insp_body.setAutoFillBackground(False)  # setWidget() tự bật nền đục
@@ -835,6 +1227,7 @@ class TimelineEditor(QWidget):
         bottom_l.setSpacing(4)
 
         self.canvas = TimelineCanvas()
+        self.canvas.snap_enabled = self.snap_chk.isChecked()
         self.canvas.setAccessibleName("Canvas timeline đa track")
         bottom_l.addWidget(self.canvas, 1)
 
@@ -869,6 +1262,7 @@ class TimelineEditor(QWidget):
         self.canvas.selectionChanged.connect(self._on_canvas_selection)
         self.canvas.subSelectionChanged.connect(self._on_canvas_sub_selection)
         self.canvas.playheadScrubbed.connect(self._on_canvas_scrub)
+        self.canvas.rangeSelected.connect(self._on_canvas_range)
         self.canvas.zoomChanged.connect(self._sync_zoom_controls)
         self.canvas.scrollRequested.connect(self._sync_scrollbar)
         self.canvas.clipsMoveCommitted.connect(self._commit_move)
@@ -882,6 +1276,11 @@ class TimelineEditor(QWidget):
         self.playback.stateChanged.connect(lambda playing: self.play_btn.setText("Tạm dừng" if playing else "Phát"))
 
         self._on_command_stack_changed()
+
+    def add_inspector_section(self, widget: QWidget) -> None:
+        """Thêm một nhóm thiết lập do cửa sổ chính quản lý vào cuối cột bên phải."""
+        self._insp_layout.insertWidget(self._insp_layout.count() - 1, widget)
+        self._app_sections.append(widget)
 
     def _bind_shortcuts(self) -> None:
         bindings = (
@@ -909,16 +1308,53 @@ class TimelineEditor(QWidget):
         self.status.setText(text)
         self.statusChanged.emit(text)
 
+    def _log_redetect(self, text: str, level: str = "INFO") -> None:
+        """Y3c: ghi 'Nhận diện lại' vào Nhật ký (giao diện) và logger để biết AI/model/Whisper nào đã chạy."""
+        line = f"[{level}] Nhận diện lại: {text}"
+        getattr(logger, "error" if level == "ERROR" else "info")(line)
+        self.logMessage.emit(line)
+
+    def _on_redetect_progress(self, text: str) -> None:
+        self._set_status(text)
+        self._log_redetect(text)
+
+    def _store_live_edits(self) -> None:
+        """Bản dở: lưu NGAY chỉnh sửa ra file riêng (bản dở mới có thể tới bất kỳ lúc nào)."""
+        if not self.project or not self.output_dir:
+            return
+        try:
+            save_edits(self.output_dir, diff_edits(self._live_base, self.project.to_dict()))
+        except OSError as exc:
+            logger.warning("Không lưu được chỉnh sửa trong %s", self.output_dir, exc_info=True)
+            self._set_status(f"Không lưu được chỉnh sửa: {exc}")
+
     def _mark_dirty(self) -> None:
+        if self._read_only:
+            self._store_live_edits()
+            return
         self._dirty = True
         self._autosave_timer.start()
         self._set_status("Chưa lưu…")
 
     def _autosave(self) -> None:
-        if self._dirty and self.project and self.path:
+        if self._dirty and self.project and self.path and not self._read_only:
             save_project(self.project, self.path)
             self._dirty = False
             self._set_status("Auto saved")
+
+    def flush_pending(self) -> None:
+        """Ghi NGAY mọi chỉnh sửa còn chờ timer (autosave 1,2s, vùng che 0,3s); gọi khi đóng app."""
+        if self._cover_timer.isActive():
+            self._flush_cover_edit()
+        self._autosave_timer.stop()
+        if self._dirty and self.project and self.path and not self._read_only:
+            try:
+                save_project(self.project, self.path)
+            except OSError as exc:
+                logger.warning("Không lưu được timeline khi đóng: %s", self.path, exc_info=True)
+                self._set_status(f"Không lưu được chỉnh sửa: {exc}")
+                return
+            self._dirty = False
 
     def _on_command_stack_changed(self) -> None:
         self.undo_btn.setEnabled(self.commands.can_undo)
@@ -929,6 +1365,58 @@ class TimelineEditor(QWidget):
     def load(self) -> None:
         """Load the latest timeline (silent on failure: also called on tab switch)."""
         self._load(notify=False)
+
+    def load_after_processing(self, output_dir: str) -> bool:
+        """Nạp timeline mà lượt xử lý vừa tạo; trả False nếu lượt đó không tạo timeline."""
+        target, save_first = plan_timeline_reload(output_dir, self.path)
+        if target is None:
+            return False
+        self._autosave_timer.stop()
+        if save_first and self._dirty and self.project and not self._read_only:
+            try:
+                save_project(self.project, self.path)
+            except OSError:
+                logger.warning("Không lưu được timeline đang mở: %s", self.path, exc_info=True)
+        self._dirty = False
+        self.playback.pause()
+        self.load_path(target)
+        return True
+
+    def on_partial_timeline(self, path: str, done: int, total: int) -> None:
+        """Có bản timeline dở mới (đang tạo giọng): nạp để xem + nghe thử.
+
+        Lượt xử lý đang chạy là việc người dùng vừa yêu cầu nên nó thay timeline đang mở (giống
+        ``load_after_processing``): chỉnh sửa chưa lưu của timeline cũ được lưu vào đúng file cũ trước.
+        Không nạp lại khi đang phát (sẽ ngắt tiếng); lần báo kế tiếp sẽ bắt kịp.
+        """
+        target = Path(path)
+        if not target.exists():
+            return
+        if not self.playback.playing and not self.canvas.is_dragging:
+            position = int(self.playback.playhead_ms)
+            same_run = self._read_only and self.path is not None and Path(self.path) == target
+            selected = set(self.canvas.selected_ids) if same_run else set()
+            self._autosave_timer.stop()
+            # Cùng thư mục = chính timeline mà lượt này đang ghi lại: bản trong bộ nhớ đã cũ, lưu sẽ đè kết quả mới.
+            same_folder = self.path is not None and Path(self.path).resolve().parent == target.resolve().parent
+            if self._dirty and self.project and self.path and not self._read_only and not same_folder:
+                try:
+                    save_project(self.project, self.path)
+                except OSError:
+                    logger.warning("Không lưu được timeline đang mở: %s", self.path, exc_info=True)
+            self._dirty = False
+            self.load_path(target)
+            if self.project is not None:
+                self.playback.seek(min(position, self.duration_ms))
+                kept = [cid for cid in selected if self.project.dub_track.clip_by_id(cid)]
+                if kept:
+                    self.canvas.selected_ids = set(kept)
+                    self._populate_inspector(self.project.dub_track.clip_by_id(kept[0]))
+        if self._read_only and self._subs_open:
+            self._set_status("Đang xử lý · sửa được phụ đề; chỉnh sửa áp dụng khi chạy tới bước xuất SRT")
+        elif self._read_only:
+            self._set_status(f"Đang tạo giọng {done}/{total} · chỉnh được câu đã có giọng" if done
+                             else "Đang xử lý · xem trước video và phụ đề, chưa chỉnh được")
 
     def _on_load_clicked(self) -> None:
         """Handler of the "Tải" button: same as load() but tells the user why it failed."""
@@ -952,32 +1440,69 @@ class TimelineEditor(QWidget):
             QMessageBox.information(self, "Chưa có timeline lồng tiếng", message)
 
     def load_path(self, path: Path) -> None:
+        if self._cover_timer.isActive():  # còn chỉnh vùng che chưa lưu của project đang mở
+            self._flush_cover_edit()
         try:
             if self._prep_worker:
                 self._prep_worker.cancel()
             project, migrated = load_project(path, backup_v1=True)
+            read_only = path.name == PARTIAL_FILENAME
+            live_base: dict = {}
+            locked_subs: set[int] = set()
+            edits = load_edits(path.parent)
+            subs_open = read_only and subtitle_edits_open(path.parent, bool(project.dub_track.clips))
+            if read_only:
+                live_base = project.to_dict()
+                if not subs_open:  # U11: bản xem trước thì phụ đề sửa được; có giọng/đã khoá thì khoá phụ đề chưa có giọng
+                    locked_subs = {s.id for s in project.subtitles if s.clip_id is None}
+                if edits:
+                    project = Project.from_dict(apply_edits(live_base, edits))
+                project.dub_track.id_floor = 1_000_000
+            elif edits and path.name == TIMELINE_FILENAME and not (path.parent / PARTIAL_FILENAME).exists():
+                # Lượt lồng tiếng đã xong: nhập nốt chỉnh sửa vào bản thật rồi bỏ file chỉnh sửa.
+                project = Project.from_dict(apply_edits(project.to_dict(), edits))
+                save_project(project, path)
+                (path.parent / EDITS_FILENAME).unlink(missing_ok=True)
             self.project = project
             self.path = path
+            self._read_only = read_only
+            self._live_base = live_base
+            self._subs_open = subs_open
+            self.canvas.locked_sub_ids = locked_subs
+            self.commands.guard = (
+                (lambda: [s.to_dict() for s in project.subtitles if s.id in locked_subs]) if locked_subs else None
+            )
             self.output_dir = path.parent
             self.video = self.output_dir / project.video if project.video else None
-            video_dur_ms = int(round(probe_duration(self.video) * 1000)) if self.video and self.video.exists() else 0
+            # Z4: có chỉnh tốc độ tay -> phát/chuẩn bị `video_goc.*` ở tốc độ đó (video nền đã nướng tốc độ cũ).
+            self._video_plan = plan_video_source(self.output_dir, self.video, project.video_speed)
+            play_video = self._video_plan.path
+            video_dur_ms = int(round(probe_duration(play_video) * 1000)) if play_video and play_video.exists() else 0
+            if self._video_plan.overridden:
+                video_dur_ms = timeline_duration_ms(video_dur_ms, self._video_plan.speed)
             self.duration_ms = project.duration_ms(video_dur_ms)
             self.commands.clear()
             self._dirty = False
 
             self._render_meta = load_render_meta(str(self.output_dir))
+            self._probed_video_dims = None
             self.video_widget.clear_frame()
-            if self.video and self.video.exists():
+            if play_video and play_video.exists():
                 try:
-                    vw, vh = get_dims(self.video)
+                    vw, vh = get_dims(play_video)
+                    self._probed_video_dims = (vw, vh)
                     self.video_widget.set_video_dimensions(vw, vh)
                 except Exception:
                     pass
-            elif self._render_meta.get("video_w") and self._render_meta.get("video_h"):
-                self.video_widget.set_video_dimensions(
-                    int(self._render_meta["video_w"]),
-                    int(self._render_meta["video_h"]),
-                )
+            else:
+                meta_size = resolve_source_video_size(self._render_meta, None)
+                if meta_size:
+                    self.video_widget.set_video_dimensions(*meta_size)
+            self.video_widget.set_cover_regions(
+                cover_preview_regions(self._render_meta, self._probed_video_dims), self._probed_video_dims or (0, 0),
+                str(self._render_meta.get("top_box_text") or ""),
+            )
+            self._sync_cover_form()
 
             vocals_wav = self.output_dir / "audio_giong_noi.wav"
             music_wav = self.output_dir / "audio_nhac_nen.wav"
@@ -996,7 +1521,10 @@ class TimelineEditor(QWidget):
             self.ducking_chk.setChecked(project.ducking)
             self.track_mute_chk.setChecked(project.dub_track.mute)
             self.track_solo_chk.setChecked(project.dub_track.solo)
+            self.video_speed_spin.setValue(resolve_video_speed(project.video_speed, self._render_meta))
             self._inspector_guard = False
+            self._video_speed_timer.stop()
+            self._refresh_video_speed_enabled()
 
             cache_dir = self.output_dir / "_timeline_cache"
             dub_dir = self.output_dir / "dub_segments"
@@ -1007,8 +1535,9 @@ class TimelineEditor(QWidget):
                 sample_rate=self.playback.sample_rate,
                 channels=self.playback.channels,
             )
-            initial_video = get_cached_proxy_path(self.video, cache_dir) or self.video
-            self.playback.load_media(initial_video, self.mixer, self.duration_ms)
+            initial_video = get_cached_proxy_path(play_video, cache_dir) or play_video
+            self.playback.load_media(initial_video, self.mixer, self.duration_ms, self._video_plan.speed)
+            self.canvas.clear_range()  # vùng chọn thuộc timeline cũ
             self.canvas.set_project(project, self.duration_ms)
             self._sync_zoom_controls(self.canvas.zoom)
             self._refresh_clip_list()
@@ -1025,24 +1554,92 @@ class TimelineEditor(QWidget):
             self._update_sub_overlay(self.playback.playhead_ms)
 
             note = " (đã migrate v1→v2 & sao lưu .bak)" if migrated else ""
-            self._set_status(f"Đã tải {len(clips)} clip{note}")
+            self._apply_read_only_state()
+            if self._subs_open:
+                self._set_status("Bản xem trước · sửa được phụ đề; lồng tiếng sẽ dùng bản đã sửa")
+            elif self._read_only:
+                self._set_status(f"Bản đang tạo giọng · chỉnh được {len(clips)} câu đã có giọng")
+            else:
+                self._set_status(f"Đã tải {len(clips)} clip{note}")
 
-            raw_names = [c.raw_audio for c in clips if c.raw_audio]
-            self._prep_worker = MediaPrepWorker(
-                self.video or Path(""),
-                dub_dir,
-                cache_dir,
-                raw_names,
-                need_scenes=not bool(project.scene_cuts),
-                vocals_path=vocals_wav,
-                music_path=music_wav,
-            )
-            self._prep_worker.status.connect(self._set_status)
-            self._prep_worker.ready.connect(self._on_media_ready)
-            self._prep_worker.scenesReady.connect(self._on_scenes_ready)
-            self._prep_worker.start()
+            self._start_prep_worker()
         except Exception as exc:
             self._set_status(f"Lỗi tải: {exc}")
+
+    def _start_prep_worker(self, need_scenes: bool | None = None) -> None:
+        """Chuẩn bị proxy/sóng/stem cho ``self._video_plan`` (dùng khi nạp và khi đổi tốc độ video)."""
+        project, out = self.project, self.output_dir
+        if project is None or out is None:
+            return
+        plan = self._video_plan
+        raw_names = [c.raw_audio for c in project.dub_track.clips if c.raw_audio]
+        self._prep_worker = MediaPrepWorker(
+            plan.path or Path(""),
+            out / "dub_segments",
+            out / "_timeline_cache",
+            raw_names,
+            need_scenes=(not bool(project.scene_cuts)) if need_scenes is None else need_scenes,
+            vocals_path=out / "audio_giong_noi.wav",
+            music_path=out / "audio_nhac_nen.wav",
+            # Thiếu video_goc thì không co giãn stem (hình giữ nguyên) để âm thanh không lệch hình.
+            video_speed=project.video_speed if plan.overridden else None,
+            scene_speed=plan.speed,
+        )
+        self._prep_worker.status.connect(self._set_status)
+        self._prep_worker.ready.connect(self._on_media_ready)
+        self._prep_worker.scenesReady.connect(self._on_scenes_ready)
+        self._prep_worker.start()
+
+    def _refresh_video_speed_enabled(self) -> None:
+        """Bật/tắt ô tốc độ video theo điều kiện dựng lại từ video gốc (xem ``speed_control_state``)."""
+        enabled, reason = speed_control_state(
+            find_original_video(self.output_dir) is not None,
+            cover_at_export_enabled(self._render_meta),
+        )
+        self.video_speed_spin.setEnabled(enabled)
+        self.video_speed_spin.setToolTip(
+            "Tốc độ cả video (hình + giọng gốc + nhạc nền đổi theo). Giọng lồng tiếng và phụ đề giữ nguyên vị trí."
+            if enabled
+            else reason
+        )
+
+    def _on_video_speed_changed(self, value: float) -> None:
+        if self._inspector_guard or not self.project:
+            return
+        self.project.video_speed = clamp_video_speed(value)
+        self._mark_dirty()  # bản dở/xem trước: lưu chênh lệch ra file riêng (live_edits)
+        self._video_speed_timer.start()
+
+    def _apply_video_speed(self) -> None:
+        """Dựng lại hình + stem theo ``project.video_speed`` mà KHÔNG nạp lại file (giữ undo, chọn, vị trí)."""
+        project, out = self.project, self.output_dir
+        if project is None or out is None or self.mixer is None:
+            return
+        if self._prep_worker is not None:
+            self._prep_worker.cancel()
+        position = int(self.playback.playhead_ms)
+        self.playback.pause()
+        plan = plan_video_source(out, self.video, project.video_speed)
+        self._video_plan = plan
+        play_video = plan.path
+        video_dur_ms = int(round(probe_duration(play_video) * 1000)) if play_video and play_video.exists() else 0
+        if plan.overridden:
+            video_dur_ms = timeline_duration_ms(video_dur_ms, plan.speed)
+        self.duration_ms = project.duration_ms(video_dur_ms)
+        project.scene_cuts = []  # mốc cắt cảnh cũ ở trục thời gian của tốc độ trước: tính lại
+        self.canvas.a1_peaks = None
+        self.mixer.source_audio = None  # tới khi stem co giãn xong, tránh phát giọng gốc lệch tốc độ
+        self.mixer.music_audio = None
+        cache_dir = out / "_timeline_cache"
+        initial_video = get_cached_proxy_path(play_video, cache_dir) or play_video
+        self.playback.load_media(initial_video, self.mixer, self.duration_ms, plan.speed)
+        self.canvas.set_project(project, self.duration_ms)
+        self.playback.seek(min(position, self.duration_ms))
+        self._update_sub_overlay(self.playback.playhead_ms)
+        if plan.reason == "missing_original":
+            self._set_status("Không có video_goc.*: giữ nguyên hình, không đổi tốc độ được")
+        self._start_prep_worker(need_scenes=True)
+        self.canvas.update()
 
     def _on_media_ready(self, payload: dict[str, Any]) -> None:
         if not self.project:
@@ -1052,7 +1649,7 @@ class TimelineEditor(QWidget):
         cuts = payload.get("scene_cuts") or []
         if cuts and not self.project.scene_cuts:
             self.project.scene_cuts = cuts
-            if self.path:
+            if self.path and not self._read_only:
                 save_project(self.project, self.path)
         if self.mixer is not None:
             self.mixer.source_audio = payload.get("a1_mm")
@@ -1066,7 +1663,7 @@ class TimelineEditor(QWidget):
             and self.playback.current_source != Path(proxy).resolve()
         ):
             cur_pos = self.playback.playhead_ms
-            self.playback.load_media(proxy, self.mixer, self.duration_ms)
+            self.playback.load_media(proxy, self.mixer, self.duration_ms, self._video_plan.speed)
             self.playback.seek(cur_pos)
         self.canvas.update()
         self._set_status("Sẵn sàng phát đồng bộ")
@@ -1075,30 +1672,38 @@ class TimelineEditor(QWidget):
         if not self.project or not scenes or self.project.scene_cuts:
             return
         self.project.scene_cuts = scenes
-        if self.path:
+        if self.path and not self._read_only:
             save_project(self.project, self.path)
         self.canvas.update()
 
     def save(self) -> None:
         if not self.project or not self.path:
             return self._set_status("Hãy tải timeline")
+        if self._read_only:
+            self._store_live_edits()
+            return self._set_status("Đã lưu chỉnh sửa; sẽ gộp khi tạo giọng xong")
         save_project(self.project, self.path)
         self._dirty = False
         self._autosave_timer.stop()
         self._set_status("Auto saved")
 
     def export(self) -> None:
+        if self._cover_timer.isActive():
+            self._flush_cover_edit()
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới Xuất được")
         if not self.project or not self.output_dir or not self.video or not self.video.exists():
             return self._set_status("Hãy tải timeline có video nguồn")
         self.save()
         self.export_btn.setEnabled(False)
         self._set_status("Đang xuất video & SRT khớp timeline…")
         cover_meta = load_render_meta(str(self.output_dir))
+        self._export_verify_ms = pick_verify_time_ms(self.project.subtitles, int(self.playback.playhead_ms))
         self._export_worker = ExportWorker(
             self.video,
             self.output_dir,
             self.project,
-            burn_sub=bool(self.config.get("burn_sub", False)),
+            burn_sub=self.burn_sub_check.isChecked(),
             cover_meta=cover_meta,
             subtitle_font_scale=self._sub_font_scale,
             subtitle_font_size=self._sub_font_size,
@@ -1109,14 +1714,75 @@ class TimelineEditor(QWidget):
         self._export_worker.failed.connect(self._on_export_failed)
         self._export_worker.start()
 
+    def show_real_frame(self) -> None:
+        if not self.project or not self.output_dir or not self.video or not self.video.exists():
+            return self._set_status("Hãy tải timeline có video nguồn")
+        self.playback.pause()
+        ms = int(self.playback.playhead_ms)
+        self.real_frame_btn.setEnabled(False)
+        self._set_status("Đang dựng khung thật…")
+        self._real_frame_worker = RealFrameWorker(
+            self.video,
+            ms / 1000.0,
+            subtitle_at(self.project.subtitles, ms) or "",
+            self.output_dir / "_timeline_cache",
+            self.burn_sub_check.isChecked(),
+            load_render_meta(str(self.output_dir)),
+            font_scale=self._sub_font_scale,
+            font_size_override=self._sub_font_size,
+            margin_offset=self._sub_margin_px,
+        )
+        self._real_frame_worker.done.connect(self._on_real_frame_done)
+        self._real_frame_worker.failed.connect(self._on_real_frame_failed)
+        self._real_frame_worker.start()
+
+    def _on_real_frame_done(self, path: str) -> None:
+        self.real_frame_btn.setEnabled(True)
+        self._show_frame_dialog(path, "Khung thật (như video xuất)")
+        self._set_status("Đã dựng khung thật")
+
+    def _show_frame_dialog(self, path: str, title: str) -> None:
+        if self._real_frame_dialog is None:
+            self._real_frame_dialog = QDialog(self)
+            self._real_frame_label = QLabel()
+            self._real_frame_label.setAlignment(Qt.AlignCenter)
+            QVBoxLayout(self._real_frame_dialog).addWidget(self._real_frame_label)
+        self._real_frame_dialog.setWindowTitle(title)
+        pixmap = QPixmap(path)
+        self._real_frame_label.setPixmap(pixmap.scaled(960, 720, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        self._real_frame_dialog.adjustSize()
+        self._real_frame_dialog.show()
+        self._real_frame_dialog.raise_()
+
+    def _on_real_frame_failed(self, err: str) -> None:
+        self.real_frame_btn.setEnabled(True)
+        self._set_status(f"Không dựng được khung thật: {err}")
+
     def _on_export_done(self, result: dict) -> None:
-        self.export_btn.setEnabled(True)
+        self.export_btn.setEnabled(not self._read_only)
         vid = result.get("dub_video")
         srt = result.get("dub_srt")
-        self._set_status(f"Đã xuất {vid.name if vid else ''} + {srt.name if srt else ''}")
+        burned = result.get("burned_video")
+        names = " + ".join(p.name for p in (vid, srt, burned) if p)
+        self._export_summary = f"Đã xuất {names}"
+        self._set_status(self._export_summary)
+        if burned and self.output_dir:
+            self._exported_frame_worker = ExportedFrameWorker(
+                burned, self._export_verify_ms / 1000.0, self.output_dir / "_timeline_cache"
+            )
+            self._exported_frame_worker.done.connect(self._on_exported_frame_done)
+            self._exported_frame_worker.failed.connect(self._on_exported_frame_failed)
+            self._exported_frame_worker.start()
+
+    def _on_exported_frame_done(self, path: str) -> None:
+        seconds = self._export_verify_ms / 1000.0
+        self._show_frame_dialog(path, f"Khung từ file đã xuất (giây {seconds:.2f})")
+
+    def _on_exported_frame_failed(self, err: str) -> None:
+        self._set_status(f"{self._export_summary}. Không lấy được khung để soi lại: {err}")
 
     def _on_export_failed(self, err: str) -> None:
-        self.export_btn.setEnabled(True)
+        self.export_btn.setEnabled(not self._read_only)
         self._set_status(f"Xuất lỗi: {err}")
 
     # --- Editing Actions (all through CommandStack) ---
@@ -1235,7 +1901,230 @@ class TimelineEditor(QWidget):
         extra = f" · còn {len(res.red_clip_ids)} clip đỏ ({red_str})" if res.red_clip_ids else " · tất cả đã vừa!"
         self._set_status(f"Auto-fit xong ({res.fitted_count} vừa, {res.borrowed_count} mượn khoảng trống{extra})")
 
+    def _pack_anchor_id(self) -> int | None:
+        """Clip làm mốc cho 'Dồn giọng': clip đang chọn (nhiều clip thì clip đứng cuối); không chọn thì clip ngay trước playhead."""
+        if not self.project:
+            return None
+        selected = self._selected_clips()
+        if selected:
+            return max(selected, key=lambda c: (c.start_ms, c.id)).id
+        before = [c for c in self.project.dub_track.clips if c.start_ms <= self.playback.playhead_ms]
+        if before:
+            return max(before, key=lambda c: (c.start_ms, c.id)).id
+        return None
+
+    def pack_voices_left(self) -> None:
+        if not self.project or not self.project.dub_track.clips:
+            return
+        anchor_id = self._pack_anchor_id()
+        res_holder = []
+        cmd = make_pack_left_command(self.project.dub_track, anchor_id, result_out=res_holder)
+        self.commands.execute(cmd)
+        self._after_model_edit()
+        res = res_holder[0] if res_holder else None
+        where = f"sau clip #{anchor_id}" if anchor_id is not None else "từ đầu timeline"
+        if res is None or res.moved_count == 0:
+            return self._set_status(f"Dồn giọng: không có clip nào {where} cần dời sang trái")
+        lag = f" · clip trễ nhất còn {res.max_lag_after_ms / 1000:.1f}s so với sub" if res.max_lag_after_ms > 500 else ""
+        self._set_status(f"Đã dồn {res.moved_count} clip {where}, thu về {res.recovered_ms / 1000:.1f}s{lag}")
+
+    def add_subtitle_at_playhead(self) -> None:
+        """Y1: thêm phụ đề trống tại playhead (chỗ sót sub); gõ chữ rồi 'Tạo lại giọng' để có lồng tiếng."""
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới thêm phụ đề được")
+        if not self.project:
+            return
+        start = int(self.playback.playhead_ms)
+        end = start + 2000
+        later = [s.start_ms for s in self.project.subtitles if s.start_ms > start]
+        if later and min(later) - start >= MIN_SUBTITLE_DURATION_MS:
+            end = min(end, min(later))
+        holder: list[SubtitleItem] = []
+        self.commands.execute(make_add_subtitle_command(self.project, start, end, "", out=holder))
+        sub = holder[0]
+        self.canvas.selected_ids.clear()
+        self.canvas.selected_sub_ids = {sub.id}
+        self._after_model_edit()
+        self.sub_text_edit.setFocus()
+        self._set_status(
+            f"Đã thêm phụ đề #{sub.id} ({format_ms_timecode(sub.start_ms)}): gõ chữ ở ô Phụ đề, "
+            "bấm 'Tạo lại giọng' để tạo lồng tiếng"
+        )
+
+    # --- Y2: nhận diện lại một khoảng ---
+    def _redetect_audio(self) -> Path | None:
+        """Audio để nhận dạng: giọng đã tách nếu có (như lúc chạy lần đầu), không thì audio gốc."""
+        if not self.output_dir:
+            return None
+        for name in ("audio_giong_noi.wav", "audio_goc.mp3"):
+            path = self.output_dir / name
+            if path.exists() and path.stat().st_size > 44:
+                return path
+        return None
+
+    def _build_redetect_dialog(self, start_ms: int, end_ms: int) -> QDialog:
+        dlg = QDialog(self)
+        dlg.setWindowTitle("Nhận diện lại một khoảng")
+        layout = QVBoxLayout(dlg)
+        note = QLabel(
+            "Chọn khoảng bị sót phụ đề, viết theo phút:giây như đồng hồ timeline (vd 08:09.491; gõ giây thuần "
+            "như 489.491 cũng được). Mẹo: đóng hộp này, giữ Shift và kéo trên thước thời gian để chọn khoảng "
+            "bằng chuột, rồi bấm lại 'Nhận diện lại'. App nghe lại + dịch đúng khoảng này rồi thêm phụ đề "
+            "mới vào S1; phụ đề đã có không bị đổi."
+        )
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        form = QFormLayout()
+        dlg.start_edit = QLineEdit(format_ms_timecode(start_ms))
+        dlg.end_edit = QLineEdit(format_ms_timecode(end_ms))
+        for label, edit in (("Từ (phút:giây)", dlg.start_edit), ("Đến (phút:giây)", dlg.end_edit)):
+            edit.setPlaceholderText("08:09.491")
+            edit.setStyleSheet("font-family:Consolas; font-size:13px;")
+            edit.setAccessibleName(label)
+            form.addRow(label, edit)
+        layout.addLayout(form)
+        dlg.len_lbl = QLabel()
+        dlg.len_lbl.setWordWrap(True)
+        layout.addWidget(dlg.len_lbl)
+        dlg.voice_chk = QCheckBox("Tạo giọng luôn cho các phụ đề mới")
+        dlg.voice_chk.setChecked(True)
+        layout.addWidget(dlg.voice_chk)
+        buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        dlg.ok_btn = buttons.button(QDialogButtonBox.Ok)
+        dlg.ok_btn.setText("Nhận diện")
+        buttons.button(QDialogButtonBox.Cancel).setText("Huỷ")
+        buttons.accepted.connect(dlg.accept)
+        buttons.rejected.connect(dlg.reject)
+        layout.addWidget(buttons)
+
+        def range_ms() -> tuple[int, int]:
+            return parse_range_text(dlg.start_edit.text(), dlg.end_edit.text())
+
+        def refresh() -> None:
+            try:
+                s, e = range_ms()
+            except ValueError as exc:
+                dlg.len_lbl.setText(str(exc))
+                dlg.len_lbl.setStyleSheet("color:#b3261e;")
+                dlg.ok_btn.setEnabled(False)
+            else:
+                dlg.len_lbl.setText(f"Dài {format_range_summary(s, e)}")
+                dlg.len_lbl.setStyleSheet("color:#13233a; font-weight:700;")
+                dlg.ok_btn.setEnabled(True)
+
+        dlg.range_ms = range_ms
+        dlg.start_edit.textChanged.connect(lambda _text: refresh())
+        dlg.end_edit.textChanged.connect(lambda _text: refresh())
+        refresh()
+        return dlg
+
+    def _redetect_suggestion(self) -> tuple[int, int]:
+        """Khoảng điền sẵn: vùng đã Shift+kéo trên thước nếu có, không thì khoảng trống quanh con trỏ."""
+        sel = self.canvas.range_sel
+        if sel is not None:
+            return sel
+        return suggest_range(self.project.subtitles, self.playback.playhead_ms)
+
+    def _on_canvas_range(self, start_ms: int, end_ms: int) -> None:
+        self._set_status(
+            f"Đã chọn {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)} "
+            f"({format_range_summary(start_ms, end_ms)}): bấm 'Nhận diện lại' để nghe + dịch khoảng này "
+            "(Esc để bỏ chọn)"
+        )
+
+    def open_redetect_dialog(self) -> None:
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới nhận diện lại được")
+        if not self.project or not self.output_dir:
+            return self._set_status("Chưa mở timeline")
+        if self._redetect_worker is not None:
+            return self._set_status("Đang nhận diện lại một khoảng, chờ xong đã")
+        start, end = self._redetect_suggestion()
+        dlg = self._build_redetect_dialog(start, end)
+        if dlg.exec() == QDialog.Accepted:
+            try:
+                start, end = dlg.range_ms()
+            except ValueError as exc:
+                return self._set_status(str(exc))
+            self.redetect_range(start, end, auto_voice=dlg.voice_chk.isChecked())
+
+    def redetect_range(self, start_ms: int, end_ms: int, auto_voice: bool = False) -> None:
+        """Nhận dạng + dịch lại ``[start_ms, end_ms]`` (ms timeline), kết quả thành phụ đề mới ở S1."""
+        if self._read_only or not self.project or not self.output_dir or self._redetect_worker is not None:
+            return
+        try:
+            start_ms, end_ms = validate_range(start_ms, end_ms)
+        except ValueError as exc:
+            return self._set_status(str(exc))
+        audio = self._redetect_audio()
+        if audio is None:
+            return self._set_status("Không thấy audio gốc (audio_giong_noi.wav / audio_goc.mp3) trong thư mục kết quả")
+        label = ""
+        if self.settings_provider is not None:  # Y3: dùng đúng AI/model/Whisper đang chọn, lỗi thì dừng hẳn
+            error, label = self.settings_provider()
+            if error:
+                self._log_redetect(error, "ERROR")
+                return self._set_status(error)
+        scale, offset, speed = timing_params(self._render_meta)
+        self._redetect_job = (start_ms, end_ms, (scale, offset, speed))
+        self._redetect_auto_voice = bool(auto_voice)
+        worker = RedetectWorker(
+            audio,
+            timeline_ms_to_audio_s(start_ms, scale, offset, speed),
+            timeline_ms_to_audio_s(end_ms, scale, offset, speed),
+            label,
+        )
+        self._redetect_worker = worker
+        self.redetect_btn.setEnabled(False)
+        via = f" · {label}" if label else ""
+        self._set_status(f"Đang nhận diện lại {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}{via}…")
+        self._log_redetect(
+            f"bắt đầu {format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)} (audio {audio.name}) · "
+            f"{label or 'dùng cấu hình sẵn có'}"
+        )
+        worker.progress.connect(self._on_redetect_progress)
+        worker.done.connect(self._on_redetect_done)
+        worker.failed.connect(self._on_redetect_failed)
+        worker.start()
+
+    def _finish_redetect(self) -> tuple[int, int, tuple[float, float, float]] | None:
+        job, self._redetect_job, self._redetect_worker = self._redetect_job, None, None
+        self.redetect_btn.setEnabled(not self._read_only)
+        return job
+
+    def _on_redetect_failed(self, err: str) -> None:
+        self._finish_redetect()
+        self._log_redetect(f"lỗi: {err}", "ERROR")
+        self._set_status(f"Nhận diện lại lỗi: {err}")
+
+    def _on_redetect_done(self, segments: list) -> None:
+        job = self._finish_redetect()
+        if job is None or not self.project:
+            return
+        start_ms, end_ms, (scale, offset, speed) = job
+        self.canvas.clear_range()  # khoảng này đã được xử lý
+        rows, skipped = rows_from_translated(segments, start_ms, end_ms, self.project.subtitles, scale, offset, speed)
+        span = f"{format_ms_timecode(start_ms)} → {format_ms_timecode(end_ms)}"
+        if not rows:
+            why = "không nghe thấy lời nào" if not segments else "các câu tìm được đều đã có phụ đề"
+            self._log_redetect(f"{span}: {why}")
+            return self._set_status(f"Nhận diện lại {span}: {why}")
+        holder: list[SubtitleItem] = []
+        self.commands.execute(make_add_subtitles_command(self.project, rows, out=holder))
+        self.canvas.selected_ids.clear()
+        self.canvas.selected_sub_ids = {sub.id for sub in holder}
+        self._after_model_edit()
+        extra = f", bỏ {skipped} câu trùng/rỗng" if skipped else ""
+        self._log_redetect(f"xong {span}: nghe được {len(segments)} câu, thêm {len(holder)} phụ đề{extra}")
+        if self._redetect_auto_voice and self.start_voice_queue([sub.id for sub in holder]):
+            return
+        self._set_status(
+            f"Đã thêm {len(holder)} phụ đề trong {span}{extra}: chọn từng phụ đề rồi bấm 'Tạo lại giọng' để có lồng tiếng"
+        )
+
     def add_marker(self) -> None:
+        if self._read_only:
+            return self._set_status("Chờ tạo giọng xong mới thêm marker được")
         if not self.project:
             return
         cmd = make_add_marker_command(self.project, self.playback.playhead_ms, label="M")
@@ -1272,9 +2161,11 @@ class TimelineEditor(QWidget):
         clips = self.project.dub_track.sorted_clips()
         red_ids = find_red_clip_ids(clips)
         overlap_ids = find_overlapping_clip_ids(clips)
-        self.issue_summary.setText(f"{len(red_ids)} đỏ · {len(overlap_ids)} chồng")
+        stale = sum(1 for c in clips if c.voice_stale)
+        stale_note = f" · {stale} giọng cũ" if stale else ""
+        self.issue_summary.setText(f"{len(red_ids)} đỏ · {len(overlap_ids)} chồng{stale_note}")
         if self.only_issues_chk.isChecked():
-            clips = [c for c in clips if c.id in red_ids or c.id in overlap_ids or c.speed_warning]
+            clips = [c for c in clips if c.id in red_ids or c.id in overlap_ids or c.speed_warning or c.voice_stale]
         self.clip_model.set_clips(clips, red_ids, overlap_ids)
 
     def _on_list_clicked(self, index: QModelIndex) -> None:
@@ -1336,11 +2227,13 @@ class TimelineEditor(QWidget):
         if not clip:
             self.insp_header.setText("Chưa chọn clip")
             self.insp_warning.hide()
-            self.text_edit.setPlainText("")
+            _set_text_if_changed(self.text_edit, "")
             self.target_end_lbl.setText("—")
         else:
             self.insp_header.setText(f"Clip #{clip.id:03d} · {clip.raw_audio}")
             warnings = []
+            if clip.voice_stale:
+                warnings.append("Giọng cũ: chữ đã đổi, bấm 'Tạo lại giọng'")
             if clip.overflows_target:
                 warnings.append("Tràn cửa sổ subtitle (đỏ)")
             if clip.speed < SPEED_MIN_SAFE or clip.speed > SPEED_MAX_SAFE:
@@ -1354,7 +2247,7 @@ class TimelineEditor(QWidget):
             else:
                 self.insp_warning.hide()
 
-            self.text_edit.setPlainText(clip.text)
+            _set_text_if_changed(self.text_edit, clip.text)
             self.start_spin.setValue(clip.start_ms / 1000.0)
             ts = int(clip.target_start_ms or 0)
             te = int(clip.target_end_ms or clip.end_ms)
@@ -1369,13 +2262,16 @@ class TimelineEditor(QWidget):
             self.sub_insp_header.setText("Phụ đề (S1): Chưa chọn")
             self.sub_start_spin.setValue(0.0)
             self.sub_end_spin.setValue(0.0)
-            self.sub_text_edit.setPlainText("")
+            _set_text_if_changed(self.sub_text_edit, "")
         else:
             link_tag = f" · gắn Clip #{sub.clip_id:03d}" if sub.clip_id is not None else ""
             self.sub_insp_header.setText(f"Phụ đề #{sub.id:03d}{link_tag}")
             self.sub_start_spin.setValue(sub.start_ms / 1000.0)
             self.sub_end_spin.setValue(sub.end_ms / 1000.0)
-            self.sub_text_edit.setPlainText(sub.text)
+            _set_text_if_changed(self.sub_text_edit, sub.text)
+        editable_sub = not (sub and sub.id in self.canvas.locked_sub_ids)
+        for widget in (self.sub_start_spin, self.sub_end_spin, self.sub_text_edit):
+            widget.setEnabled(editable_sub)
         self._inspector_guard = False
 
     def _on_inspector_changed(self) -> None:
@@ -1433,6 +2329,7 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def _on_mix_changed(self) -> None:
+        # U12: mức trộn tiếng chỉnh được cả ở bản dở/xem trước (``_mark_dirty`` lưu chênh lệch ra file riêng).
         if self._inspector_guard or not self.project:
             return
         self.project.source_volume = self.a1_vol.value() / 100.0
@@ -1451,6 +2348,152 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     # --- Subtitle overlay on the video preview ---
+    def _on_sub_style_changed(self, _value: int = 0) -> None:
+        """Người dùng đổi ô lên/xuống hoặc cỡ chữ: cập nhật overlay + báo cửa sổ chính/config."""
+        if self._style_guard:
+            return
+        self._sub_font_size = int(self.sub_fontsize_spin.value())
+        self._sub_margin_px = int(self.sub_margin_spin.value())
+        self._layout_sub_overlay()
+        self.subtitleStyleEdited.emit(self._sub_font_size, self._sub_margin_px)
+
+    def _reset_sub_style(self) -> None:
+        self._style_guard = True
+        try:
+            self.sub_margin_spin.setValue(0)
+            self.sub_fontsize_spin.setValue(0)
+        finally:
+            self._style_guard = False
+        self._on_sub_style_changed()
+
+    @staticmethod
+    def _make_percent_spin(accessible_name: str) -> QDoubleSpinBox:
+        spin = QDoubleSpinBox()
+        spin.setRange(0.0, 100.0)
+        spin.setDecimals(1)
+        spin.setSingleStep(1.0)
+        spin.setSuffix(" %")
+        spin.setAccessibleName(accessible_name)
+        return spin
+
+    def _apply_read_only_state(self) -> None:
+        """Bật/tắt các nút ghi theo cờ chỉ đọc (bản dở); gọi sau mỗi lần nạp timeline."""
+        locked = self._read_only
+        self.export_btn.setEnabled(not locked)
+        self.regen_btn.setEnabled(True)
+        self.add_sub_btn.setEnabled(not locked)
+        self.redetect_btn.setEnabled(not locked and self._redetect_worker is None)
+        self.undo_btn.setEnabled(self.commands.can_undo)
+        self.redo_btn.setEnabled(self.commands.can_redo)
+        # Thiết lập cho cả video thì chờ bản thật. Mức trộn tiếng (giọng gốc, nhạc, A2, duck, mute/solo A2)
+        # KHÔNG nằm trong số này: nó không cần render nên chỉnh được ở mọi giai đoạn (U12).
+        for widget in self._app_sections:
+            widget.setEnabled(not locked)
+        for widget in (self.a1_vol, self.music_vol, self.a2_vol, self.ducking_chk,
+                       self.track_mute_chk, self.track_solo_chk):
+            widget.setEnabled(True)
+        self._refresh_video_speed_enabled()  # Z5: chỉ phụ thuộc video_goc + che lúc Xuất, không phụ thuộc bản dở
+
+    def _schedule_cover_edit(self) -> None:
+        if not self._cover_guard and self.cover_group.isEnabled():
+            self._cover_timer.start()
+
+    def _flush_cover_edit(self) -> None:
+        self._cover_timer.stop()
+        self._apply_cover_edit()
+
+    def set_cover_values(self, **values: Any) -> None:
+        """Nhận thông số che từ nhóm ô của cửa sổ chính (chỉ những ô người dùng vừa đổi)."""
+        if self.project is None:
+            return
+        if not self.cover_group.isEnabled():
+            return self._set_status(self.cover_note.text())
+        setters = {
+            "band_bottom_pct": self.cover_bottom_spin.setValue,
+            "band_height_pct": self.cover_height_spin.setValue,
+            "top_box_enabled": self.cover_box_chk.setChecked,
+            "top_box_left_pct": self.cover_box_left_spin.setValue,
+            "top_box_width_pct": self.cover_box_width_spin.setValue,
+            "top_box_height_pct": self.cover_box_height_spin.setValue,
+            "top_box_text": self.cover_box_text_edit.setText,
+        }
+        for key, value in values.items():
+            if key == "blur_power":
+                self._cover_blur_power = int(value)
+            else:
+                setters[key](value)
+        self._schedule_cover_edit()
+
+    def _sync_cover_form(self) -> None:
+        """Nạp các ô vùng che từ ``render_meta``; chỉ cho sửa khi video nền chưa che (che lúc Xuất)."""
+        self._cover_timer.stop()
+        self._cover_blur_power = None
+        self._cover_guard = True
+        state = cover_form_state(self._render_meta)
+        self.cover_mode_combo.setCurrentIndex(max(0, self.cover_mode_combo.findData(state["mode"])))
+        self.cover_bottom_spin.setValue(state["band_bottom_pct"])
+        self.cover_height_spin.setValue(state["band_height_pct"])
+        self.cover_box_chk.setChecked(state["top_box_enabled"])
+        self.cover_box_left_spin.setValue(state["top_box_left_pct"])
+        self.cover_box_width_spin.setValue(state["top_box_width_pct"])
+        self.cover_box_height_spin.setValue(state["top_box_height_pct"])
+        self.cover_box_text_edit.setText(state["top_box_text"])
+        self._cover_guard = False
+        editable = (
+            bool(self.video) and bool(self._probed_video_dims) and cover_at_export_enabled(self._render_meta)
+            and not self._read_only
+        )
+        self.cover_group.setEnabled(editable)
+        self.cover_note.setText(
+            "Đang tạo giọng: chỉ xem, chưa chỉnh được vùng che." if self._read_only
+            else "" if editable
+            else "Video này đã che sub sẵn (hoặc chưa biết cỡ video); muốn đổi vùng che phải xử lý lại."
+        )
+
+    def _apply_cover_edit(self) -> None:
+        """Lưu vùng che vào ``render_meta.json``; cập nhật lớp phủ + vị trí sub Việt (đi theo dải che)."""
+        if self._read_only:
+            return
+        if not self.project or not self.output_dir or not self._probed_video_dims:
+            return self._set_status("Hãy tải timeline có video nguồn")
+        values = cover_values_from_form(
+            mode=self.cover_mode_combo.currentData(),
+            band_bottom_pct=self.cover_bottom_spin.value(),
+            band_height_pct=self.cover_height_spin.value(),
+            top_box_enabled=self.cover_box_chk.isChecked(),
+            top_box_left_pct=self.cover_box_left_spin.value(),
+            top_box_width_pct=self.cover_box_width_spin.value(),
+            top_box_height_pct=self.cover_box_height_spin.value(),
+            top_box_text=self.cover_box_text_edit.text(),
+        )
+        if self._cover_blur_power is not None:
+            values["blur_power"] = self._cover_blur_power
+        try:
+            new_meta = apply_cover_edit(self.output_dir, self._render_meta, values, self._probed_video_dims)
+        except ValueError as exc:
+            return self._set_status(str(exc))
+        except OSError as exc:
+            logger.warning("Không lưu được render_meta.json trong %s", self.output_dir, exc_info=True)
+            return self._set_status(f"Không lưu được vùng che: {exc}")
+        self._render_meta = new_meta
+        self.video_widget.set_cover_regions(
+            cover_preview_regions(new_meta, self._probed_video_dims), self._probed_video_dims,
+            str(new_meta.get("top_box_text") or ""),
+        )
+        self._layout_sub_overlay()
+        self._set_status("Đã lưu vùng che. Video chỉ được che thật khi bấm Xuất ('Khung thật' để xem trước).")
+
+    def _on_burn_sub_toggled(self, checked: bool) -> None:
+        self.config["burn_sub"] = checked
+        self.burnSubEdited.emit(checked)
+
+    def set_burn_sub(self, checked: bool) -> None:
+        """Nhận trạng thái từ tab Xử lý; không phát lại burnSubEdited."""
+        self.burn_sub_check.blockSignals(True)
+        self.burn_sub_check.setChecked(checked)
+        self.burn_sub_check.blockSignals(False)
+        self.config["burn_sub"] = checked
+
     def set_subtitle_style(
         self,
         font_scale: float | None = None,
@@ -1472,6 +2515,13 @@ class TimelineEditor(QWidget):
             self._sub_color = color
         if outline_color is not None:
             self._sub_outline_color = outline_color
+        # Đồng bộ ô điều khiển với giá trị đến từ bên ngoài mà KHÔNG phát lại tín hiệu.
+        self._style_guard = True
+        try:
+            self.sub_margin_spin.setValue(self._sub_margin_px)
+            self.sub_fontsize_spin.setValue(self._sub_font_size)
+        finally:
+            self._style_guard = False
         self.sub_overlay.set_colors(self._sub_color, self._sub_outline_color)
         self._layout_sub_overlay()
 
@@ -1485,50 +2535,41 @@ class TimelineEditor(QWidget):
         w = max(1, vr.width())
         h = max(1, vr.height())
         meta = self._render_meta or {}
-        top_y = meta.get("subtitle_top_y")
-        bottom_y = meta.get("subtitle_bottom_y")
-
-        if top_y is not None or bottom_y is not None:
-            src_h = int(meta.get("video_h") or self.video_widget.video_dimensions()[1] or 720)
-            layout = compute_subtitle_layout(
-                src_h,
-                top_y,
-                bottom_y,
-                font_scale=self._sub_font_scale,
-                font_size_override=self._sub_font_size,
-                margin_offset=self._sub_margin_px,
-            )
-            scale_y = h / max(1, src_h)
-            px = max(11, int(round(layout["font_size"] * scale_y)))
-            margin_v = max(4, min(int(h * 0.45), int(round(layout["margin_v"] * scale_y))))
-        else:
-            if self._sub_font_size > 0:
-                px = max(11, int(round(self._sub_font_size * h / 720.0)))
-            else:
-                px = max(12, int(round(h * 0.055 * max(0.5, self._sub_font_scale))))
-            base_margin = max(12, int(round(h * 0.06)))
-            scaled_offset = int(round(self._sub_margin_px * h / 720.0))
-            margin_v = max(4, min(int(h * 0.45), base_margin + scaled_offset))
+        source = resolve_source_video_size(meta, self._probed_video_dims)
+        # Chiều cao video GỐC (subtitle_*_y đo trên đó), không phải khung proxy đang phát (K-b).
+        src_h = source[1] if source else int(self.video_widget.video_dimensions()[1] or 720)
+        # Cùng công thức với video xuất (burn_subtitle), rồi đổi đơn vị libass ra pixel khung đang xem.
+        layout = compute_subtitle_layout(
+            src_h,
+            meta.get("subtitle_top_y"),
+            meta.get("subtitle_bottom_y"),
+            font_scale=self._sub_font_scale,
+            font_size_override=self._sub_font_size,
+            margin_offset=self._sub_margin_px,
+        )
+        view = project_layout_to_frame(layout, w, h)
 
         font = QFont(self._sub_font_name)
-        font.setPixelSize(px)
         font.setBold(True)
+        font.setPixelSize(_pixel_size_for_cell(font, view["font_cell_px"]))
         self.sub_overlay.set_overlay_font(font)
-        self.sub_overlay._outline_px = max(1, min(4, px // 9))
+        self.sub_overlay._outline_px = max(1, min(6, int(round(view["outline_px"]))))
 
-        max_w = max(80, int(w * 0.88))
-        self.sub_overlay.setMaximumWidth(max_w)
-        self.sub_overlay.adjustSize()
+        pad = overlay_edge_padding(self.sub_overlay._outline_px)
+        self.sub_overlay.fit_to_width(int(view["wrap_width_px"]) + 2 * pad)
 
-        x = vr.x() + max(0, (w - self.sub_overlay.width()) // 2)
-        y = vr.y() + max(0, h - self.sub_overlay.height() - margin_v)
+        x = vr.x() + (w - self.sub_overlay.width()) // 2
+        # MarginV tính tới đáy ô chữ, nên label thấp hơn thêm đúng phần lề chừa cho viền.
+        y = vr.y() + h - int(round(view["margin_bottom_px"])) - self.sub_overlay.height() + pad
+        frame = QRect(vr.x() - x, vr.y() - y, w, h)
+        self.sub_overlay.set_clip_rect(frame)
         self.sub_overlay.move(x, y)
         self.sub_overlay.raise_()
 
     def _update_sub_overlay(self, ms: int) -> None:
         text = ""
         if self.project and self.show_sub_chk.isChecked():
-            text = subtitle_at(self.project.subtitles, int(ms))
+            text = wrap_srt_text(subtitle_at(self.project.subtitles, int(ms)) or "")
         if text == self.sub_overlay.text() and self.sub_overlay.isVisible() == bool(text):
             return
         self.sub_overlay.setText(text)
@@ -1582,13 +2623,28 @@ class TimelineEditor(QWidget):
     # --- P1 Regenerate One Voice ---
     def regenerate_selected_voice(self) -> None:
         clip = self._primary_selected()
-        if not clip or not self.output_dir:
-            return self._set_status("Chọn clip trước khi tạo lại giọng")
+        sub_id: Optional[int] = None
+        text = self.text_edit.toPlainText()
+        clip_id = clip.id if clip else 0
+        if not clip:
+            # Y1: chọn phụ đề (S1) chưa có giọng -> tạo giọng mới và clip A2 gắn vào phụ đề đó.
+            sub = self._active_subtitle() if self.project else None
+            if sub is not None and not self._read_only:
+                linked = self.project.dub_track.clip_by_id(sub.clip_id) if sub.clip_id is not None else None
+                if linked is not None:
+                    clip, clip_id, text = linked, linked.id, sub.text
+                else:
+                    sub_id, clip_id, text = sub.id, self.project.dub_track.next_clip_id(), sub.text
+        if (not clip and sub_id is None) or not self.output_dir:
+            return self._set_status("Chọn clip (hoặc phụ đề) trước khi tạo lại giọng")
+        if sub_id is not None and not text.strip():
+            return self._set_status("Phụ đề đang trống: gõ chữ vào ô Phụ đề trước khi tạo giọng")
         self.regen_btn.setEnabled(False)
-        self._set_status(f"Đang tạo lại giọng cho clip #{clip.id}…")
+        self._regen_sub_id = sub_id
+        self._set_status(f"Đang tạo giọng cho phụ đề #{sub_id}…" if sub_id is not None else f"Đang tạo lại giọng cho clip #{clip_id}…")
         self._regen_worker = RegenerateVoiceWorker(
-            clip.id,
-            self.text_edit.toPlainText(),
+            clip_id,
+            text,
             self.output_dir / "dub_segments",
             self.config,
         )
@@ -1596,20 +2652,78 @@ class TimelineEditor(QWidget):
         self._regen_worker.failed.connect(self._on_regen_failed)
         self._regen_worker.start()
 
-    def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int) -> None:
+    def start_voice_queue(self, sub_ids: list[int]) -> bool:
+        """Y2d: tạo giọng tuần tự cho các phụ đề chưa có clip (mỗi lần một cái); False nếu không bắt đầu được."""
+        if self._read_only or not self.project or not self.output_dir:
+            return False
+        if not self.regen_btn.isEnabled():
+            self._set_status("Đang tạo giọng cho clip khác, chờ xong rồi bấm 'Tạo lại giọng' cho các phụ đề mới")
+            return False
+        self._voice_queue = list(sub_ids)
+        self._voice_batch_total = len(sub_ids)
+        self._voice_batch_made = 0
+        return self._advance_voice_queue()
+
+    def _advance_voice_queue(self) -> bool:
+        """Bắt đầu phụ đề kế tiếp trong hàng đợi; hết hàng thì báo kết quả. True nếu vừa bắt đầu một cái."""
+        while self._voice_queue and self.project and self.output_dir:
+            sub = self.project.subtitle_by_id(self._voice_queue.pop(0))
+            if sub is None or not sub.text.strip():
+                continue
+            if sub.clip_id is not None and self.project.dub_track.clip_by_id(sub.clip_id) is not None:
+                continue
+            remaining = len(self._voice_queue)
+            self.regen_btn.setEnabled(False)
+            self._regen_sub_id = sub.id
+            self._set_status(f"Đang tạo giọng cho phụ đề #{sub.id} (còn {remaining} phụ đề sau đó)…")
+            self._regen_worker = RegenerateVoiceWorker(
+                self.project.dub_track.next_clip_id(), sub.text, self.output_dir / "dub_segments", self.config,
+            )
+            self._regen_worker.done.connect(self._on_regen_done)
+            self._regen_worker.failed.connect(self._on_regen_failed)
+            self._regen_worker.start()
+            return True
+        if self._voice_batch_total:
+            self._set_status(f"Đã tạo giọng cho {self._voice_batch_made}/{self._voice_batch_total} phụ đề mới")
+        self._voice_batch_total = self._voice_batch_made = 0
+        return False
+
+    def _attach_new_voice(self, sub_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
+        """Y1: giọng vừa tạo cho phụ đề chưa có clip -> thêm clip A2 gắn vào phụ đề đó."""
+        holder: list[Clip] = []
+        cmd = make_attach_voice_clip_command(self.project, sub_id, raw_name, raw_dur_ms, spoken_text, out=holder)
+        if cmd is None:
+            return self._set_status("Phụ đề đã bị xoá hoặc đã có giọng: bỏ qua giọng vừa tạo")
+        self.commands.execute(cmd)
+        self._voice_batch_made += 1
+        if self.mixer:
+            self.mixer.invalidate_clip_cache()
+        wav_path = self.output_dir / "dub_segments" / raw_name
+        self.canvas.clip_peaks[raw_name] = extract_peaks(wav_path, self.output_dir / "_timeline_cache")
+        self.canvas.selected_sub_ids.clear()
+        self.canvas.selected_ids = {holder[0].id}
+        self._after_model_edit()
+        self._set_status(f"Đã tạo giọng cho phụ đề #{sub_id} (clip #{holder[0].id})")
+
+    def _on_regen_done(self, clip_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
         self.regen_btn.setEnabled(True)
+        sub_id, self._regen_sub_id = self._regen_sub_id, None
         if not self.project or not self.output_dir:
+            return
+        if sub_id is not None:
+            self._attach_new_voice(sub_id, raw_name, raw_dur_ms, spoken_text)
+            self._advance_voice_queue()
             return
         clip = self.project.dub_track.clip_by_id(clip_id)
         if not clip:
             return
         clip.raw_audio = raw_name
+        clip.voice_text = spoken_text
         clip.raw_duration_ms = raw_dur_ms
         clip.trim_in_ms = 0
         clip.trim_out_ms = 0
-        clip.text = self.text_edit.toPlainText()
-        if (linked_sub := self.project.subtitle_for_clip(clip.id)) is not None:
-            linked_sub.text = clip.text
+        # Không ghi lại chữ ở đây: ô nhập đã ghi thẳng vào clip/phụ đề khi gõ, và lúc này
+        # ô nhập có thể đang hiện một clip khác (người dùng đổi clip trong lúc chờ).
         if self.mixer:
             self.mixer.invalidate_clip_cache()
         cache_dir = self.output_dir / "_timeline_cache"
@@ -1620,4 +2734,9 @@ class TimelineEditor(QWidget):
 
     def _on_regen_failed(self, err: str) -> None:
         self.regen_btn.setEnabled(True)
-        self._set_status(f"Tạo lại giọng lỗi: {err}")
+        self._regen_sub_id = None
+        left = len(self._voice_queue)
+        self._voice_queue = []
+        self._voice_batch_total = self._voice_batch_made = 0
+        tail = f" (dừng hàng đợi, còn {left} phụ đề chưa có giọng)" if left else ""
+        self._set_status(f"Tạo lại giọng lỗi: {err}{tail}")

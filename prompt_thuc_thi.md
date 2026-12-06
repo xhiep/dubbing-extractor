@@ -36,6 +36,13 @@ Rule bắt buộc: Plan trước code sau. Sai hướng giữa chừng → dừn
 - Cần kiểm tra thêm trước khi xóa: `components/theme.py`, `src/types/` — chưa xác nhận có dùng thật hay không.
 - Xóa theo nhóm nhỏ + chạy thử `python main.py` sau mỗi nhóm (không xóa 1 lượt). Dùng branch riêng, không thẳng tay trên main.
 
+## I. Prompt dịch AI — đúng ngữ cảnh xưng hô + đúng văn phong tiếng Việt (yêu cầu 2026-12-05)
+- Áp dụng cho MỌI prompt dịch/sửa dịch, cả khi xuất cho Gemini lẫn bước khác: `huong_dan_cho_AI.txt` (xuất để AI sửa bản dịch), `prompt_gemini_dich.txt` (xuất khi Google 429), system prompt của đường API (`translator.py::_build_ai_system_prompt`).
+- Luật xưng hô + văn phong chỉ viết ở MỘT chỗ: `src/utils/translation_style.py` (`VIETNAMESE_STYLE_RULES`, `DUBBING_FIT_RULES`). Prompt mới phải dùng lại, không chép tay.
+- Không được đổi hợp đồng với app: đủ id, không gộp/tách dòng, mỗi dòng có dấu kết câu, chỉ trả JSON.
+- Google Translate không nhận prompt: muốn sửa xưng hô cho bản Google phải xuất file cho AI ngoài.
+- Test: `tests/test_translation_prompts.py`.
+
 ## Thứ tự & test bắt buộc
 1. A trước (rủi ro/phức tạp nhất) → test unit kỹ.
 2. B song song, độc lập.

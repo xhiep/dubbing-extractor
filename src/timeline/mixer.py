@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import shutil
 import subprocess
+from collections import OrderedDict
 from pathlib import Path
 
 import numpy as np
@@ -11,6 +12,11 @@ import numpy as np
 from ..modules.tts.audio_dubber import _atempo_chain
 from ..modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd
 from .model import Clip, Project
+
+
+# Trần bộ nhớ cho các clip giọng đã giải mã (float32 48 kHz stereo ~ 384 KB/giây). Không có trần
+# thì nghe hết video 2h (~4300 clip) sẽ giữ ~5 GB RAM; 1 GiB đủ cho ~870 clip 3 giây.
+CLIP_CACHE_MAX_BYTES = 1 << 30
 
 
 def _cache_key(path: Path, tag: str) -> str:
@@ -120,6 +126,7 @@ class TimelineAudioMixer:
         channels: int = 2,
         source_audio: np.ndarray | np.memmap | None = None,
         music_audio: np.ndarray | np.memmap | None = None,
+        clip_cache_max_bytes: int = CLIP_CACHE_MAX_BYTES,
     ) -> None:
         self.project = project
         self.dub_dir = dub_dir
@@ -128,23 +135,35 @@ class TimelineAudioMixer:
         self.channels = int(channels)
         self.source_audio = source_audio
         self.music_audio = music_audio
-        self._clip_cache: dict[tuple[str, float], np.ndarray] = {}
+        self._clip_cache: OrderedDict[tuple[str, float], np.ndarray] = OrderedDict()
+        self._clip_cache_bytes = 0
+        self._clip_cache_max_bytes = max(0, int(clip_cache_max_bytes))
 
     def invalidate_clip_cache(self, raw_audio: str | None = None) -> None:
         if raw_audio is None:
             self._clip_cache.clear()
+            self._clip_cache_bytes = 0
         else:
             for key in [k for k in self._clip_cache if k[0] == raw_audio]:
-                del self._clip_cache[key]
+                self._clip_cache_bytes -= self._clip_cache.pop(key).nbytes
 
     def get_clip_buffer(self, clip: Clip) -> np.ndarray:
         speed_q = round(clip.speed, 2)
         key = (clip.raw_audio, speed_q)
-        if key not in self._clip_cache:
-            raw_path = self.dub_dir / clip.raw_audio
-            stretched = prepare_atempo_clip(raw_path, self.cache_dir, speed_q)
-            self._clip_cache[key] = load_clip_pcm_f32(stretched, self.sample_rate, self.channels)
-        return self._clip_cache[key]
+        cached = self._clip_cache.get(key)
+        if cached is not None:
+            self._clip_cache.move_to_end(key)
+            return cached
+        raw_path = self.dub_dir / clip.raw_audio
+        stretched = prepare_atempo_clip(raw_path, self.cache_dir, speed_q)
+        buf = load_clip_pcm_f32(stretched, self.sample_rate, self.channels)
+        self._clip_cache[key] = buf
+        self._clip_cache_bytes += buf.nbytes
+        # LRU theo dung lượng: bỏ clip lâu chưa dùng nhất, luôn giữ lại clip vừa nạp.
+        while self._clip_cache_bytes > self._clip_cache_max_bytes and len(self._clip_cache) > 1:
+            _, evicted = self._clip_cache.popitem(last=False)
+            self._clip_cache_bytes -= evicted.nbytes
+        return buf
 
     def preload_clips(self) -> None:
         for track in self.project.tracks:

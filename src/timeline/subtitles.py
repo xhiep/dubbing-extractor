@@ -27,6 +27,21 @@ def subtitle_at(items: Iterable[SubtitleItem], ms: int) -> str:
     return (best.text or "").strip() if best else ""
 
 
+def pick_verify_time_ms(items: Iterable[SubtitleItem], playhead_ms: int) -> int:
+    """Thời điểm nên soi lại sau khi xuất: chỗ đang dừng nếu có phụ đề, không thì giữa câu kế tiếp.
+
+    Hết câu phía sau thì quay về câu đầu; không có câu nào thì giữ nguyên ``playhead_ms``.
+    """
+    items = list(items)
+    if subtitle_at(items, playhead_ms):
+        return int(playhead_ms)
+    visible = sorted((s for s in items if (s.text or "").strip()), key=lambda s: s.start_ms)
+    if not visible:
+        return int(playhead_ms)
+    target = next((s for s in visible if s.start_ms > playhead_ms), visible[0])
+    return (int(target.start_ms) + int(target.end_ms)) // 2
+
+
 def find_overlapping_subtitle_ids(items: Iterable[SubtitleItem]) -> set[int]:
     """Return subtitle IDs that overlap another subtitle on S1."""
     ordered = sorted(items, key=lambda s: (s.start_ms, s.id))

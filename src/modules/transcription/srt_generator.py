@@ -47,6 +47,25 @@ def parse_srt(srt_path: Path) -> List[Dict]:
         })
     return segments
 
+def wrap_srt_text(text: str, max_chars_per_line: int = 45) -> str:
+    """Ngắt dòng đúng như khi ghi SRT; overlay xem trước dùng chung để khớp video xuất."""
+    text = text.strip()
+    if len(text) <= max_chars_per_line:
+        return text
+    lines, current_line, current_length = [], [], 0
+    for word in text.split():
+        if current_length + len(word) + 1 <= max_chars_per_line:
+            current_line.append(word)
+            current_length += len(word) + 1
+        else:
+            if current_line:
+                lines.append(" ".join(current_line))
+            current_line, current_length = [word], len(word)
+    if current_line:
+        lines.append(" ".join(current_line))
+    return "\n".join(lines)
+
+
 def write_srt(segments: List[Dict], output_path: Path, max_chars_per_line: int = 45) -> None:
     """Write subtitle segments to SRT file format.
 
@@ -65,29 +84,7 @@ def write_srt(segments: List[Dict], output_path: Path, max_chars_per_line: int =
         for i, seg in enumerate(segments, 1):
             start = srt_time(seg["start"])
             end = srt_time(seg["end"])
-            text = seg["text"].strip()
-            
-            # Split long lines
-            if len(text) > max_chars_per_line:
-                words = text.split()
-                lines = []
-                current_line = []
-                current_length = 0
-                
-                for word in words:
-                    if current_length + len(word) + 1 <= max_chars_per_line:
-                        current_line.append(word)
-                        current_length += len(word) + 1
-                    else:
-                        if current_line:
-                            lines.append(" ".join(current_line))
-                        current_line = [word]
-                        current_length = len(word)
-                
-                if current_line:
-                    lines.append(" ".join(current_line))
-                
-                text = "\n".join(lines)
+            text = wrap_srt_text(seg["text"], max_chars_per_line)
             
             f.write(f"{i}\n")
             f.write(f"{start} --> {end}\n")

@@ -4,7 +4,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Callable
 
-from .autofit import AutofitResult, autofit_track
+from .autofit import AutofitResult, PackResult, autofit_track, pack_left
 from .model import (
     MIN_CLIP_DURATION_MS, MIN_SUBTITLE_DURATION_MS, SPEED_MAX_HARD, SPEED_MIN_HARD, Clip, Marker, Project, SubtitleItem, Track,
 )
@@ -23,6 +23,8 @@ class CommandStack:
         self.redo_stack: list[Command] = []
         self.max_history = max(1, int(max_history))
         self.on_change: Callable[[], None] | None = None
+        # U6e: ảnh chụp phần không được đổi (câu chưa có giọng); lệnh nào làm nó đổi thì bị huỷ.
+        self.guard: Callable[[], object] | None = None
 
     @property
     def can_undo(self) -> bool:
@@ -39,7 +41,11 @@ class CommandStack:
             self.on_change()
 
     def execute(self, command: Command) -> None:
+        before = self.guard() if self.guard else None
         command.apply()
+        if self.guard and self.guard() != before:
+            command.revert()
+            return
         self.undo_stack.append(command)
         if len(self.undo_stack) > self.max_history:
             self.undo_stack.pop(0)
@@ -178,6 +184,7 @@ def make_split_clip_command(track: Track, clip_id: int, split_ms: int) -> Comman
         target_start_ms=max(int(clip.target_start_ms), split_ms),
         target_end_ms=max(max(int(clip.target_start_ms), split_ms) + 1, int(clip.target_end_ms)),
         text=clip.text,
+        voice_text=clip.voice_text,
     )
 
     def _apply() -> None:
@@ -280,6 +287,29 @@ def make_autofit_command(
             clip.speed = speed
 
     return Command(_apply, _revert, description="Auto-fit timeline")
+
+
+def make_pack_left_command(
+    track: Track,
+    anchor_clip_id: int | None,
+    min_gap_ms: int = 40,
+    result_out: list[PackResult] | None = None,
+) -> Command:
+    snapshot: list[tuple[Clip, int]] = []
+
+    def _apply() -> None:
+        # Chụp lúc chạy (không phải lúc tạo lệnh) để redo/undo đúng cả khi người dùng kéo thêm giữa chừng.
+        snapshot[:] = [(c, c.start_ms) for c in track.clips]
+        res = pack_left(track.clips, anchor_clip_id=anchor_clip_id, min_gap_ms=min_gap_ms)
+        if result_out is not None:
+            result_out.clear()
+            result_out.append(res)
+
+    def _revert() -> None:
+        for clip, start_ms in snapshot:
+            clip.start_ms = start_ms
+
+    return Command(_apply, _revert, description="Dồn giọng về trái")
 
 
 def make_add_marker_command(project: Project, time_ms: int, label: str = "") -> Command:
@@ -493,6 +523,124 @@ def make_split_subtitle_command(project: Project, sub_id: int, split_ms: int) ->
             project.subtitles.insert(min(idx, len(project.subtitles)), sub)
 
     return Command(_apply, _revert, description=f"Tách phụ đề #{sub.id}")
+
+
+def make_add_subtitle_command(
+    project: Project,
+    start_ms: int,
+    end_ms: int,
+    text: str = "",
+    out: list | None = None,
+) -> Command:
+    """Thêm một phụ đề mới (chưa gắn clip giọng) vào S1; có undo/redo.
+
+    ``out`` (nếu truyền) nhận phụ đề vừa tạo để giao diện chọn nó. Id lấy lúc chạy lệnh nên
+    redo sau undo vẫn dùng đúng id cũ.
+    """
+    start = max(0, int(start_ms))
+    end = max(start + MIN_SUBTITLE_DURATION_MS, int(end_ms))
+    holder: dict = {}
+
+    def _apply() -> None:
+        sub = holder.get("sub")
+        if sub is None:
+            sub = SubtitleItem(id=project.next_subtitle_id(), start_ms=start, end_ms=end, text=text, clip_id=None)
+            holder["sub"] = sub
+        if sub not in project.subtitles:
+            project.subtitles.append(sub)
+        if out is not None:
+            out[:] = [sub]
+
+    def _revert() -> None:
+        sub = holder.get("sub")
+        if sub is not None and sub in project.subtitles:
+            project.subtitles.remove(sub)
+
+    return Command(_apply, _revert, description="Thêm phụ đề")
+
+
+def make_add_subtitles_command(project: Project, rows: list[dict], out: list | None = None) -> Command | None:
+    """Thêm nhiều phụ đề cùng lúc (kết quả nhận diện lại một khoảng) bằng MỘT bước hoàn tác.
+
+    ``rows``: các dict ``{start_ms, end_ms, text}``. Không có dòng nào thì trả ``None``.
+    """
+    if not rows:
+        return None
+    holder: dict = {}
+
+    def _apply() -> None:
+        subs = holder.get("subs")
+        if subs is None:
+            subs = []
+            next_id = project.next_subtitle_id()
+            for row in rows:
+                subs.append(SubtitleItem(id=next_id, start_ms=row["start_ms"], end_ms=row["end_ms"],
+                                         text=row.get("text", ""), clip_id=None))
+                next_id += 1
+            holder["subs"] = subs
+        for sub in subs:
+            if sub not in project.subtitles:
+                project.subtitles.append(sub)
+        if out is not None:
+            out[:] = list(subs)
+
+    def _revert() -> None:
+        for sub in holder.get("subs", []):
+            if sub in project.subtitles:
+                project.subtitles.remove(sub)
+
+    return Command(_apply, _revert, description=f"Thêm {len(rows)} phụ đề nhận diện lại")
+
+
+def make_attach_voice_clip_command(
+    project: Project,
+    sub_id: int,
+    raw_audio: str,
+    raw_duration_ms: int,
+    voice_text: str = "",
+    out: list | None = None,
+) -> Command | None:
+    """Tạo clip giọng (A2) cho phụ đề CHƯA có giọng và gắn nó vào phụ đề đó; có undo/redo.
+
+    Clip bắt đầu đúng chỗ phụ đề, cửa sổ mục tiêu (``target_*``) = cửa sổ phụ đề. Trả ``None`` nếu
+    không có phụ đề đó hoặc phụ đề đã gắn một clip còn tồn tại (khi đó dùng 'Tạo lại giọng' thường).
+    """
+    sub = project.subtitle_by_id(sub_id)
+    if sub is None:
+        return None
+    if _find_clip_for_sub(project, sub.clip_id) is not None:
+        return None
+    track = project.dub_track
+    old_clip_id = sub.clip_id
+    holder: dict = {}
+
+    def _apply() -> None:
+        clip = holder.get("clip")
+        if clip is None:
+            clip = Clip(
+                id=track.next_clip_id(),
+                raw_audio=raw_audio,
+                start_ms=sub.start_ms,
+                raw_duration_ms=raw_duration_ms,
+                target_start_ms=sub.start_ms,
+                target_end_ms=sub.end_ms,
+                text=sub.text,
+                voice_text=voice_text,
+            )
+            holder["clip"] = clip
+        if clip not in track.clips:
+            track.clips.append(clip)
+        sub.clip_id = clip.id
+        if out is not None:
+            out[:] = [clip]
+
+    def _revert() -> None:
+        clip = holder.get("clip")
+        if clip is not None and clip in track.clips:
+            track.clips.remove(clip)
+        sub.clip_id = old_clip_id
+
+    return Command(_apply, _revert, description=f"Tạo giọng cho phụ đề #{sub.id}")
 
 
 def make_delete_subtitles_command(project: Project, sub_ids: list[int] | set[int]) -> Command | None:

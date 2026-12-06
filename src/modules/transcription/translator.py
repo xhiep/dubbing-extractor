@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import time
+from collections.abc import Mapping
 from typing import Optional, Callable, List, Dict, Any
 
 import requests
@@ -12,22 +13,36 @@ logger = logging.getLogger(__name__)
 
 from ...config import config
 from ...utils.text_utils import ensure_sentence_end, normalize_line
+from ...utils.translation_style import VIETNAMESE_STYLE_RULES
 
 _BATCH_SIZE = 50
 _REQUEST_INTERVAL_SECONDS = 0.26
 _MAX_RATE_LIMIT_RETRIES = 3
 _REQUEST_TIMEOUT_SECONDS = 15
 _GOOGLE_TRANSLATE_URL = "https://translate.googleapis.com/translate_a/single"
-_AI_REQUEST_TIMEOUT_SECONDS = 90
+_AI_REQUEST_TIMEOUT_SECONDS = 180
 _AI_REQUEST_RETRIES = 2
 _PACKED_BATCH_MAX_ITEMS = 50
 _PACKED_BATCH_MAX_CHARS = 8_000
+_PASS1_MAX_CHARS = 60_000
+# An unusable AI reply (e.g. JSON cut by the output limit) is retried as two halves, at most this
+# many levels deep: 50 -> 25 -> 12 -> 6 lines. A hopeless AI then costs 1 + 3 requests, not one per line.
+_AI_SPLIT_MAX_DEPTH = 3
+_AI_RETRY_AFTER_MAX_SECONDS = 60
 _SEGMENT_SEPARATOR = "\n[[[DUBBING_SEGMENT_SPLIT]]]\n"
 _CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff]")
 
 
 class RateLimitError(Exception):
     """The unauthenticated Google endpoint declined the current request rate."""
+
+
+class _UnusableAIReply(ValueError):
+    """The AI answered, but the reply cannot be used (broken or cut JSON, no sentences).
+
+    Only this error makes a group worth splitting: network and Google failures are outages,
+    and splitting would just multiply the waiting.
+    """
 
 
 def _ai_settings() -> tuple[str, str, str] | None:
@@ -110,18 +125,22 @@ def _map_sentences_to_timing(segment: dict, sentences: list[dict]) -> list[dict]
 
 
 def _build_ai_system_prompt(target_lang: str) -> str:
+    vietnamese = target_lang.strip().lower().startswith("vi")
+    style_block = f"{VIETNAMESE_STYLE_RULES}\n\n" if vietnamese else ""
     return (
         f"Bạn là biên dịch viên chuyên nghiệp cho phụ đề và lồng tiếng video sang ngôn ngữ '{target_lang}'.\n"
+        f"{style_block}"
         "Quy tắc bắt buộc:\n"
         "1. Đọc toàn bộ các câu liên tiếp để nắm mạch truyện, sắc thái cảm xúc và mối quan hệ giữa các nhân vật.\n"
         "2. XƯNG HÔ NHẤT QUÁN: Chọn cặp đại từ xưng hô tự nhiên và đúng ngữ cảnh (ví dụ: tôi/bạn, anh/em, "
-        "cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...) và giữ đồng bộ xuyên suốt giữa các câu liên tiếp, không nhảy ngôi.\n"
+        "cậu/tớ, con/bố mẹ, cháu/ông bà, ngài/tôi...) và giữ đồng bộ xuyên suốt giữa các câu liên tiếp, không nhảy ngôi. "
+        "Nếu có phần ngữ cảnh các câu trước, tiếp tục đúng cặp xưng hô đã dùng ở đó, trừ khi rõ ràng là sai.\n"
         "3. NGẮT NGHỈ & DẤU CÂU CHUẨN LỒNG TIẾNG: Đặt dấu phẩy (,), dấu chấm (.), dấu hỏi (?), dấu chấm than (!) "
         "hợp lý theo nhịp nói và từng cụm ý trong mỗi câu để TTS đọc có nhịp thở tự nhiên, không nuốt chữ, không ngắt gãy giữa cụm từ.\n"
         "4. TÁCH/GỌN CÂU VỪA NHỊP VIDEO: Dịch văn nói gãy gọn, súc tích, tránh câu rườm rà dài hơn khẩu hình và thời lượng gốc.\n"
         "5. Đầu vào gồm các khối '### SEGMENT <id>'; mỗi từ gốc được đánh số dạng [0]từ [1]từ, "
         "đánh số lại từ 0 ở mỗi khối.\n"
-        "6. Trong mỗi khối, tách bản dịch thành từng câu trọn ý. Mỗi câu kết thúc bằng dấu . ! ? hoặc …\n"
+        "6. Trong mỗi khối, tách bản dịch thành từng câu trọn ý. Mỗi câu kết thúc bằng dấu . ! hoặc ?; tuyệt đối không dùng dấu ba chấm (... hoặc …).\n"
         "7. src_word_start và src_word_end là số của từ gốc đầu tiên và cuối cùng mà câu đó dịch; "
         "các câu theo đúng thứ tự, không chồng nhau.\n"
         "8. ĐỊNH DẠNG ĐẦU RA: chỉ trả về JSON, không giải thích, không lặp lại ngữ cảnh tham khảo, đủ mọi id:\n"
@@ -129,26 +148,53 @@ def _build_ai_system_prompt(target_lang: str) -> str:
     )
 
 
-def _translate_with_ai(
-    text: str,
-    target_lang: str,
-    settings: tuple[str, str, str],
-    context_lines: list[tuple[str, str]] | None = None,
-) -> str:
-    """Translate one packed request through an OpenAI-compatible chat endpoint."""
-    base_url, api_key, model = settings
-    if context_lines:
-        ctx_block = "\n".join(f"- Gốc: {src} => Đã dịch: {vi}" for src, vi in context_lines[-4:])
-        user_content = (
-            "[NGỮ CẢNH CÁC CÂU TRƯỚC — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
-            f"{ctx_block}\n\n"
-            "[NỘI DUNG CẦN DỊCH]\n"
-            f"{text}"
-        )
-    else:
-        user_content = text
+def _retry_delay_seconds(exc: BaseException, attempt: int) -> float:
+    """Seconds to wait before the next AI request: 1s, 2s, 4s... or the server's Retry-After.
 
-    for attempt in range(_AI_REQUEST_RETRIES + 1):
+    Only a 429/503 answer's ``Retry-After`` given in seconds counts (an HTTP-date is ignored).
+    The wait is never shorter than our own backoff and never longer than
+    ``_AI_RETRY_AFTER_MAX_SECONDS``, so a bad header cannot stall a whole video.
+    """
+    backoff = 2 ** attempt
+    response = getattr(exc, "response", None)
+    if not isinstance(exc, requests.HTTPError) or getattr(response, "status_code", None) not in (429, 503):
+        return backoff
+    try:
+        asked = float((response.headers or {}).get("Retry-After", ""))
+    except (AttributeError, TypeError, ValueError):
+        return backoff
+    return min(max(backoff, asked), _AI_RETRY_AFTER_MAX_SECONDS)
+
+
+def _format_ai_error(exc: BaseException) -> str:
+    """Short, user-readable AI failure reason without leaking headers or keys."""
+    if isinstance(exc, requests.Timeout):
+        return f"timeout {_AI_REQUEST_TIMEOUT_SECONDS}s"
+    if isinstance(exc, requests.HTTPError):
+        status = getattr(getattr(exc, "response", None), "status_code", None)
+        return f"HTTP {status}" if status is not None else "HTTP error"
+    if isinstance(exc, requests.exceptions.JSONDecodeError):
+        return "phan hoi khong phai JSON"
+    if isinstance(exc, requests.RequestException):
+        return f"loi ket noi ({type(exc).__name__})"
+    detail = str(exc).strip()
+    return f"{type(exc).__name__}: {detail[:120]}" if detail else type(exc).__name__
+
+
+def _post_ai_chat(
+    system_prompt: str,
+    user_content: str,
+    settings: tuple[str, str, str],
+    retries: int = _AI_REQUEST_RETRIES,
+) -> str:
+    """Call an OpenAI-compatible chat endpoint with bounded retries.
+
+    Retries wait for the server's ``Retry-After`` when it sends one. A reply cut by the
+    output limit (``finish_reason == "length"``) is logged and still returned: the caller
+    decides whether the broken JSON can be used.
+    """
+    base_url, api_key, model = settings
+    for attempt in range(retries + 1):
         try:
             response = requests.post(
                 f"{base_url}/chat/completions",
@@ -156,23 +202,110 @@ def _translate_with_ai(
                 json={
                     "model": model,
                     "temperature": 0.2,
+                    "stream": False,
                     "messages": [
-                        {"role": "system", "content": _build_ai_system_prompt(target_lang)},
+                        {"role": "system", "content": system_prompt},
                         {"role": "user", "content": user_content},
                     ],
                 },
-                timeout=_AI_REQUEST_TIMEOUT_SECONDS,
+                timeout=(10, _AI_REQUEST_TIMEOUT_SECONDS),
             )
             response.raise_for_status()
-            content = response.json()["choices"][0]["message"]["content"]
+            headers = getattr(response, "headers", None)
+            content_type = (
+                next((v for k, v in headers.items() if str(k).lower() == "content-type"), "")
+                if isinstance(headers, Mapping)
+                else ""
+            )
+            if isinstance(content_type, str) and "text/event-stream" in content_type.lower():
+                raise ValueError("AI endpoint returned text/event-stream instead of JSON")
+            choice = response.json()["choices"][0]
+            content = choice["message"]["content"]
             if not isinstance(content, str) or not content.strip():
                 raise ValueError("AI translation response has no text")
+            if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+                logger.warning(
+                    "AI reply was cut by the output limit (finish_reason=length, model %s); "
+                    "the JSON is probably incomplete", model,
+                )
             return content.strip()
-        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError):
-            if attempt == _AI_REQUEST_RETRIES:
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+            if attempt == retries:
                 raise
-            time.sleep(2 ** attempt)
+            time.sleep(_retry_delay_seconds(exc, attempt))
     raise RuntimeError("AI translation retry exhausted")
+
+
+def _compact_transcript_for_context(segments: list[dict], max_chars: int = _PASS1_MAX_CHARS) -> str:
+    """Render compact 'id: text' lines (no word indices or timestamps) for Pass 1."""
+    lines = [
+        f"{index}: {normalize_line(str(seg.get('text') or ''))}"
+        for index, seg in enumerate(segments, start=1)
+        if normalize_line(str(seg.get("text") or ""))
+    ]
+    joined = "\n".join(lines)
+    if len(joined) <= max_chars:
+        return joined
+    half = max_chars // 2 - 20
+    return f"{joined[:half].rstrip()}\n... (cắt bớt đoạn giữa) ...\n{joined[-half:].lstrip()}"
+
+
+def _extract_global_context(
+    segments: list[dict],
+    target_lang: str,
+    settings: tuple[str, str, str],
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> str:
+    """Pass 1: read the compact full transcript once and summarize characters, pronouns and terms."""
+    compact = _compact_transcript_for_context(segments)
+    if not compact:
+        return ""
+    system_prompt = (
+        f"Bạn là trợ lý phân tích ngữ cảnh trước khi dịch phụ đề sang '{target_lang}'.\n"
+        "Đọc toàn bộ lời thoại được đánh số và tóm tắt NGẮN GỌN (tối đa 15 dòng gạch đầu dòng, "
+        "không dịch lại từng câu, không giải thích dài):\n"
+        "- Chủ đề, bối cảnh, sắc thái chung của video.\n"
+        "- Các nhân vật / người nói và cặp xưng hô cố định giữa họ.\n"
+        "- Tên riêng (viết âm Hán Việt nếu là tiếng Trung), thuật ngữ lặp lại cần dịch thống nhất."
+    )
+    try:
+        summary = _post_ai_chat(system_prompt, compact, settings, retries=1)
+        if log_cb:
+            log_cb("->  Pass 1: da rut trich ngu canh toan video cho AI.")
+        return summary
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+        logger.warning("Pass 1 global context failed; continuing without it: %s", exc)
+        if log_cb:
+            log_cb(f"! Pass 1 lay ngu canh toan video loi ({_format_ai_error(exc)}); van tiep tuc dich tung nhom.")
+        return ""
+
+
+def _translate_with_ai(
+    text: str,
+    target_lang: str,
+    settings: tuple[str, str, str],
+    context_lines: list[tuple[str, str]] | None = None,
+    global_context: str = "",
+) -> str:
+    """Translate one packed request through an OpenAI-compatible chat endpoint."""
+    sections: list[str] = []
+    if global_context:
+        sections.append(
+            "[NGỮ CẢNH TOÀN VIDEO — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
+            f"{global_context}"
+        )
+    if context_lines:
+        ctx_block = "\n".join(f"- Gốc: {src} => Đã dịch: {vi}" for src, vi in context_lines[-4:])
+        sections.append(
+            "[NGỮ CẢNH CÁC CÂU TRƯỚC — CHỈ THAM KHẢO XƯNG HÔ & MẠCH CHUYỆN, KHÔNG DỊCH LẠI]\n"
+            f"{ctx_block}"
+        )
+    user_content = (
+        "\n\n".join(sections) + f"\n\n[NỘI DUNG CẦN DỊCH]\n{text}"
+        if sections
+        else text
+    )
+    return _post_ai_chat(_build_ai_system_prompt(target_lang), user_content, settings)
 
 
 def _translate_text(text: str, target_lang: str) -> str:
@@ -276,21 +409,26 @@ def _translate_batch_with_ai(
     target_lang: str,
     settings: tuple[str, str, str],
     context_lines: list[tuple[str, str]],
+    global_context: str = "",
 ) -> list[str | list[dict]]:
     """Translate one group into sentence lists; segments the AI skipped go to Google.
 
     Raises:
-        ValueError: If the reply is unusable as a whole
+        _UnusableAIReply: If the reply is unusable as a whole (a ValueError)
+        ValueError: If the AI skipped a segment and Google could not translate it
     """
     source = _indexed_source(segments)
-    content = (
-        _translate_with_ai(source, target_lang, settings, context_lines=context_lines)
-        if context_lines
-        else _translate_with_ai(source, target_lang, settings)
+    content = _translate_with_ai(
+        source, target_lang, settings,
+        context_lines=context_lines or None,
+        global_context=global_context,
     )
-    parsed = _parse_ai_sentences(content)
+    try:
+        parsed = _parse_ai_sentences(content)
+    except ValueError as exc:
+        raise _UnusableAIReply(str(exc)) from exc
     if not parsed:
-        raise ValueError("AI translation response has no sentences")
+        raise _UnusableAIReply("AI translation response has no sentences")
     results: list[str | list[dict]] = []
     for number, segment in enumerate(segments):
         if number in parsed:
@@ -304,10 +442,54 @@ def _translate_batch_with_ai(
     return results
 
 
+def _translate_group_adaptive(
+    segments: list[dict],
+    target_lang: str,
+    settings: tuple[str, str, str],
+    context_lines: list[tuple[str, str]],
+    global_context: str = "",
+    log_cb: Optional[Callable[[str], None]] = None,
+    depth: int = 0,
+) -> list[str | list[dict]]:
+    """Translate a group with AI; if the reply is unusable, retry it as two halves.
+
+    A long reply is often cut by the model's output limit, which breaks the JSON of the whole
+    group. Two shorter replies usually fit, so the group stays AI-translated instead of
+    falling back to Google. The second half sees the first half's translation as context so
+    pronouns stay consistent. Splitting stops at ``_AI_SPLIT_MAX_DEPTH`` levels or one segment.
+
+    Raises:
+        _UnusableAIReply: If a piece is still unusable when splitting stops
+        requests.RequestException, ValueError: Network/Google failures, passed through unsplit
+    """
+    try:
+        return _translate_batch_with_ai(
+            segments, target_lang, settings, context_lines, global_context=global_context
+        )
+    except _UnusableAIReply as exc:
+        if len(segments) < 2 or depth >= _AI_SPLIT_MAX_DEPTH:
+            raise
+        logger.warning("AI reply unusable for %d segments (%s); retrying as two halves", len(segments), exc)
+        if log_cb:
+            log_cb(f"! AI tra ve JSON loi/cat voi {len(segments)} cau; chia doi nhom de thu lai.")
+        middle = len(segments) // 2
+        first = _translate_group_adaptive(
+            segments[:middle], target_lang, settings, context_lines,
+            global_context=global_context, log_cb=log_cb, depth=depth + 1,
+        )
+        learned = [((seg.get("text") or "").strip(), _joined_text(item)) for seg, item in zip(segments[:middle], first)]
+        second = _translate_group_adaptive(
+            segments[middle:], target_lang, settings, (list(context_lines) + learned)[-4:],
+            global_context=global_context, log_cb=log_cb, depth=depth + 1,
+        )
+        return first + second
+
+
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
                      log_cb: Optional[Callable[[str], None]],
                      prior_context: list[tuple[str, str]] | None = None,
-                     segments: list[dict] | None = None) -> tuple[list[str | list[dict]], int, bool]:
+                     segments: list[dict] | None = None,
+                     global_context: str = "") -> tuple[list[str | list[dict]], int, bool]:
     """Translate packed subtitle requests while preserving one result per segment."""
     results = []
     errors = 0
@@ -323,11 +505,14 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         split = None
         if ai_settings:
             try:
-                split = _translate_batch_with_ai(group, target_lang, ai_settings, context_window)
+                split = _translate_group_adaptive(
+                    group, target_lang, ai_settings, context_window,
+                    global_context=global_context, log_cb=log_cb,
+                )
             except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
                 logger.warning("AI translation failed; falling back to Google: %s", exc)
                 if log_cb:
-                    log_cb("! Dich AI loi; chuyen sang Google cho nhom hien tai.")
+                    log_cb(f"! Dich AI loi ({_format_ai_error(exc)}); chuyen sang Google cho nhom hien tai.")
         if split is None:
             translated, failed = _translate_with_retry(source, target_lang)
             split = [_clean_translated_line(item) for item in translated.split(_SEGMENT_SEPARATOR)]
@@ -407,6 +592,12 @@ def translate(
     service_failed = False
 
     batches = [texts[i:i + _BATCH_SIZE] for i in range(len(translated), total, _BATCH_SIZE)]
+    global_context = ""
+    ai_settings = _ai_settings()
+    if ai_settings and batches and len(_packed_batches(texts)) > 1:
+        _log(f"->  Pass 1: doc luot {total} cau de lay ngu canh ca video...")
+        global_context = _extract_global_context(segments, target_lang, ai_settings, log_cb)
+
     done = len(translated)
     for batch in batches:
         batch_errors = 0
@@ -414,7 +605,7 @@ def translate(
         try:
             results, batch_errors, service_failed = _translate_batch(
                 batch, target_lang, done, total, log_cb, prior_context=prior_context,
-                segments=segments[done:done + len(batch)],
+                segments=segments[done:done + len(batch)], global_context=global_context,
             )
             errors += batch_errors
         except (requests.RequestException, ValueError, OSError) as exc:

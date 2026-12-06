@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from .video_speed import clamp_video_speed
+
 SPEED_MIN_SAFE = 0.85
 SPEED_MAX_SAFE = 1.30
 SPEED_MIN_HARD = 0.25
@@ -43,6 +45,7 @@ class Clip:
     target_start_ms: int | None = None
     target_end_ms: int | None = None
     text: str = ""
+    voice_text: str = ""  # chữ đã dùng để tạo raw_audio; "" = không rõ (timeline cũ)
 
     def __post_init__(self) -> None:
         self.id = int(self.id)
@@ -86,6 +89,11 @@ class Clip:
         return self.end_ms > int(self.target_end_ms) or self.start_ms < int(self.target_start_ms)
 
     @property
+    def voice_stale(self) -> bool:
+        """Chữ đã đổi so với chữ mà giọng đang đọc (bỏ qua khác biệt khoảng trắng)."""
+        return bool(self.voice_text) and self.voice_text.split() != self.text.split()
+
+    @property
     def speed_warning(self) -> bool:
         return self.speed < SPEED_MIN_SAFE or self.speed > SPEED_MAX_SAFE
 
@@ -103,6 +111,7 @@ class Clip:
             target_start_ms=self.target_start_ms,
             target_end_ms=self.target_end_ms,
             text=self.text,
+            voice_text=self.voice_text,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -120,6 +129,8 @@ class Clip:
             },
             "text": self.text,
         }
+        if self.voice_text:
+            payload["voice_text"] = self.voice_text
         if self.trim_in_ms:
             payload["trim_in_ms"] = self.trim_in_ms
         if self.trim_out_ms:
@@ -149,6 +160,7 @@ class Clip:
             target_start_ms=int(t_start),
             target_end_ms=int(t_end),
             text=str(raw.get("text", "")),
+            voice_text=str(raw.get("voice_text", "")),
         )
 
 
@@ -159,6 +171,8 @@ class Track:
     clips: list[Clip] = field(default_factory=list)
     mute: bool = False
     solo: bool = False
+    # Không lưu ra file. Đặt khi sửa bản dở để mảnh tách không trùng số với câu sắp được tạo giọng.
+    id_floor: int = 0
 
     def clip_by_id(self, clip_id: int) -> Clip | None:
         for clip in self.clips:
@@ -167,7 +181,7 @@ class Track:
         return None
 
     def next_clip_id(self) -> int:
-        return max((clip.id for clip in self.clips), default=0) + 1
+        return max(self.id_floor, max((clip.id for clip in self.clips), default=0)) + 1
 
     def sorted_clips(self) -> list[Clip]:
         return sorted(self.clips, key=lambda c: (c.start_ms, c.id))
@@ -287,6 +301,9 @@ class Project:
     subtitles: list[SubtitleItem] = field(default_factory=list)
     markers: list[Marker] = field(default_factory=list)
     scene_cuts: list[int] = field(default_factory=list)
+    # Tốc độ hình + âm thanh gốc chỉnh trong tab Biên tập (xem timeline/video_speed.py).
+    # None = chưa chỉnh: dùng video nền như đang có (hành vi cũ), không ghi khoá này ra file.
+    video_speed: float | None = None
 
     @property
     def dub_track(self) -> Track:
@@ -374,10 +391,11 @@ class Project:
             subtitles=subtitles,
             markers=markers,
             scene_cuts=scene_cuts,
+            video_speed=None if v2.get("video_speed") is None else clamp_video_speed(v2.get("video_speed")),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "version": 2,
             "video": self.video,
             "fps": self.fps,
@@ -391,6 +409,9 @@ class Project:
             "markers": [m.to_dict() for m in self.markers],
             "scene_cuts": list(self.scene_cuts),
         }
+        if self.video_speed is not None:
+            data["video_speed"] = clamp_video_speed(self.video_speed)
+        return data
 
 
 def migrate_v1_dict(data: dict[str, Any]) -> dict[str, Any]:

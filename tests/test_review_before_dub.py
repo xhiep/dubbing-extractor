@@ -11,7 +11,7 @@ _VALUES = {
     "video_speed": 1.0, "burn_sub": False, "enable_dub": True, "voice": "v",
     "subtitle_offset_sec": 0.0, "subtitle_timing_scale": 1.0, "srt_max_chars_per_line": 45,
     "subtitle_font_scale": 1.0, "subtitle_font_size": 0, "subtitle_margin_px": 0,
-    "blur_padding_px": 12, "cover_offset_px": 0, "blur_power": 4,
+    "cover_band_bottom_pct": 5.0, "cover_band_height_pct": 14.0, "blur_power": 4,
 }
 
 

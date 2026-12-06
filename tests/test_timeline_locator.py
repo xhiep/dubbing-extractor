@@ -8,6 +8,7 @@ from src.utils.timeline_locator import (
     MISSING_TIMELINE_SHORT,
     NO_OUTPUT_MESSAGE,
     NO_OUTPUT_SHORT,
+    PARTIAL_FILENAME,
     TIMELINE_FILENAME,
     locate_dub_timeline,
 )
@@ -73,6 +74,61 @@ class LocateDubTimelineTests(unittest.TestCase):
         result = locate_dub_timeline(str(run), self.root / "does-not-exist")
         self.assertFalse(result.found)
         self.assertIn(MISSING_TIMELINE_MESSAGE, result.message)
+
+
+class LocatePartialTimelineTests(unittest.TestCase):
+    """U6c: tab Biên tập mở được bản dở (dub_timeline.partial.json) khi chưa có bản thật."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.run = self.root / "run1"
+        self.run.mkdir()
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_partial_filename_is_separate_from_real_one(self):
+        self.assertEqual(PARTIAL_FILENAME, "dub_timeline.partial.json")
+        self.assertNotEqual(PARTIAL_FILENAME, TIMELINE_FILENAME)
+
+    def test_only_partial_is_found_and_flagged(self):
+        (self.run / PARTIAL_FILENAME).write_text("{}", encoding="utf-8")
+        result = locate_dub_timeline(str(self.run), self.root)
+        self.assertTrue(result.found)
+        self.assertEqual(result.path, self.run / PARTIAL_FILENAME)
+        self.assertTrue(result.is_partial)
+        self.assertEqual(result.message, "")
+
+    def test_real_timeline_wins_over_partial(self):
+        (self.run / PARTIAL_FILENAME).write_text("{}", encoding="utf-8")
+        (self.run / TIMELINE_FILENAME).write_text("{}", encoding="utf-8")
+        result = locate_dub_timeline(str(self.run), self.root)
+        self.assertEqual(result.path, self.run / TIMELINE_FILENAME)
+        self.assertFalse(result.is_partial)
+
+    def test_real_timeline_is_not_flagged_partial(self):
+        (self.run / TIMELINE_FILENAME).write_text("{}", encoding="utf-8")
+        result = locate_dub_timeline(str(self.run), self.root)
+        self.assertFalse(result.is_partial)
+
+    def test_neither_file_keeps_old_message(self):
+        result = locate_dub_timeline(str(self.run), self.root)
+        self.assertFalse(result.found)
+        self.assertFalse(result.is_partial)
+        self.assertIn(MISSING_TIMELINE_MESSAGE, result.message)
+        self.assertIn(str(self.run / TIMELINE_FILENAME), result.message)
+
+    def test_partial_in_other_run_is_not_used(self):
+        other = self.root / "other"
+        other.mkdir()
+        (other / PARTIAL_FILENAME).write_text("{}", encoding="utf-8")
+        result = locate_dub_timeline(str(self.run), self.root)
+        self.assertFalse(result.found)
+
+    def test_audio_dubber_writes_the_name_the_locator_reads(self):
+        from src.modules.tts.audio_dubber import PARTIAL_TIMELINE_NAME
+        self.assertEqual(PARTIAL_TIMELINE_NAME, PARTIAL_FILENAME)
 
 
 if __name__ == "__main__":
