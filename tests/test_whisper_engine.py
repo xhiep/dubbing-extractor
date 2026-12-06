@@ -125,7 +125,8 @@ class WhisperChunkedTests(unittest.TestCase):
 
     def _run(self, model, workdir):
         audio = Path(workdir) / "audio.wav"
-        audio.write_bytes(b"x")
+        if not audio.exists():  # KHÔNG ghi lại: mtime đổi là khoá tiến độ không khớp (đúng chủ ý), test sẽ chập chờn
+            audio.write_bytes(b"x")
         p = _patch_cuda(False)
         with p[0], p[1], p[2], p[3], \
                 patch.object(whisper_engine, "LOCAL_FFMPEG", Path("C:/ffmpeg/ffmpeg.exe")), \

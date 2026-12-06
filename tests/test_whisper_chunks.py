@@ -90,6 +90,15 @@ class ProgressTests(unittest.TestCase):
         ):
             self.assertEqual(wc.load_progress(self.path, other), {})
 
+    def test_changed_audio_file_invalidates(self):
+        import os
+        wc.save_progress(self.path, self.key, {0: []})
+        stat = self.audio.stat()
+        os.utime(self.audio, (stat.st_atime, stat.st_mtime + 5))  # audio bị thay -> không dùng tiến độ cũ
+        self.assertEqual(wc.load_progress(self.path, wc.make_progress_key(self.audio, "large", "zh", self.plan)), {})
+        self.audio.write_bytes(b"x" * 99)
+        self.assertEqual(wc.load_progress(self.path, wc.make_progress_key(self.audio, "large", "zh", self.plan)), {})
+
     def test_failed_save_keeps_old_file(self):
         wc.save_progress(self.path, self.key, {0: [{"text": "ok"}]})
         with self.assertRaises(TypeError):
