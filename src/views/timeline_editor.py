@@ -1891,7 +1891,8 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def _on_mix_changed(self) -> None:
-        if self._inspector_guard or not self.project or self._read_only:
+        # U12: mức trộn tiếng chỉnh được cả ở bản dở/xem trước (``_mark_dirty`` lưu chênh lệch ra file riêng).
+        if self._inspector_guard or not self.project:
             return
         self.project.source_volume = self.a1_vol.value() / 100.0
         self.project.music_volume = self.music_vol.value() / 100.0
@@ -1901,7 +1902,7 @@ class TimelineEditor(QWidget):
         self._mark_dirty()
 
     def _on_track_flags_changed(self) -> None:
-        if self._inspector_guard or not self.project or self._read_only:
+        if self._inspector_guard or not self.project:
             return
         self.project.dub_track.mute = self.track_mute_chk.isChecked()
         self.project.dub_track.solo = self.track_solo_chk.isChecked()
@@ -1944,11 +1945,13 @@ class TimelineEditor(QWidget):
         self.regen_btn.setEnabled(True)
         self.undo_btn.setEnabled(self.commands.can_undo)
         self.redo_btn.setEnabled(self.commands.can_redo)
-        # Thiết lập cho cả video thì chờ bản thật.
-        whole_video = [self.a1_vol, self.music_vol, self.a2_vol, self.ducking_chk,
-                       self.track_mute_chk, self.track_solo_chk, *self._app_sections]
-        for widget in whole_video:
+        # Thiết lập cho cả video thì chờ bản thật. Mức trộn tiếng (giọng gốc, nhạc, A2, duck, mute/solo A2)
+        # KHÔNG nằm trong số này: nó không cần render nên chỉnh được ở mọi giai đoạn (U12).
+        for widget in self._app_sections:
             widget.setEnabled(not locked)
+        for widget in (self.a1_vol, self.music_vol, self.a2_vol, self.ducking_chk,
+                       self.track_mute_chk, self.track_solo_chk):
+            widget.setEnabled(True)
 
     def _schedule_cover_edit(self) -> None:
         if not self._cover_guard and self.cover_group.isEnabled():
