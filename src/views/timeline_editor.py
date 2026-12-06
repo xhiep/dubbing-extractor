@@ -73,6 +73,7 @@ from ..timeline.commands import (
     CommandStack,
     make_add_marker_command,
     make_autofit_command,
+    make_pack_left_command,
     make_delete_clips_command,
     make_delete_subtitles_command,
     make_edit_clip_command,
@@ -692,6 +693,7 @@ class TimelineEditor(QWidget):
         for label, slot, obj, name in (
             ("Tải", self._on_load_clicked, "secondaryButton", "Tải timeline"),
             ("Auto-fit", self.autofit_all, "secondaryButton", "Auto-fit toàn bộ clip"),
+            ("Dồn giọng", self.pack_voices_left, "secondaryButton", "Dồn các giọng phía sau clip đang chọn về bên trái"),
             ("Lưu", self.save, "secondaryButton", "Lưu timeline"),
             ("Xuất", self.export, "primaryButton", "Xuất video lồng tiếng"),
         ):
@@ -1697,6 +1699,33 @@ class TimelineEditor(QWidget):
         red_str = ", ".join(f"#{cid}" for cid in res.red_clip_ids[:8])
         extra = f" · còn {len(res.red_clip_ids)} clip đỏ ({red_str})" if res.red_clip_ids else " · tất cả đã vừa!"
         self._set_status(f"Auto-fit xong ({res.fitted_count} vừa, {res.borrowed_count} mượn khoảng trống{extra})")
+
+    def _pack_anchor_id(self) -> int | None:
+        """Clip làm mốc cho 'Dồn giọng': clip đang chọn (nhiều clip thì clip đứng cuối); không chọn thì clip ngay trước playhead."""
+        if not self.project:
+            return None
+        selected = self._selected_clips()
+        if selected:
+            return max(selected, key=lambda c: (c.start_ms, c.id)).id
+        before = [c for c in self.project.dub_track.clips if c.start_ms <= self.playback.playhead_ms]
+        if before:
+            return max(before, key=lambda c: (c.start_ms, c.id)).id
+        return None
+
+    def pack_voices_left(self) -> None:
+        if not self.project or not self.project.dub_track.clips:
+            return
+        anchor_id = self._pack_anchor_id()
+        res_holder = []
+        cmd = make_pack_left_command(self.project.dub_track, anchor_id, result_out=res_holder)
+        self.commands.execute(cmd)
+        self._after_model_edit()
+        res = res_holder[0] if res_holder else None
+        where = f"sau clip #{anchor_id}" if anchor_id is not None else "từ đầu timeline"
+        if res is None or res.moved_count == 0:
+            return self._set_status(f"Dồn giọng: không có clip nào {where} cần dời sang trái")
+        lag = f" · clip trễ nhất còn {res.max_lag_after_ms / 1000:.1f}s so với sub" if res.max_lag_after_ms > 500 else ""
+        self._set_status(f"Đã dồn {res.moved_count} clip {where}, thu về {res.recovered_ms / 1000:.1f}s{lag}")
 
     def add_marker(self) -> None:
         if self._read_only:
