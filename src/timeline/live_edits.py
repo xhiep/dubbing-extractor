@@ -17,6 +17,13 @@ logger = logging.getLogger(__name__)
 EDITS_FILENAME = "dub_timeline.edits.json"
 # Trường nhận diện câu: khác đi nghĩa là số thứ tự này giờ thuộc câu khác, không được áp chỉnh sửa cũ.
 _IDENTITY = {"clips": "raw_audio", "subtitles": "text"}
+# U12: mức trộn cả video (giọng gốc, nhạc, A2, duck, mute/solo A2). Giá trị mặc định = mặc định của ``Project``.
+MIX_KEY = "mix"
+_MIX_DEFAULTS = {
+    "source_volume": 0.0, "music_volume": 0.0, "dub_volume": 1.0, "ducking": False,
+    "dub_mute": False, "dub_solo": False,
+}
+_MIX_VOLUMES = ("source_volume", "music_volume", "dub_volume")
 
 
 def _items(payload: dict, kind: str) -> list:
@@ -28,9 +35,34 @@ def _items(payload: dict, kind: str) -> list:
     return []
 
 
+def _dub_track(payload: dict) -> Optional[dict]:
+    for track in payload.get("tracks", []):
+        if track.get("type") == "dub":
+            return track
+    return None
+
+
+def _mix_values(payload: dict) -> dict:
+    track = _dub_track(payload) or {}
+    values = {key: payload.get(key, default) for key, default in _MIX_DEFAULTS.items()}
+    values["dub_mute"] = track.get("mute", False)
+    values["dub_solo"] = track.get("solo", False)
+    return values
+
+
+def _same_mix_value(key: str, before, after) -> bool:
+    if key in _MIX_VOLUMES:  # thanh trượt chỉ có bước 1%: lệch làm tròn không phải chỉnh tay
+        return round(float(before) * 100) == round(float(after) * 100)
+    return bool(before) == bool(after)
+
+
 def diff_edits(base: dict, current: dict) -> dict:
     """Chênh lệch giữa bản do lượt lồng tiếng ghi (``base``) và bản người dùng đang có."""
     edits: dict = {}
+    before_mix, after_mix = _mix_values(base), _mix_values(current)
+    mix = {key: after_mix[key] for key in _MIX_DEFAULTS if not _same_mix_value(key, before_mix[key], after_mix[key])}
+    if mix:
+        edits[MIX_KEY] = mix
     for kind, key in _IDENTITY.items():
         before = {item["id"]: item for item in _items(copy.deepcopy(base), kind)}
         after = {item["id"]: item for item in _items(copy.deepcopy(current), kind)}
@@ -47,6 +79,16 @@ def diff_edits(base: dict, current: dict) -> dict:
 def apply_edits(payload: dict, edits: Optional[dict]) -> dict:
     """Trả bản sao của ``payload`` đã áp chỉnh sửa. Áp nhiều lần cho cùng kết quả."""
     result = copy.deepcopy(payload)
+    mix = (edits or {}).get(MIX_KEY)
+    if isinstance(mix, dict):
+        for key in ("source_volume", "music_volume", "dub_volume", "ducking"):
+            if key in mix:
+                result[key] = mix[key]
+        track = _dub_track(result)
+        if track is not None:
+            for key, field in (("dub_mute", "mute"), ("dub_solo", "solo")):
+                if key in mix:
+                    track[field] = bool(mix[key])
     for kind, key in _IDENTITY.items():
         part = (edits or {}).get(kind)
         if not part:
