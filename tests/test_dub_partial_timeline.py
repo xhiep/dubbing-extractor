@@ -124,6 +124,30 @@ class PartialTimelineTests(unittest.TestCase):
         self.assertEqual(starts[0], 700)
         self.assertEqual(len(starts), 4)
 
+    def test_mix_edits_made_while_running_are_in_the_final_timeline(self):
+        """U12: chỉnh Giọng gốc/Nhạc/A2/mute trong lúc đang tạo giọng, xong lượt không được mất."""
+        def edit(path, done, total):
+            if done != 1:
+                return
+            base = load_project(path, backup_v1=False)[0].to_dict()
+            now = json.loads(json.dumps(base))
+            now.update(source_volume=0.6, music_volume=0.3)
+            now["tracks"][0]["mute"] = True
+            save_edits(self.out, diff_edits(base, now))
+
+        result = self.run_dub(partial_every=1, partial_cb=edit)
+        final = self.read(result["timeline"])
+        self.assertEqual((final["source_volume"], final["music_volume"]), (0.6, 0.3))
+        self.assertTrue(final["tracks"][0]["mute"])
+        self.assertEqual(len(final["tracks"][0]["clips"]), 4)
+
+    def test_mix_edit_saved_before_any_voice_exists_is_applied(self):
+        """U12: chỉnh ở bản xem trước (chưa có giọng nào), file chỉnh sửa có sẵn trước khi lượt tạo giọng chạy."""
+        save_edits(self.out, {"mix": {"source_volume": 0.45}})
+        final = self.read(self.run_dub(partial_every=0)["timeline"])
+        self.assertEqual(final["source_volume"], 0.45)
+        self.assertEqual(final["dub_volume"], 1.35)  # thứ không chỉnh vẫn theo mặc định của app
+
     def test_zero_disables_snapshots(self):
         calls = []
         self.run_dub(partial_every=0, partial_cb=lambda *a: calls.append(a))
