@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any, Iterable, Optional, Sequence
 
 from .model import MIN_SUBTITLE_DURATION_MS, SubtitleItem
+from .snapping import snap_ms
 
 MIN_RANGE_MS = 500
 MAX_RANGE_MS = 10 * 60 * 1000  # công cụ vá chỗ sót, không để nhận dạng lại cả video
@@ -104,6 +105,25 @@ def format_range_summary(start_ms: int, end_ms: int) -> str:
         return ("0" if seconds == 0 else f"{seconds:.1f}".replace(".", ",")) + " giây"
     minutes, rest = divmod(int(round(seconds)), 60)
     return f"{minutes} phút {rest:02d} giây"
+
+
+def range_from_drag(
+    anchor_ms: int,
+    current_ms: int,
+    duration_ms: Optional[int] = None,
+    snap_points: Sequence[int] = (),
+    threshold_ms: int = 0,
+) -> tuple[int, int]:
+    """Khoảng ``(start, end)`` từ thao tác kéo chuột trên thước: kẹp ``[0, duration]``, bám mép gần nhất
+    (trong ``threshold_ms``) rồi sắp thứ tự, kéo ngược chiều vẫn ra khoảng xuôi."""
+    def fix(ms: int) -> int:
+        ms = max(0, int(ms))
+        if duration_ms is not None:
+            ms = min(ms, int(duration_ms))
+        return snap_ms(ms, list(snap_points), threshold_ms)
+
+    a, b = fix(anchor_ms), fix(current_ms)
+    return (a, b) if a <= b else (b, a)
 
 
 def suggest_range(subs: Iterable[SubtitleItem], playhead_ms: int, fallback_ms: int = 10_000) -> tuple[int, int]:

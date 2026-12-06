@@ -194,3 +194,31 @@ class RangeTextTests(unittest.TestCase):
         self.assertEqual(format_range_summary(0, 65_000), "1 phút 05 giây")
         self.assertEqual(format_range_summary(5_000, 5_000), "0 giây")
         self.assertEqual(format_range_summary(9_000, 5_000), "0 giây")
+
+
+class RangeFromDragTests(unittest.TestCase):
+    """Y2e-3: Shift+kéo trên thước -> khoảng (start, end) đã sắp thứ tự, kẹp biên, bám mép."""
+
+    def test_orders_the_two_ends_whichever_way_you_drag(self):
+        from src.timeline.redetect import range_from_drag
+        self.assertEqual(range_from_drag(2000, 9000, 60_000), (2000, 9000))
+        self.assertEqual(range_from_drag(9000, 2000, 60_000), (2000, 9000))
+
+    def test_clamps_to_zero_and_duration(self):
+        from src.timeline.redetect import range_from_drag
+        self.assertEqual(range_from_drag(-500, 70_000, 60_000), (0, 60_000))
+
+    def test_snaps_each_end_to_nearby_points_only_within_threshold(self):
+        from src.timeline.redetect import range_from_drag
+        points = [0, 10_000, 20_000]
+        self.assertEqual(range_from_drag(9_950, 20_040, 60_000, points, 80), (10_000, 20_000))
+        self.assertEqual(range_from_drag(9_800, 20_300, 60_000, points, 80), (9_800, 20_300))
+
+    def test_no_points_or_zero_threshold_means_no_snapping(self):
+        from src.timeline.redetect import range_from_drag
+        self.assertEqual(range_from_drag(9_950, 20_040, 60_000), (9_950, 20_040))
+        self.assertEqual(range_from_drag(9_950, 20_040, 60_000, [10_000, 20_000], 0), (9_950, 20_040))
+
+    def test_unknown_duration_only_clamps_at_zero(self):
+        from src.timeline.redetect import range_from_drag
+        self.assertEqual(range_from_drag(-5, 90_000, None), (0, 90_000))
