@@ -322,6 +322,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên U6g). Không có code dở. Khối này đứng trên khối 'phiên U6f'.**
+1. Chủ repo gặp (video 131 phút): 'Chuẩn bị media lỗi: [WinError 5] ... _timeline_cache\a1_*.tmp'. Nguyên nhân suy ra từ code: `load_path` chỉ đặt cờ huỷ, luồng `MediaPrepWorker` cũ vẫn chạy FFmpeg, luồng mới ghi cùng file tạm.
+2. Sửa: khoá theo `cache_dir` trong `MediaPrepWorker._run`. Test `tests/test_media_prep_concurrency.py` tái hiện được 2 FFmpeg chạy chồng (trước sửa) trên Linux; CHƯA tái hiện đúng WinError 5, CHƯA chạy Windows.
+3. Còn hở: app bị tắt giữa lúc tạo proxy có thể để lại proxy dở (`ensure_preview_proxy` ghi thẳng vào file đích).
+4. U6f đã push; chủ repo chạy Windows 52/52 trước khi push.
+📝 Lesson learned: cờ huỷ không dừng được tiến trình con đang chạy; việc ghi cache dùng chung phải xếp hàng.
+
 **CẬP NHẬT 2026-12-06 (phiên U6f). Không có code dở. Khối này đứng trên khối 'phiên U6e'.**
 1. U6f-1: sidebar tô sáng theo `pages.currentChanged` (lỗi: `_start`, `_continue_after_review`, `_complete` đổi trang nhưng không đổi nút).
 2. U6f-2: `qt_app._on_partial_timeline` tự `_switch_page(PAGE_EDITOR)` một lần mỗi lượt, chỉ khi editor đã nạp đúng bản dở (đang phát timeline khác thì chờ bản dở sau). Lượt chỉ có 1 câu không có bản dở nên không tự chuyển.
