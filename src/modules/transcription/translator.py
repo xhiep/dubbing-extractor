@@ -140,7 +140,7 @@ def _build_ai_system_prompt(target_lang: str) -> str:
         "4. TÁCH/GỌN CÂU VỪA NHỊP VIDEO: Dịch văn nói gãy gọn, súc tích, tránh câu rườm rà dài hơn khẩu hình và thời lượng gốc.\n"
         "5. Đầu vào gồm các khối '### SEGMENT <id>'; mỗi từ gốc được đánh số dạng [0]từ [1]từ, "
         "đánh số lại từ 0 ở mỗi khối.\n"
-        "6. Trong mỗi khối, tách bản dịch thành từng câu trọn ý. Mỗi câu kết thúc bằng dấu . ! ? hoặc …\n"
+        "6. Trong mỗi khối, tách bản dịch thành từng câu trọn ý. Mỗi câu kết thúc bằng dấu . ! hoặc ?; tuyệt đối không dùng dấu ba chấm (... hoặc …).\n"
         "7. src_word_start và src_word_end là số của từ gốc đầu tiên và cuối cùng mà câu đó dịch; "
         "các câu theo đúng thứ tự, không chồng nhau.\n"
         "8. ĐỊNH DẠNG ĐẦU RA: chỉ trả về JSON, không giải thích, không lặp lại ngữ cảnh tham khảo, đủ mọi id:\n"

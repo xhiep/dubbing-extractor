@@ -55,7 +55,7 @@ QUY TẮC BẮT BUỘC
 2. KHÔNG gộp câu, KHÔNG tách câu, KHÔNG xóa dòng, KHÔNG thêm dòng. File có {count} dòng,
    kết quả phải có đúng {count} dòng, id từ 1 đến {count}.
 3. Nội dung của dòng nào ở lại đúng dòng đó, không chuyển chữ sang dòng khác.
-4. Mỗi "text" không được để trống, không còn chữ Hán, và phải kết thúc bằng dấu chấm câu (. ! ? …).
+4. Mỗi "text" không được để trống, không còn chữ Hán, và phải kết thúc bằng dấu chấm câu (. ! hoặc ?), không dùng dấu ba chấm.
 5. Không sửa "original".
 6. Thời gian "start"/"end" có dạng phút:giây.mili (ví dụ "01:02.345"). Nên giữ nguyên.
    Nếu buộc phải sửa: end lớn hơn start, và các dòng không được chồng thời gian lên nhau.
@@ -91,7 +91,7 @@ QUY TẮC BẮT BUỘC (vi phạm thì app từ chối file hoặc lồng tiến
 - Giữ nguyên "id", "start", "end", "original" của mọi dòng; chỉ điền "text".
 - Đúng {count} dòng, id từ 1 đến {count}: KHÔNG gộp, KHÔNG tách, KHÔNG xóa, KHÔNG thêm dòng;
   nội dung của dòng nào ở lại đúng dòng đó.
-- "text" không để trống, không còn chữ Hán, và kết thúc bằng dấu . ! ? hoặc …
+- "text" không để trống, không còn chữ Hán, và kết thúc bằng dấu . ! hoặc ?, không dùng dấu ba chấm
 - CHỈ trả về JSON cùng cấu trúc với file đầu vào, không giải thích, không thêm chữ nào khác.
 - Nếu câu trả lời bị cắt giữa chừng, người dùng sẽ gõ "tiếp tục từ id N": trả một danh sách JSON hợp lệ
   bắt đầu từ trọn dòng id N đến hết, giữ nguyên cách xưng hô đã dùng. Người dùng ghép các phần thành MỘT danh sách JSON trước khi nhập vào app.

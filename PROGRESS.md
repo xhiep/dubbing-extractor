@@ -383,6 +383,13 @@ Câu hỏi còn mở: VRAM thực của máy; logo có đứng yên một chỗ 
 
 ## Bước tiếp theo (CẬP NHẬT MỖI LẦN DỪNG — ghi cụ thể, người/phiên sau đọc là làm được ngay)
 
+**CẬP NHẬT 2026-12-06 (phiên X2 — sửa prompt dịch: ngắn gọn, không dấu ba chấm). Khối này đứng trên khối 'phiên X'.**
+1. Yêu cầu chủ repo: prompt dịch đẩy qua AI/API phải dùng từ ngữ ngắn gọn, không dùng dấu "...". Sửa MỘT chỗ chung `src/utils/translation_style.py::VIETNAMESE_STYLE_RULES` (thêm khối 'NGẮN GỌN, KHÔNG DẤU BA CHẤM', bỏ các '...' trong chính văn bản luật) nên cả 3 prompt (API, `prompt_gemini_dich.txt`, `huong_dan_cho_AI.txt`) đổi cùng lúc. Bỏ `…` khỏi quy tắc 'câu kết thúc bằng' ở `translator._build_ai_system_prompt` và `translation_io` (hai chỗ). Mục I vẫn đúng hợp đồng: đủ id, không gộp/tách dòng, chỉ trả JSON.
+2. Test Linux: `tests.test_translation_prompts` (+4 test `ShortNoEllipsisTests`) + `test_translator` + `test_translator_split` + `test_empty_translation` = 50/50 OK; mutation 3/3 bị bắt. CHƯA chạy Windows, CHƯA thử với AI thật.
+3. Giới hạn: đây chỉ là chỉ dẫn trong prompt; AI vẫn có thể lỡ trả '...'. Code KHÔNG tự lọc (`ensure_sentence_end` vẫn chấp nhận `…`; không đổi để khỏi đụng hành vi cũ). Nếu bấm tay thấy AI vẫn trả '...': thêm bước hậu xử lý `_clean_translated_line` đổi '...'/'…' thành dấu phẩy hoặc chấm (cần chủ repo đồng ý, kèm test).
+4. Bấm tay: dịch một video ngắn bằng AI/API thật, mở bảng review: bản dịch không còn '...' hoặc '…', câu ngắn hơn trước; xuất file Gemini thủ công, mở `prompt_gemini_dich.txt`: có khối 'NGẮN GỌN, KHÔNG DẤU BA CHẤM'.
+📝 Lesson learned (X2): luật dùng chung đặt ở một nơi thì sửa một lần là đủ, nhưng phải rà các câu CÒN LẠI mâu thuẫn (quy tắc 'kết thúc bằng … ' và chính các ví dụ có '...' trong văn bản luật) vì AI bắt chước ví dụ. Test nên khẳng định 'chỉ còn đúng dòng cấm chứa dấu ba chấm'.
+
 **CẬP NHẬT 2026-12-06 (phiên X — nút 'Dồn giọng', nhánh `feature/ai-translate-timeline-rework`, nền `69b1fe0`). Không có code dở, cây làm việc sạch.**
 1. Yêu cầu chủ repo: video dài lệch nhiều, kéo tay được một phần rồi cần nút đẩy các giọng phía sau dồn về trái, gần sub nhất có thể. Làm X1 (`b5f1753`) + X2 (`3d97092`), xem mục X. KHÔNG code lại.
 2. Test Linux (Python 3.13, PySide6 6.12.1 offscreen, stub torch/whisper/winsound/tkinter/cv2/yt_dlp đặt NGOÀI repo ở thư mục scratchpad `.../scratchpad/stubs/sitecustomize.py`): `tests.test_pack_left` (14) + `tests.test_pack_left_ui` (6) + `test_timeline_domain` + `test_timeline_editor_ui` + `test_flush_on_close` + `test_live_edits` + `test_partial_editing` = 70/70 OK. CHƯA chạy toàn suite, CHƯA chạy Windows, CHƯA bấm tay.

@@ -70,5 +70,41 @@ class ApiSystemPromptTests(unittest.TestCase):
         self.assertNotIn(VIETNAMESE_STYLE_RULES, translator._build_ai_system_prompt("en"))
 
 
+class ShortNoEllipsisTests(unittest.TestCase):
+    """Yêu cầu 2026-12-06: dịch ngắn gọn và tuyệt đối không dùng dấu ba chấm, ở mọi prompt."""
+
+    def _prompts(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        _j, guide = tio.export_for_translation(SEGS, Path(temp.name))
+        return {
+            "guide": guide.read_text(encoding="utf-8"),
+            "gemini": tio.manual_prompt_text(2),
+            "api": translator._build_ai_system_prompt("vi"),
+        }
+
+    def test_shared_rules_forbid_ellipsis_and_ask_for_short_wording(self):
+        self.assertIn("NGẮN GỌN, KHÔNG DẤU BA CHẤM", VIETNAMESE_STYLE_RULES)
+        self.assertIn("KHÔNG dùng dấu ba chấm", VIETNAMESE_STYLE_RULES)
+        self.assertIn("ngắn gọn", VIETNAMESE_STYLE_RULES)
+
+    def test_every_prompt_carries_the_rule(self):
+        prompts = self._prompts()
+        self.assertEqual(set(prompts), {"guide", "gemini", "api"})
+        for name, text in prompts.items():
+            self.assertIn("KHÔNG DẤU BA CHẤM", text, name)
+
+    def test_no_prompt_tells_the_model_to_end_a_sentence_with_ellipsis(self):
+        for name, text in self._prompts().items():
+            self.assertNotIn("! ? …", text, name)
+            self.assertNotIn("! ? hoặc …", text, name)
+
+    def test_style_rules_do_not_model_ellipsis_in_their_own_examples(self):
+        # Mọi lần xuất hiện của '...' hoặc '…' trong luật chỉ được nằm ở dòng cấm.
+        lines = [ln for ln in VIETNAMESE_STYLE_RULES.splitlines() if "..." in ln or "…" in ln]
+        self.assertEqual(len(lines), 1)
+        self.assertIn("Tuyệt đối KHÔNG dùng dấu ba chấm", lines[0])
+
+
 if __name__ == "__main__":
     unittest.main()
