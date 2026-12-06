@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+from .video_speed import clamp_video_speed
+
 SPEED_MIN_SAFE = 0.85
 SPEED_MAX_SAFE = 1.30
 SPEED_MIN_HARD = 0.25
@@ -299,6 +301,9 @@ class Project:
     subtitles: list[SubtitleItem] = field(default_factory=list)
     markers: list[Marker] = field(default_factory=list)
     scene_cuts: list[int] = field(default_factory=list)
+    # Tốc độ hình + âm thanh gốc chỉnh trong tab Biên tập (xem timeline/video_speed.py).
+    # None = chưa chỉnh: dùng video nền như đang có (hành vi cũ), không ghi khoá này ra file.
+    video_speed: float | None = None
 
     @property
     def dub_track(self) -> Track:
@@ -386,10 +391,11 @@ class Project:
             subtitles=subtitles,
             markers=markers,
             scene_cuts=scene_cuts,
+            video_speed=None if v2.get("video_speed") is None else clamp_video_speed(v2.get("video_speed")),
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "version": 2,
             "video": self.video,
             "fps": self.fps,
@@ -403,6 +409,9 @@ class Project:
             "markers": [m.to_dict() for m in self.markers],
             "scene_cuts": list(self.scene_cuts),
         }
+        if self.video_speed is not None:
+            data["video_speed"] = clamp_video_speed(self.video_speed)
+        return data
 
 
 def migrate_v1_dict(data: dict[str, Any]) -> dict[str, Any]:
