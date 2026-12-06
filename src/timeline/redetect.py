@@ -51,6 +51,61 @@ def validate_range(start_ms: int, end_ms: int) -> tuple[int, int]:
     return start_ms, end_ms
 
 
+_TIME_HINT = "ví dụ 08:09.491 hoặc 489.491"
+
+
+def parse_timecode(text: str) -> int:
+    """Giờ người dùng gõ -> mili giây. Nhận ``M:SS(.mmm)``, ``H:MM:SS(.mmm)`` hoặc giây thuần ``489.491``.
+
+    Dấu thập phân là ``.`` hoặc ``,``. Chỉ giây thuần được vượt 59; khi có dấu ``:`` thì giây (và phút nếu
+    có giờ) phải nhỏ hơn 60. Sai định dạng thì ``ValueError`` kèm ví dụ.
+    """
+    raw = str(text or "").strip().replace(",", ".")
+    if not raw:
+        raise ValueError(f"Chưa nhập thời gian ({_TIME_HINT}).")
+    parts = raw.split(":")
+    if len(parts) > 3 or not all(p.isdigit() for p in parts[:-1]):
+        raise ValueError(f"Thời gian '{text.strip()}' không đúng định dạng ({_TIME_HINT}).")
+    whole, _, frac = parts[-1].partition(".")
+    if not whole.isdigit() or (frac and not frac.isdigit()) or (parts[-1].count(".") > 1):
+        raise ValueError(f"Thời gian '{text.strip()}' không đúng định dạng ({_TIME_HINT}).")
+    if len(parts) > 1 and int(whole) >= 60:
+        raise ValueError(f"Giây phải nhỏ hơn 60 khi viết kiểu phút:giây ('{text.strip()}').")
+    if len(parts) == 3 and int(parts[1]) >= 60:
+        raise ValueError(f"Phút phải nhỏ hơn 60 khi có giờ ('{text.strip()}').")
+    seconds = int(whole)
+    if len(parts) == 2:
+        seconds += int(parts[0]) * 60
+    elif len(parts) == 3:
+        seconds += int(parts[1]) * 60 + int(parts[0]) * 3600
+    millis = round(int(frac) / 10 ** len(frac) * 1000) if frac else 0
+    return seconds * 1000 + millis
+
+
+def parse_range_text(start_text: str, end_text: str) -> tuple[int, int]:
+    """Hai ô giờ trong hộp 'Nhận diện lại' -> ``(start_ms, end_ms)`` hợp lệ, hoặc ``ValueError`` nói rõ ô nào sai."""
+    try:
+        start_ms = parse_timecode(start_text)
+    except ValueError as exc:
+        raise ValueError(f"Ô 'Từ': {exc}") from None
+    try:
+        end_ms = parse_timecode(end_text)
+    except ValueError as exc:
+        raise ValueError(f"Ô 'Đến': {exc}") from None
+    if end_ms <= start_ms:
+        raise ValueError("Giờ 'Đến' phải sau giờ 'Từ'.")
+    return validate_range(start_ms, end_ms)
+
+
+def format_range_summary(start_ms: int, end_ms: int) -> str:
+    """Độ dài khoảng cho người đọc: ``29,1 giây`` hoặc ``1 phút 05 giây`` (không âm)."""
+    seconds = max(0, int(end_ms) - int(start_ms)) / 1000.0
+    if seconds < 60:
+        return ("0" if seconds == 0 else f"{seconds:.1f}".replace(".", ",")) + " giây"
+    minutes, rest = divmod(int(round(seconds)), 60)
+    return f"{minutes} phút {rest:02d} giây"
+
+
 def suggest_range(subs: Iterable[SubtitleItem], playhead_ms: int, fallback_ms: int = 10_000) -> tuple[int, int]:
     """Khoảng gợi ý quanh playhead: đúng khoảng trống giữa hai phụ đề kề nhau nếu trống >= 1 giây.
 

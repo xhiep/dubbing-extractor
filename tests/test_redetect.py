@@ -105,3 +105,92 @@ class AddSubtitlesCommandTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TimecodeParseTests(unittest.TestCase):
+    """Y2e-1: người dùng gõ giờ theo phút (như đồng hồ timeline) hoặc giây thuần."""
+
+    def test_minutes_seconds_millis_like_the_timeline_clock(self):
+        from src.timeline.redetect import parse_timecode
+        self.assertEqual(parse_timecode("08:09.491"), 489_491)
+        self.assertEqual(parse_timecode("8:09.491"), 489_491)
+        self.assertEqual(parse_timecode("08:09"), 489_000)
+        self.assertEqual(parse_timecode("0:00.500"), 500)
+
+    def test_plain_seconds_and_vietnamese_decimal_comma(self):
+        from src.timeline.redetect import parse_timecode
+        self.assertEqual(parse_timecode("489.491"), 489_491)
+        self.assertEqual(parse_timecode("489,491"), 489_491)
+        self.assertEqual(parse_timecode("90"), 90_000)
+        self.assertEqual(parse_timecode("  12.5  "), 12_500)
+
+    def test_hours_and_fraction_rounding(self):
+        from src.timeline.redetect import parse_timecode
+        self.assertEqual(parse_timecode("1:02:03"), 3_723_000)
+        self.assertEqual(parse_timecode("1:02:03.250"), 3_723_250)
+        self.assertEqual(parse_timecode("0:01.9996"), 2_000)  # làm tròn tới mili giây
+
+    def test_bad_input_raises_value_error_with_message(self):
+        from src.timeline.redetect import parse_timecode
+        for bad in ("", "   ", "abc", "-5", "8:75", "1:75:00", "1:2:3:4", "8:", ":30", "1..2", "08:09.x"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError) as ctx:
+                    parse_timecode(bad)
+                self.assertTrue(str(ctx.exception))
+
+    def test_boundaries_59_ok_60_rejected(self):
+        from src.timeline.redetect import parse_timecode
+        self.assertEqual(parse_timecode("8:59"), 539_000)
+        self.assertEqual(parse_timecode("1:59:59"), 7_199_000)
+        self.assertEqual(parse_timecode("75"), 75_000)  # giây thuần được vượt 59
+        for bad in ("8:60", "1:60:00", "1:00:60"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    parse_timecode(bad)
+
+    def test_roundtrip_with_format_ms_timecode(self):
+        from src.timeline.model import format_ms_timecode
+        from src.timeline.redetect import parse_timecode
+        for ms in (0, 999, 60_000, 489_491, 3_599_999):
+            self.assertEqual(parse_timecode(format_ms_timecode(ms)), ms)
+
+
+class RangeTextTests(unittest.TestCase):
+    def test_parse_range_text_ok(self):
+        from src.timeline.redetect import parse_range_text
+        self.assertEqual(parse_range_text("08:09.491", "08:38.580"), (489_491, 518_580))
+
+    def test_parse_range_text_names_the_bad_field(self):
+        from src.timeline.redetect import parse_range_text
+        with self.assertRaises(ValueError) as a:
+            parse_range_text("xx", "08:38")
+        self.assertIn("Từ", str(a.exception))
+        with self.assertRaises(ValueError) as b:
+            parse_range_text("08:09", "yy")
+        self.assertIn("Đến", str(b.exception))
+
+    def test_end_must_be_after_start(self):
+        from src.timeline.redetect import parse_range_text
+        with self.assertRaises(ValueError) as ctx:
+            parse_range_text("08:38", "08:09")
+        self.assertIn("sau", str(ctx.exception))
+
+    def test_equal_start_and_end_gets_the_order_message(self):
+        from src.timeline.redetect import parse_range_text
+        with self.assertRaises(ValueError) as ctx:
+            parse_range_text("08:09", "08:09")
+        self.assertIn("sau", str(ctx.exception))
+
+    def test_reuses_validate_range_limits(self):
+        from src.timeline.redetect import parse_range_text
+        with self.assertRaises(ValueError):
+            parse_range_text("00:10.000", "00:10.200")  # quá ngắn
+        with self.assertRaises(ValueError):
+            parse_range_text("00:00", "11:00")  # quá dài (> 10 phút)
+
+    def test_summary_text(self):
+        from src.timeline.redetect import format_range_summary
+        self.assertEqual(format_range_summary(489_491, 518_580), "29,1 giây")
+        self.assertEqual(format_range_summary(0, 65_000), "1 phút 05 giây")
+        self.assertEqual(format_range_summary(5_000, 5_000), "0 giây")
+        self.assertEqual(format_range_summary(9_000, 5_000), "0 giây")
