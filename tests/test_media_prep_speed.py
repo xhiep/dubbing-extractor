@@ -127,14 +127,14 @@ class MediaPrepSpeedTests(unittest.TestCase):
 
 
 class CallSiteTests(unittest.TestCase):
-    def test_load_path_passes_project_video_speed(self):
+    def test_prep_worker_passes_project_video_speed_only_when_overridden(self):
         tree = ast.parse(SRC.read_text(encoding="utf-8"))
         calls = [n for n in ast.walk(tree)
                  if isinstance(n, ast.Call) and getattr(n.func, "id", "") == "MediaPrepWorker"]
         self.assertEqual(len(calls), 1)
         kw = {k.arg: ast.unparse(k.value) for k in calls[0].keywords}
         # Z4: chỉ co giãn stem khi hình cũng được dựng từ video gốc theo tốc độ (xem test_editor_video_plan).
-        self.assertEqual(kw.get("video_speed"), "project.video_speed if self._video_plan.overridden else None")
+        self.assertEqual(kw.get("video_speed"), "project.video_speed if plan.overridden else None")
 
 
 if __name__ == "__main__":

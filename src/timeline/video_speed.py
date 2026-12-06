@@ -140,3 +140,16 @@ def next_playback_rate(speed: Any, ema_drift_ms: float, current_rate: float) -> 
     if abs(ema_drift_ms) < _DRIFT_SETTLED_MS:
         return base
     return current_rate
+
+
+def speed_control_state(has_original: bool, cover_at_export: bool) -> tuple[bool, str]:
+    """Ô 'Tốc độ video' có dùng được không: ``(bật, lý do khi tắt)``.
+
+    Cần ``video_goc.*`` (video nền đã nướng tốc độ cũ, không dựng lại được) và lượt che logo/sub làm lúc Xuất
+    (nếu đã che sẵn vào video nền thì dựng từ video gốc sẽ mất phần che).
+    """
+    if not has_original:
+        return False, "Không có video_goc.* trong thư mục output: chỉ chỉnh được tốc độ ở tab Xử lý rồi xử lý lại."
+    if not cover_at_export:
+        return False, "Lượt này đã che logo/sub sẵn vào video nền, dựng lại từ video gốc sẽ mất phần che: xử lý lại để chỉnh tốc độ."
+    return True, ""

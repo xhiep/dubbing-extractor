@@ -116,7 +116,16 @@ from ..timeline.model import (
 )
 from ..timeline.peaks import extract_peaks
 from ..timeline.playback import SyncPlaybackEngine
-from ..timeline.video_speed import VideoPlan, cuts_to_timeline, plan_video_source, timeline_duration_ms
+from ..timeline.video_speed import (
+    VideoPlan,
+    clamp_video_speed,
+    cuts_to_timeline,
+    find_original_video,
+    plan_video_source,
+    resolve_video_speed,
+    speed_control_state,
+    timeline_duration_ms,
+)
 from ..timeline.proxy import detect_scene_cuts, ensure_preview_proxy, get_cached_proxy_path, get_cached_scene_cuts
 from .timeline_canvas import TimelineCanvas
 
@@ -959,6 +968,28 @@ class TimelineEditor(QWidget):
         self.a2_vol.setToolTip("Âm lượng giọng lồng tiếng (A2)")
         self.a2_vol.valueChanged.connect(self._on_mix_changed)
         mix_bar.addWidget(self.a2_vol)
+
+        vspeed_lbl = QLabel("Tốc độ video")
+        vspeed_lbl.setStyleSheet("font-size:11px; font-weight:600;")
+        mix_bar.addWidget(vspeed_lbl)
+        self.video_speed_spin = QDoubleSpinBox()
+        self.video_speed_spin.setRange(0.5, 4.0)
+        self.video_speed_spin.setSingleStep(0.05)
+        self.video_speed_spin.setDecimals(2)
+        self.video_speed_spin.setValue(1.0)
+        self.video_speed_spin.setSuffix("x")
+        self.video_speed_spin.setKeyboardTracking(False)
+        self.video_speed_spin.setFixedWidth(72)
+        self.video_speed_spin.setAccessibleName("Tốc độ video")
+        self.video_speed_spin.setToolTip(
+            "Tốc độ cả video (hình + giọng gốc + nhạc nền đổi theo). Giọng lồng tiếng và phụ đề giữ nguyên vị trí."
+        )
+        self.video_speed_spin.valueChanged.connect(self._on_video_speed_changed)
+        mix_bar.addWidget(self.video_speed_spin)
+        self._video_speed_timer = QTimer(self)  # dồn nhiều lần bấm mũi tên thành MỘT lần dựng lại hình/stem
+        self._video_speed_timer.setSingleShot(True)
+        self._video_speed_timer.setInterval(500)
+        self._video_speed_timer.timeout.connect(self._apply_video_speed)
         center_l.addLayout(mix_bar)
         top_split.addWidget(center_box)
 
@@ -1484,7 +1515,10 @@ class TimelineEditor(QWidget):
             self.ducking_chk.setChecked(project.ducking)
             self.track_mute_chk.setChecked(project.dub_track.mute)
             self.track_solo_chk.setChecked(project.dub_track.solo)
+            self.video_speed_spin.setValue(resolve_video_speed(project.video_speed, self._render_meta))
             self._inspector_guard = False
+            self._video_speed_timer.stop()
+            self._refresh_video_speed_enabled()
 
             cache_dir = self.output_dir / "_timeline_cache"
             dub_dir = self.output_dir / "dub_segments"
@@ -1522,25 +1556,84 @@ class TimelineEditor(QWidget):
             else:
                 self._set_status(f"Đã tải {len(clips)} clip{note}")
 
-            raw_names = [c.raw_audio for c in clips if c.raw_audio]
-            self._prep_worker = MediaPrepWorker(
-                play_video or Path(""),
-                dub_dir,
-                cache_dir,
-                raw_names,
-                need_scenes=not bool(project.scene_cuts),
-                vocals_path=vocals_wav,
-                music_path=music_wav,
-                # Thiếu video_goc thì không co giãn stem (hình giữ nguyên) để âm thanh không lệch hình.
-                video_speed=project.video_speed if self._video_plan.overridden else None,
-                scene_speed=self._video_plan.speed,
-            )
-            self._prep_worker.status.connect(self._set_status)
-            self._prep_worker.ready.connect(self._on_media_ready)
-            self._prep_worker.scenesReady.connect(self._on_scenes_ready)
-            self._prep_worker.start()
+            self._start_prep_worker()
         except Exception as exc:
             self._set_status(f"Lỗi tải: {exc}")
+
+    def _start_prep_worker(self, need_scenes: bool | None = None) -> None:
+        """Chuẩn bị proxy/sóng/stem cho ``self._video_plan`` (dùng khi nạp và khi đổi tốc độ video)."""
+        project, out = self.project, self.output_dir
+        if project is None or out is None:
+            return
+        plan = self._video_plan
+        raw_names = [c.raw_audio for c in project.dub_track.clips if c.raw_audio]
+        self._prep_worker = MediaPrepWorker(
+            plan.path or Path(""),
+            out / "dub_segments",
+            out / "_timeline_cache",
+            raw_names,
+            need_scenes=(not bool(project.scene_cuts)) if need_scenes is None else need_scenes,
+            vocals_path=out / "audio_giong_noi.wav",
+            music_path=out / "audio_nhac_nen.wav",
+            # Thiếu video_goc thì không co giãn stem (hình giữ nguyên) để âm thanh không lệch hình.
+            video_speed=project.video_speed if plan.overridden else None,
+            scene_speed=plan.speed,
+        )
+        self._prep_worker.status.connect(self._set_status)
+        self._prep_worker.ready.connect(self._on_media_ready)
+        self._prep_worker.scenesReady.connect(self._on_scenes_ready)
+        self._prep_worker.start()
+
+    def _refresh_video_speed_enabled(self) -> None:
+        """Bật/tắt ô tốc độ video theo điều kiện dựng lại từ video gốc (xem ``speed_control_state``)."""
+        enabled, reason = speed_control_state(
+            find_original_video(self.output_dir) is not None,
+            cover_at_export_enabled(self._render_meta),
+        )
+        self.video_speed_spin.setEnabled(enabled)
+        self.video_speed_spin.setToolTip(
+            "Tốc độ cả video (hình + giọng gốc + nhạc nền đổi theo). Giọng lồng tiếng và phụ đề giữ nguyên vị trí."
+            if enabled
+            else reason
+        )
+
+    def _on_video_speed_changed(self, value: float) -> None:
+        if self._inspector_guard or not self.project:
+            return
+        self.project.video_speed = clamp_video_speed(value)
+        self._mark_dirty()  # bản dở/xem trước: lưu chênh lệch ra file riêng (live_edits)
+        self._video_speed_timer.start()
+
+    def _apply_video_speed(self) -> None:
+        """Dựng lại hình + stem theo ``project.video_speed`` mà KHÔNG nạp lại file (giữ undo, chọn, vị trí)."""
+        project, out = self.project, self.output_dir
+        if project is None or out is None or self.mixer is None:
+            return
+        if self._prep_worker is not None:
+            self._prep_worker.cancel()
+        position = int(self.playback.playhead_ms)
+        self.playback.pause()
+        plan = plan_video_source(out, self.video, project.video_speed)
+        self._video_plan = plan
+        play_video = plan.path
+        video_dur_ms = int(round(probe_duration(play_video) * 1000)) if play_video and play_video.exists() else 0
+        if plan.overridden:
+            video_dur_ms = timeline_duration_ms(video_dur_ms, plan.speed)
+        self.duration_ms = project.duration_ms(video_dur_ms)
+        project.scene_cuts = []  # mốc cắt cảnh cũ ở trục thời gian của tốc độ trước: tính lại
+        self.canvas.a1_peaks = None
+        self.mixer.source_audio = None  # tới khi stem co giãn xong, tránh phát giọng gốc lệch tốc độ
+        self.mixer.music_audio = None
+        cache_dir = out / "_timeline_cache"
+        initial_video = get_cached_proxy_path(play_video, cache_dir) or play_video
+        self.playback.load_media(initial_video, self.mixer, self.duration_ms, plan.speed)
+        self.canvas.set_project(project, self.duration_ms)
+        self.playback.seek(min(position, self.duration_ms))
+        self._update_sub_overlay(self.playback.playhead_ms)
+        if plan.reason == "missing_original":
+            self._set_status("Không có video_goc.*: giữ nguyên hình, không đổi tốc độ được")
+        self._start_prep_worker(need_scenes=True)
+        self.canvas.update()
 
     def _on_media_ready(self, payload: dict[str, Any]) -> None:
         if not self.project:
@@ -2293,6 +2386,7 @@ class TimelineEditor(QWidget):
         for widget in (self.a1_vol, self.music_vol, self.a2_vol, self.ducking_chk,
                        self.track_mute_chk, self.track_solo_chk):
             widget.setEnabled(True)
+        self._refresh_video_speed_enabled()  # Z5: chỉ phụ thuộc video_goc + che lúc Xuất, không phụ thuộc bản dở
 
     def _schedule_cover_edit(self) -> None:
         if not self._cover_guard and self.cover_group.isEnabled():
