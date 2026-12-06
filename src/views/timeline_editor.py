@@ -116,6 +116,7 @@ from ..timeline.model import (
 )
 from ..timeline.peaks import extract_peaks
 from ..timeline.playback import SyncPlaybackEngine
+from ..timeline.video_speed import VideoPlan, cuts_to_timeline, plan_video_source, timeline_duration_ms
 from ..timeline.proxy import detect_scene_cuts, ensure_preview_proxy, get_cached_proxy_path, get_cached_scene_cuts
 from .timeline_canvas import TimelineCanvas
 
@@ -424,8 +425,10 @@ class MediaPrepWorker(QObject):
         vocals_path: Path | None = None,
         music_path: Path | None = None,
         video_speed: float | None = None,
+        scene_speed: float = 1.0,
     ) -> None:
         super().__init__()
+        self.scene_speed = scene_speed  # Z4: mốc cắt cảnh đo trên video gốc -> đổi sang mốc timeline
         self.video_speed = video_speed  # Z3: None/~1.0 = giữ nguyên; khác thì co giãn Giọng gốc + Nhạc nền
         self.video_path = video_path
         self.dub_dir = dub_dir
@@ -487,6 +490,8 @@ class MediaPrepWorker(QObject):
             a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source is not None else None
             music_mm = ensure_pcm_f32_memmap(music_source, self.cache_dir) if music_source is not None else None
             cached_scenes = get_cached_scene_cuts(self.video_path, self.cache_dir) if self.need_scenes else []
+            if cached_scenes and abs(self.scene_speed - 1.0) >= 0.005:
+                cached_scenes = cuts_to_timeline(cached_scenes, self.scene_speed)
             if not self._cancelled:
                 self.ready.emit({
                     "proxy": proxy,
@@ -500,6 +505,8 @@ class MediaPrepWorker(QObject):
             if self.need_scenes and cached_scenes is None and self.video_path.exists() and not self._cancelled:
                 scenes = detect_scene_cuts(self.video_path, self.cache_dir, source_for_decode=proxy)
                 if not self._cancelled and scenes:
+                    if abs(self.scene_speed - 1.0) >= 0.005:
+                        scenes = cuts_to_timeline(scenes, self.scene_speed)
                     self.scenesReady.emit(scenes)
         except Exception as exc:
             self.status.emit(f"Chuẩn bị media lỗi: {exc}")
@@ -696,6 +703,7 @@ class TimelineEditor(QWidget):
         self.path: Optional[Path] = None
         self.output_dir: Optional[Path] = None
         self.video: Optional[Path] = None
+        self._video_plan: VideoPlan = VideoPlan(None, 1.0, False)  # Z4: hình thật sự phát/chuẩn bị + tốc độ
         self.duration_ms: int = 10_000
         self.commands = CommandStack()
         self.commands.on_change = self._on_command_stack_changed
@@ -1429,7 +1437,12 @@ class TimelineEditor(QWidget):
             )
             self.output_dir = path.parent
             self.video = self.output_dir / project.video if project.video else None
-            video_dur_ms = int(round(probe_duration(self.video) * 1000)) if self.video and self.video.exists() else 0
+            # Z4: có chỉnh tốc độ tay -> phát/chuẩn bị `video_goc.*` ở tốc độ đó (video nền đã nướng tốc độ cũ).
+            self._video_plan = plan_video_source(self.output_dir, self.video, project.video_speed)
+            play_video = self._video_plan.path
+            video_dur_ms = int(round(probe_duration(play_video) * 1000)) if play_video and play_video.exists() else 0
+            if self._video_plan.overridden:
+                video_dur_ms = timeline_duration_ms(video_dur_ms, self._video_plan.speed)
             self.duration_ms = project.duration_ms(video_dur_ms)
             self.commands.clear()
             self._dirty = False
@@ -1437,9 +1450,9 @@ class TimelineEditor(QWidget):
             self._render_meta = load_render_meta(str(self.output_dir))
             self._probed_video_dims = None
             self.video_widget.clear_frame()
-            if self.video and self.video.exists():
+            if play_video and play_video.exists():
                 try:
-                    vw, vh = get_dims(self.video)
+                    vw, vh = get_dims(play_video)
                     self._probed_video_dims = (vw, vh)
                     self.video_widget.set_video_dimensions(vw, vh)
                 except Exception:
@@ -1482,8 +1495,8 @@ class TimelineEditor(QWidget):
                 sample_rate=self.playback.sample_rate,
                 channels=self.playback.channels,
             )
-            initial_video = get_cached_proxy_path(self.video, cache_dir) or self.video
-            self.playback.load_media(initial_video, self.mixer, self.duration_ms)
+            initial_video = get_cached_proxy_path(play_video, cache_dir) or play_video
+            self.playback.load_media(initial_video, self.mixer, self.duration_ms, self._video_plan.speed)
             self.canvas.clear_range()  # vùng chọn thuộc timeline cũ
             self.canvas.set_project(project, self.duration_ms)
             self._sync_zoom_controls(self.canvas.zoom)
@@ -1511,14 +1524,16 @@ class TimelineEditor(QWidget):
 
             raw_names = [c.raw_audio for c in clips if c.raw_audio]
             self._prep_worker = MediaPrepWorker(
-                self.video or Path(""),
+                play_video or Path(""),
                 dub_dir,
                 cache_dir,
                 raw_names,
                 need_scenes=not bool(project.scene_cuts),
                 vocals_path=vocals_wav,
                 music_path=music_wav,
-                video_speed=project.video_speed,
+                # Thiếu video_goc thì không co giãn stem (hình giữ nguyên) để âm thanh không lệch hình.
+                video_speed=project.video_speed if self._video_plan.overridden else None,
+                scene_speed=self._video_plan.speed,
             )
             self._prep_worker.status.connect(self._set_status)
             self._prep_worker.ready.connect(self._on_media_ready)
@@ -1549,7 +1564,7 @@ class TimelineEditor(QWidget):
             and self.playback.current_source != Path(proxy).resolve()
         ):
             cur_pos = self.playback.playhead_ms
-            self.playback.load_media(proxy, self.mixer, self.duration_ms)
+            self.playback.load_media(proxy, self.mixer, self.duration_ms, self._video_plan.speed)
             self.playback.seek(cur_pos)
         self.canvas.update()
         self._set_status("Sẵn sàng phát đồng bộ")
