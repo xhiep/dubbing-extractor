@@ -559,6 +559,39 @@ def make_add_subtitle_command(
     return Command(_apply, _revert, description="Thêm phụ đề")
 
 
+def make_add_subtitles_command(project: Project, rows: list[dict], out: list | None = None) -> Command | None:
+    """Thêm nhiều phụ đề cùng lúc (kết quả nhận diện lại một khoảng) bằng MỘT bước hoàn tác.
+
+    ``rows``: các dict ``{start_ms, end_ms, text}``. Không có dòng nào thì trả ``None``.
+    """
+    if not rows:
+        return None
+    holder: dict = {}
+
+    def _apply() -> None:
+        subs = holder.get("subs")
+        if subs is None:
+            subs = []
+            next_id = project.next_subtitle_id()
+            for row in rows:
+                subs.append(SubtitleItem(id=next_id, start_ms=row["start_ms"], end_ms=row["end_ms"],
+                                         text=row.get("text", ""), clip_id=None))
+                next_id += 1
+            holder["subs"] = subs
+        for sub in subs:
+            if sub not in project.subtitles:
+                project.subtitles.append(sub)
+        if out is not None:
+            out[:] = list(subs)
+
+    def _revert() -> None:
+        for sub in holder.get("subs", []):
+            if sub in project.subtitles:
+                project.subtitles.remove(sub)
+
+    return Command(_apply, _revert, description=f"Thêm {len(rows)} phụ đề nhận diện lại")
+
+
 def make_attach_voice_clip_command(
     project: Project,
     sub_id: int,
