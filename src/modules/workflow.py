@@ -30,6 +30,7 @@ from ..utils.segment_filter import drop_junk_segments
 from ..utils.checkpoint_files import apply_resume_check
 from ..utils.timeline_locator import PARTIAL_FILENAME
 from ..timeline.preview_timeline import write_preview_timeline
+from ..timeline.subtitle_edits import clear_subtitle_edits, take_subtitle_edits, unlock_subtitle_edits
 from ..config import config
 
 
@@ -822,6 +823,9 @@ def process_video(
             state.update(result1, current_step=1)
             _save_checkpoint(source_input, state)
 
+        if state["current_step"] < 4:
+            unlock_subtitle_edits(out_dir)  # U11: chưa qua điểm khoá thì tab Biên tập sửa lại được phụ đề
+
         _preview(final_video if state["current_step"] >= 4 else raw_video, segs_vi or segs)
 
         if state["current_step"] < 2:
@@ -896,6 +900,8 @@ def process_video(
                     top_box_pct=top_box_pct, top_box_text=top_box_text,
                 )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
+            # U11: điểm khoá — chỉnh sửa phụ đề ở tab Biên tập đi vào segs_vi trước khi xuất SRT và lồng tiếng.
+            segs_vi = take_subtitle_edits(out_dir, segs_vi, _log)
             srt_path = step5_export(
                 segs_vi, out_dir, title, cover_meta, raw_video,
                 srt_max_chars_per_line=srt_max_chars_per_line, subtitle_font_scale=subtitle_font_scale,
@@ -906,8 +912,9 @@ def process_video(
                 band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
                 top_box_pct=top_box_pct, top_box_text=top_box_text,
             )
-            state.update(final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
+            state.update(segs_vi=segs_vi, final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)
+            clear_subtitle_edits(out_dir)  # U11: checkpoint đã giữ bản đã sửa nên bỏ file chỉnh sửa
             _preview(final_video, segs_vi)
 
         # Bước 6: Burn sub (optional). Lượt có lồng tiếng không tạo video ở đây: che sub gốc,
