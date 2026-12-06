@@ -1,5 +1,6 @@
 """WinError 206: hàng nghìn đoạn thoại không được dồn vào một dòng lệnh ffmpeg."""
 import shutil
+import subprocess
 import struct
 import tempfile
 import unittest
@@ -9,7 +10,9 @@ from unittest.mock import patch
 
 from src.modules.tts import audio_dubber as ad
 
-FF = shutil.which("ffmpeg")
+from src.modules.video_processing.ffmpeg_wrapper import ffmpeg_cmd
+
+FF = ffmpeg_cmd() or shutil.which("ffmpeg")
 RATE = 24000
 AMP = 8000
 CMD_LIMIT = 30000  # Windows CreateProcess tối đa 32767 ký tự
@@ -24,8 +27,28 @@ def _write_const_wav(path: Path, seconds: float, amp: int = AMP):
         w.writeframes(struct.pack("<h", amp) * n)
 
 
+def _supports_slash_filter_complex(ff_bin: str) -> bool:
+    with tempfile.NamedTemporaryFile("w", suffix=".fc", delete=False, encoding="utf-8") as tmp:
+        tmp.write("[0:a]anull[out]")
+        script = tmp.name
+    try:
+        res = subprocess.run(
+            [ff_bin, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=24000:cl=mono",
+             "-t", "0.02", "-/filter_complex", script, "-map", "[out]", "-f", "null", "-"],
+            capture_output=True, text=True,
+        )
+        return res.returncode == 0
+    finally:
+        Path(script).unlink(missing_ok=True)
+
+
+_USE_LEGACY_SCRIPT = bool(FF) and not _supports_slash_filter_complex(FF)
+
+
 def _compat(cmd):
-    """ffmpeg cũ (<7) chưa có `-/filter_complex`; đổi sang tên tương đương chỉ để chạy test."""
+    """ffmpeg cũ (<7) chưa có `-/filter_complex`; chỉ đổi sang tên cũ khi ffmpeg không hỗ trợ `-/filter_complex`."""
+    if not _USE_LEGACY_SCRIPT:
+        return cmd
     return ["-filter_complex_script" if part == "-/filter_complex" else part for part in cmd]
 
 

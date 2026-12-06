@@ -193,5 +193,10 @@ class LoadButtonDuringNewRunTests(unittest.TestCase):
         self.save_config.assert_called_once_with({"last_render_dir": str(self.second)})
 
 
+    def test_load_button_stays_on_new_video_even_at_preview_step_before_dub(self):
+        StudioWindow._on_partial_timeline(self.window, str(self.second / PARTIAL_FILENAME), 0, 0)
+        self.editor._on_load_clicked()
+        self.assertEqual(self.editor.output_dir, self.second)
+
 if __name__ == "__main__":
     unittest.main()
