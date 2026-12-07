@@ -19,6 +19,7 @@ from ..transcription.srt_generator import write_srt
 from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
 from ...utils.timeline_locator import PARTIAL_FILENAME
 from ...timeline.live_edits import apply_edits, load_edits
+from ...timeline.speech_bounds import speech_trim_ms
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -28,7 +29,7 @@ _AI_CLUSTER_TIMEOUT_SECONDS = 60
 _DUB_GAP_SECONDS = 0.12
 _NATURAL_MIN_TEMPO = 0.88
 _NATURAL_MAX_TEMPO = 1.12
-_DUB_SYNC_MAX_TEMPO = 1.28
+_DUB_SYNC_MAX_TEMPO = 1.30  # trần tua nhanh giọng lồng, khớp SPEED_MAX_SAFE của Timeline
 _MIN_NATURAL_CHARS_PER_SECOND = 7.5
 _SENTENCE_END_CHARS = (".", "!", "?", "…", "。", "！", "？")
 _SCENE_SAMPLE_SECONDS = 0.25
@@ -124,9 +125,21 @@ def _fit_segment_duration(src: Path, dst: Path, target_duration: float, log_cb=N
     return dst
 
 
-def _keep_natural_segment(src: Path, dst: Path) -> Path:
-    """Keep generated speech at its native speed for manual timeline editing."""
-    shutil.copy2(src, dst)
+def _speech_window_filter(speech_window: tuple[float, float] | None) -> str:
+    """atrim filter keeping only [start, end) seconds of the raw TTS; empty when nothing is cut."""
+    if not speech_window:
+        return ""
+    start, end = speech_window
+    return f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS"
+
+
+def _keep_natural_segment(src: Path, dst: Path, speech_window: tuple[float, float] | None = None, log_cb=None) -> Path:
+    """Keep generated speech at its native speed; cut quiet lead-in/tail when speech_window is given."""
+    trim = _speech_window_filter(speech_window)
+    if not trim:
+        shutil.copy2(src, dst)
+        return dst
+    _run([ffmpeg_cmd(), "-y", "-i", str(src), "-filter:a", trim, "-ar", "24000", "-ac", "1", str(dst)], log_cb)
     return dst
 
 
@@ -463,22 +476,28 @@ def _fit_dub_segment_sync(
     max_speed: float = _DUB_SYNC_MAX_TEMPO,
     log_cb=None,
     allow_speedup: bool = False,
+    speech_window: tuple[float, float] | None = None,
 ) -> tuple[Path, float]:
-    """Keep native speed; with allow_speedup, speed up mildly (up to max_speed). Never trims speech."""
+    """Keep native speed; with allow_speedup, speed up mildly (up to max_speed). Never trims speech.
+
+    raw_duration is the length that will be spoken: when speech_window (start, end seconds in src)
+    cuts quiet lead-in/tail, pass end - start.
+    """
     if not allow_speedup or raw_duration <= target_slot + 0.03 or target_slot <= 0.1:
-        _keep_natural_segment(src, dst)
+        _keep_natural_segment(src, dst, speech_window, log_cb)
         return dst, 1.0
 
     required = raw_duration / max(0.1, target_slot)
     speed = round(min(max_speed, max(1.0, required)), 4)
-    if speed < 1.04:
-        _keep_natural_segment(src, dst)
+    if speed < 1.02:
+        _keep_natural_segment(src, dst, speech_window, log_cb)
         return dst, 1.0
 
+    trim = _speech_window_filter(speech_window)
     cmd = [
         ffmpeg_cmd(), "-y",
         "-i", str(src),
-        "-filter:a", _atempo_chain(speed),
+        "-filter:a", f"{trim},{_atempo_chain(speed)}" if trim else _atempo_chain(speed),
         "-ar", "24000",
         "-ac", "1",
         str(dst),
@@ -621,7 +640,7 @@ def render_dubbed_outputs(
     mix_mode: str = "nen_nho",
     output_video_name: str = "video_long_tieng.mp4",
     log_cb: Optional[Callable[[str], None]] = None,
-    allow_speedup: bool = False,
+    allow_speedup: bool = True,
     merge_clusters: bool = False,
     render_video: bool = True,
     partial_every: int = DEFAULT_PARTIAL_EVERY,
@@ -647,7 +666,7 @@ def render_dubbed_outputs(
         mix_mode: Mixing mode (nen_nho keeps original, tat_goc mutes it)
         output_video_name: Output video filename
         log_cb: Optional callback function for logging progress
-        allow_speedup: Speed up TTS that overflows its slot (default: keep native speed
+        allow_speedup: Speed up TTS that overflows its slot, 1.0-1.30x per clip (False: keep native speed
             and push later clips back)
         merge_clusters: Join adjacent subtitle lines into longer spoken phrases
             (AI or timing based). Default keeps one clip per line.
@@ -729,7 +748,11 @@ def render_dubbed_outputs(
                 log_cb=log_cb,
             )
             _write_tts_key(raw_wav, tts_key)  # chỉ ghi dấu SAU khi đọc xong
-        raw_duration = max(0.05, probe_duration(raw_wav))
+        full_duration = max(0.05, probe_duration(raw_wav))
+        # Cắt tiếng thở/ồn nhỏ ở hai đầu (không sửa file gốc): clip ngắn lại nên đỡ phải tua nhanh.
+        trim_in_ms, trim_out_ms = speech_trim_ms(raw_wav)
+        raw_duration = max(0.05, full_duration - (trim_in_ms + trim_out_ms) / 1000.0)
+        speech_window = (trim_in_ms / 1000.0, trim_in_ms / 1000.0 + raw_duration) if (trim_in_ms or trim_out_ms) else None
         next_start = float(clusters[index]["start"]) if index < len(clusters) else video_duration
         desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, target_end - start))
         scene_end = _scene_safe_end(video_path, start, desired_end, video_duration)
@@ -738,7 +761,10 @@ def render_dubbed_outputs(
         hard_end = min(scene_end, max(target_end, next_start - _DUB_GAP_SECONDS))
         sync_slot = max(target_end - start, hard_end - start)
         target_duration, hard_stop = _scene_speech_slot(text, start, target_end, raw_duration, scene_end)
-        _, applied_speed = _fit_dub_segment_sync(raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb, allow_speedup=allow_speedup)
+        _, applied_speed = _fit_dub_segment_sync(
+            raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb, allow_speedup=allow_speedup,
+            speech_window=speech_window,
+        )
         placements.append((fit_wav, start))
         rendered_duration = max(0.05, probe_duration(fit_wav))
         _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | {applied_speed:.2f}x -> {rendered_duration:.2f}s | slot {sync_slot:.2f}s")
@@ -747,10 +773,10 @@ def render_dubbed_outputs(
         cursor = start + rendered_duration + _DUB_GAP_SECONDS
 
         start_ms = max(0, int(round(start * 1000)))
-        raw_ms = max(40, int(round(raw_duration * 1000)))
+        raw_ms = max(40, int(round(full_duration * 1000)))
         t_start_ms = max(0, int(round(target_start * 1000)))
         t_end_ms = max(t_start_ms + 40, int(round(target_end * 1000)))
-        timeline_clips.append({
+        clip_entry = {
             "id": index,
             "raw_audio": raw_wav.name,
             "start_ms": start_ms,
@@ -761,7 +787,12 @@ def render_dubbed_outputs(
             "target": {"start_ms": t_start_ms, "end_ms": t_end_ms},
             "text": text,
             "voice_text": text,
-        })
+        }
+        if trim_in_ms:
+            clip_entry["trim_in_ms"] = trim_in_ms
+        if trim_out_ms:
+            clip_entry["trim_out_ms"] = trim_out_ms
+        timeline_clips.append(clip_entry)
         sub_end_ms = max(t_start_ms + 100, t_end_ms)
         timeline_subtitles.append({
             "id": index,

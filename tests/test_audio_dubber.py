@@ -220,7 +220,14 @@ class AudioDubberTests(unittest.TestCase):
             self.assertEqual(dst.read_bytes(), raw.read_bytes())
 
     def test_render_does_not_speed_up_overflowing_clips_and_pushes_the_next_one(self):
+        self._render_overflow(allow_speedup=False, expect_speeds=[1.0, 1.0])
+
+    def test_render_speeds_up_overflowing_clips_by_default_up_to_1_30(self):
+        self._render_overflow(allow_speedup=None, expect_speeds=[1.3, 1.0])  # câu 2 bị đẩy qua mốc cắt cảnh nên hết chỗ, giữ 1.0
+
+    def _render_overflow(self, allow_speedup, expect_speeds):
         from src.modules.tts.audio_dubber import render_dubbed_outputs
+        extra = {} if allow_speedup is None else {"allow_speedup": allow_speedup}
 
         with tempfile.TemporaryDirectory() as tmp:
             out_dir = Path(tmp)
@@ -246,13 +253,16 @@ class AudioDubberTests(unittest.TestCase):
                     video, [{"start": 0.0, "end": 1.0, "text": "Câu một."}, {"start": 1.5, "end": 2.0, "text": "Câu hai."}],
                     out_dir, mode="preset", engine_mode="voicestudio",
                     remote_api_base="http://127.0.0.1:3900", preset_voice="v1",
-                    ref_audio="", ref_text="", log_cb=logs.append,
+                    ref_audio="", ref_text="", log_cb=logs.append, **extra,
                 )
 
             clips = json.loads(res["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
-            run.assert_not_called()
-            self.assertEqual([clip["speed"] for clip in clips], [1.0, 1.0])
-            self.assertGreaterEqual(clips[1]["start_ms"], 3000)
+            self.assertEqual([clip["speed"] for clip in clips], expect_speeds)
+            if expect_speeds == [1.0, 1.0]:
+                run.assert_not_called()
+            else:
+                self.assertTrue(any("atempo" in " ".join(map(str, c.args[0])) for c in run.call_args_list))
+            self.assertGreaterEqual(clips[1]["start_ms"], 3000)  # probe giả trả 3s nên vẫn đẩy câu sau
             self.assertTrue(any("Timeline" in line for line in logs))
 
     def _render_texts(self, **kwargs):

@@ -599,6 +599,8 @@ def make_attach_voice_clip_command(
     raw_duration_ms: int,
     voice_text: str = "",
     out: list | None = None,
+    trim_in_ms: int = 0,
+    trim_out_ms: int = 0,
 ) -> Command | None:
     """Tạo clip giọng (A2) cho phụ đề CHƯA có giọng và gắn nó vào phụ đề đó; có undo/redo.
 
@@ -622,6 +624,8 @@ def make_attach_voice_clip_command(
                 raw_audio=raw_audio,
                 start_ms=sub.start_ms,
                 raw_duration_ms=raw_duration_ms,
+                trim_in_ms=trim_in_ms,
+                trim_out_ms=trim_out_ms,
                 target_start_ms=sub.start_ms,
                 target_end_ms=sub.end_ms,
                 text=sub.text,
