@@ -250,11 +250,3 @@ def separate_audio_stems(
         return _ffmpeg_separate_stems(audio_path, vocals_out, music_out, log_cb=log_cb)
 
 
-def isolate_vocals_for_transcription(
-    audio_path: Path,
-    out_wav: Path,
-    log_cb: Optional[Callable[[str], None]] = None,
-) -> Path:
-    """Isolate speech vocals into out_wav for Whisper transcription."""
-    vocals_path, _ = separate_audio_stems(audio_path, out_wav, music_out=None, log_cb=log_cb)
-    return vocals_path

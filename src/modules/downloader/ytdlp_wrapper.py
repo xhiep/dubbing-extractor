@@ -220,64 +220,6 @@ def _raise_bilibili_cookie_error() -> None:
     )
 
 
-def check_source_preconditions(source: str) -> tuple[bool, str]:
-    """Validate whether a source has the minimum prerequisites to start processing."""
-    platform = detect_platform(source)
-    cookies_file = HERE / "cookies.txt"
-
-    if platform == "youtube":
-        return True, "YouTube san sang."
-
-    if platform == "bilibili":
-        if not cookies_file.exists():
-            return False, (
-                "Bilibili can cookies.txt co session.\n"
-                "Hay export cookie Bilibili (SESSDATA/bili_jct) vao file cookies.txt."
-            )
-        if _cookies_have_domain(cookies_file, ("SESSDATA", "bili_jct", "DedeUserID")):
-            return True, "Da tim thay cookie session Bilibili."
-        if _cookies_have_domain(cookies_file, ("bilibili.com", ".bilibili.com", "buvid3", "b_nut")):
-            return False, (
-                "cookies.txt dang co cookie tracking Bilibili nhung thieu session.\n"
-                "Can export lai cookie co SESSDATA/bili_jct."
-            )
-        return False, "cookies.txt hien tai khong chua cookie Bilibili."
-
-    if platform == "douyin":
-        if not cookies_file.exists():
-            return False, "Douyin can cookies.txt. Hay export cookie tu douyin.com."
-        if _cookies_have_domain(cookies_file, ("douyin.com", ".douyin.com", "ttwid", "msToken", "sessionid")):
-            return True, "Da tim thay cookie Douyin."
-        return False, "cookies.txt hien tai khong chua cookie Douyin hop le."
-
-    return True, "Nguon URL hop le."
-
-
-def fetch_preview_info(source: str) -> dict:
-    """Fetch lightweight preview metadata for a remote source."""
-    import yt_dlp
-
-    platform = detect_platform(source)
-    headers = _build_ydl_headers(platform)
-    extra_opts = _build_extra_ydl_opts(platform)
-
-    with yt_dlp.YoutubeDL({
-        "quiet": True,
-        "no_warnings": True,
-        "http_headers": headers,
-        **extra_opts,
-    }) as ydl:
-        info = ydl.extract_info(source, download=False)
-
-    return {
-        "title": info.get("title", "video"),
-        "duration": info.get("duration", 0),
-        "thumbnail": info.get("thumbnail"),
-        "uploader": info.get("uploader") or info.get("channel") or "",
-        "view_count": info.get("view_count") or 0,
-        "webpage_url": info.get("webpage_url") or source,
-    }
-
 def _resolve_douyin_cookies(log_cb=None) -> dict:
     """
     Chrome 127+ dùng App-Bound Encryption → cookiesfrombrowser sẽ fail DPAPI.

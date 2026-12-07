@@ -1,7 +1,7 @@
 """Virtualized CapCut-style multi-track timeline canvas widget."""
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Optional
 
 import numpy as np
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal

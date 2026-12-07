@@ -10,7 +10,6 @@ from typing import Optional, Callable, Dict, List, Any
 
 logger = logging.getLogger(__name__)
 
-from .downloader.platform_detector import detect_platform
 from .downloader.ytdlp_wrapper import download
 from .transcription.vocal_isolator import separate_audio_stems
 from .transcription.whisper_engine import transcribe
@@ -26,7 +25,7 @@ from .tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio
 from .tts.voicestudio_launcher import server_state as _voicestudio_state, ONLINE as _VOICESTUDIO_ONLINE, DEFAULT_API_BASE as _VOICESTUDIO_DEFAULT_BASE
 from ..utils.gpu_memory import log_vram, whisper_need_mb, VOICESTUDIO_WARN_FREE_MB
 from .tts import release_tts_resources
-from ..utils.file_utils import is_local_file, ensure_dir
+from ..utils.file_utils import is_local_file
 from ..utils.text_utils import sanitize_filename
 from ..utils.segment_filter import drop_junk_segments
 from ..utils.checkpoint_files import apply_resume_check

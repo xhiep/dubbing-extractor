@@ -15,7 +15,6 @@ BURN_OUTLINE = 2
 
 from .ffmpeg_wrapper import ffmpeg_cmd, get_dims
 from .video_encoder import _has_nvenc, _build_enc_args, _run_ff
-from ...utils.file_utils import safe_path
 
 def _check_libass() -> bool:
     """Check if ffmpeg has libass support for subtitle rendering."""

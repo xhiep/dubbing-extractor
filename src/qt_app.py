@@ -8,20 +8,21 @@ import winsound
 from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QEasingCurve, QEvent, QObject, QPropertyAnimation, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QPainterPath, QPalette, QPixmap, QRegion
 from PySide6.QtWidgets import (
     QDialog, QFormLayout,
     QApplication, QButtonGroup, QCheckBox, QComboBox, QDoubleSpinBox,
-    QFileDialog, QFrame, QGraphicsDropShadowEffect, QGraphicsOpacityEffect, QGridLayout,
+    QFileDialog, QFrame, QGraphicsDropShadowEffect, QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton, QSlider, QSpinBox,
     QScrollArea, QStackedWidget, QStyledItemDelegate, QTableWidget, QTableWidgetItem, QTextEdit,
     QStyle, QVBoxLayout, QWidget,
 )
 
 from .components.machine_status import GpuSampler, collect_machine_status
+from .components.motion import HoverLift, SlidingIndicator, fade_slide_in
 from .config import config, load_app_config, save_app_config
-from .modules.tts import list_voicestudio_voices, render_timeline_outputs, synthesize_voicestudio_speech
+from .modules.tts import list_voicestudio_voices, synthesize_voicestudio_speech
 from .modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from .modules.manual_translation import export_source_for_translation, has_pending_source, import_translation_to_checkpoint
 from .modules.workflow import LIVE_STAGE_KEYS, load_pending_segments, process_video, save_reviewed_segments
@@ -256,28 +257,6 @@ class VoicePreviewWorker(QObject):
             self.failed.emit(str(exc))
 
 
-class TimelineExportWorker(QObject):
-    done = Signal(str)
-    failed = Signal(str)
-    log = Signal(str)
-
-    def __init__(self, video_path: Path, out_dir: Path, timeline: dict):
-        super().__init__()
-        self.video_path = video_path
-        self.out_dir = out_dir
-        self.timeline = timeline
-
-    def start(self):
-        threading.Thread(target=self._run, name="timeline-export", daemon=True).start()
-
-    def _run(self):
-        try:
-            result = render_timeline_outputs(self.video_path, self.out_dir, self.timeline, log_cb=self.log.emit)
-            self.done.emit(str(result["dub_video"]))
-        except Exception as exc:
-            self.failed.emit(str(exc))
-
-
 PAGE_STUDIO, PAGE_EDITOR, PAGE_VOICE, PAGE_LOG = range(4)
 
 
@@ -316,6 +295,8 @@ class StudioWindow(QMainWindow):
         eyebrow.setObjectName("eyebrow")
         side.addWidget(eyebrow)
         side.addSpacing(24)
+        # Viên nền trượt theo mục đang chọn (tạo trước các nút để nằm dưới chúng).
+        self.nav_indicator = SlidingIndicator(sidebar)
         self.nav = QButtonGroup(self)
         for index, label in enumerate(("Xử lý\nNguồn và xuất video", "Biên tập video\nPhụ đề, vùng che, giọng", "Lồng tiếng\nThiết lập VoiceStudio", "Nhật ký\nTiến trình trực tiếp")):
             button = QPushButton(label)
@@ -350,7 +331,7 @@ class StudioWindow(QMainWindow):
         content.addLayout(header)
         self.pages = QStackedWidget()
         # Sidebar đi theo trang đang hiển thị, kể cả khi app tự đổi trang (không qua bấm nút).
-        self.pages.currentChanged.connect(lambda index: self.nav.button(index).setChecked(True))
+        self.pages.currentChanged.connect(self._sync_nav)
         self.pages.addWidget(self._studio_page())
         self.timeline_editor = TimelineEditor(self.config)
         self.timeline_editor.settings_provider = self._recognition_settings
@@ -488,28 +469,36 @@ class StudioWindow(QMainWindow):
             margin_px=self.preview_margin.value(),
         )
 
+    def _sync_nav(self, index: int) -> None:
+        """Sidebar đi theo trang đang hiển thị, kể cả khi app tự đổi trang (không qua bấm nút)."""
+        button = self.nav.button(index)
+        if button is None:
+            return
+        button.setChecked(True)
+        self.nav_indicator.follow(button)
+
+    def showEvent(self, event):  # noqa: N802 (tên của Qt)
+        super().showEvent(event)
+        QTimer.singleShot(0, lambda: self._sync_nav(self.pages.currentIndex()))
+
+    def resizeEvent(self, event):  # noqa: N802 (tên của Qt)
+        super().resizeEvent(event)
+        self.nav_indicator.resync()
+
     def _switch_page(self, index: int):
         prev_index = self.pages.currentIndex()
         self.pages.setCurrentIndex(index)
+        self._sync_nav(index)
         if index == PAGE_EDITOR:
             self._sync_timeline_subtitle_style()
             if self.timeline_editor.project is None:
                 self.timeline_editor.load()
+        # Trang Biên tập có khung video vẽ riêng: không phủ hiệu ứng mờ lên nó.
         if prev_index == index or index == PAGE_EDITOR:
             return
         page = self.pages.widget(index)
-        if page is None or not page.isVisible():
-            return
-        effect = QGraphicsOpacityEffect(page)
-        page.setGraphicsEffect(effect)
-        anim = QPropertyAnimation(effect, b"opacity", self)
-        anim.setDuration(190)
-        anim.setStartValue(0.35)
-        anim.setEndValue(1.0)
-        anim.setEasingCurve(QEasingCurve.OutCubic)
-        anim.finished.connect(lambda p=page: p.setGraphicsEffect(None))
-        self._page_anim = anim
-        anim.start()
+        if page is not None:
+            self._page_anim = fade_slide_in(page)
 
     def _title(self, title, text):
         box = QWidget()
@@ -1335,169 +1324,152 @@ class StudioWindow(QMainWindow):
 
 
 STYLESHEET = """
-QWidget { color:#0f1d32; font-family:'SF Pro Display','Segoe UI Variable','Segoe UI'; font-size:13px; }
+/* Phong cách macOS 26: nền xám Apple, panel trắng viền mảnh, accent xanh hệ thống #007AFF,
+   chữ đen #1d1d1f / xám #6e6e73, nút dạng viên thuốc, bo góc theo bậc 8 / 12 / 18. */
+QWidget { color:#1d1d1f; font-family:'SF Pro Text','Segoe UI Variable Text','Segoe UI Variable','Segoe UI'; font-size:13px; }
 #studioScroll, #studioScroll > QWidget, #studioCanvas { background:transparent; }
 #root {
-  background:qradialgradient(cx:0.86,cy:0.06,radius:1.15,fx:0.86,fy:0.06,
-    stop:0 #cce2ff, stop:0.38 #e8f1fd, stop:0.72 #eef4fb, stop:1 #d3dfef);
+  background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #f7f8fa, stop:1 #eceef2);
 }
 #glassPanel, #glassProminent {
-  background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(255,255,255,248), stop:0.12 rgba(249,252,255,222), stop:1 rgba(238,246,255,204));
-  border:1px solid rgba(255,255,255,248);
-  border-radius:24px;
+  background:rgba(255,255,255,232);
+  border:1px solid rgba(0,0,0,14);
+  border-radius:18px;
 }
-#glassProminent {
-  background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(255,255,255,254), stop:0.14 rgba(252,254,255,240), stop:1 rgba(244,249,255,226));
-}
+#glassProminent { background:rgba(255,255,255,248); }
 #sidebar {
-  background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(24,36,58,238), stop:0.5 rgba(16,26,44,242), stop:1 rgba(11,18,32,248));
-  border:1px solid rgba(255,255,255,66);
-  border-radius:28px;
+  background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 rgba(250,250,252,236), stop:1 rgba(241,242,246,236));
+  border:1px solid rgba(0,0,0,16);
+  border-radius:20px;
 }
-#brand { color:#ffffff; font-size:25px; font-weight:700; letter-spacing:-0.8px; }
-#eyebrow { color:#7ab8ff; font-size:10px; font-weight:700; letter-spacing:1.6px; }
-#pageTitle { font-size:28px; font-weight:700; letter-spacing:-1.0px; color:#0b172a; }
-#muted { color:#5a6e87; }
+#navIndicator {
+  background:rgba(0,122,255,30);
+  border:1px solid rgba(0,122,255,46);
+  border-radius:12px;
+}
+#brand { color:#1d1d1f; font-family:'SF Pro Display','Segoe UI Variable Display','Segoe UI'; font-size:22px; font-weight:700; letter-spacing:-0.5px; }
+#eyebrow { color:#007aff; font-size:10px; font-weight:600; letter-spacing:1.2px; }
+#pageTitle { font-family:'SF Pro Display','Segoe UI Variable Display','Segoe UI'; font-size:26px; font-weight:700; letter-spacing:-0.6px; color:#1d1d1f; }
+#muted { color:#6e6e73; }
 #machine {
-  color:#2b4160; font-size:11px; font-family:Consolas,'Segoe UI';
-  background:rgba(255,255,255,204); border:1px solid rgba(255,255,255,248);
-  border-radius:18px; padding:8px 14px; min-width:236px;
+  color:#3a3a3c; font-size:11px; font-family:'SF Mono',Consolas,'Segoe UI';
+  background:rgba(255,255,255,220); border:1px solid rgba(0,0,0,14);
+  border-radius:12px; padding:7px 12px; min-width:236px;
 }
 #voiceStudioStatus {
-  background:rgba(255,255,255,18); border:1px solid rgba(255,255,255,46);
-  border-radius:16px; text-align:left; padding:10px 14px; font-weight:600;
+  background:rgba(255,255,255,200); border:1px solid rgba(0,0,0,14);
+  border-radius:12px; text-align:left; padding:9px 12px; font-weight:600;
 }
-#voiceStudioStatus:hover { border-color:#7ab8ff; }
-#sectionTitle { font-size:17px; font-weight:650; color:#0f1d32; }
+#voiceStudioStatus:hover { background:#ffffff; border-color:rgba(0,122,255,110); }
+#sectionTitle { font-family:'SF Pro Display','Segoe UI Variable Display','Segoe UI'; font-size:16px; font-weight:650; color:#1d1d1f; }
 #statusIdle {
-  background:rgba(10,132,255,20); color:#0058cc;
-  border:1px solid rgba(10,132,255,46); border-radius:16px;
-  padding:8px 14px; font-weight:600;
+  background:rgba(0,122,255,20); color:#0062cc;
+  border:1px solid rgba(0,122,255,40); border-radius:14px;
+  padding:7px 14px; font-weight:600;
 }
 #navButton {
-  color:#b6c6dc; background:transparent; border:1px solid transparent;
-  border-radius:16px; text-align:left; padding:11px 14px; font-weight:600;
+  color:#3a3a3c; background:transparent; border:1px solid transparent;
+  border-radius:12px; text-align:left; padding:10px 12px; font-weight:600;
 }
-#navButton:hover {
-  background:rgba(255,255,255,26); border:1px solid rgba(255,255,255,42); color:#ffffff;
-}
-#navButton:checked {
-  color:#ffffff;
-  background:qlineargradient(x1:0,y1:0,x2:1,y2:1,
-    stop:0 rgba(255,255,255,58), stop:1 rgba(10,132,255,86));
-  border:1px solid rgba(255,255,255,110);
-}
+#navButton:hover { background:rgba(0,0,0,10); color:#1d1d1f; }
+#navButton:checked { color:#0062cc; background:transparent; }
 QLineEdit, QComboBox, QAbstractSpinBox {
-  background:rgba(255,255,255,228); border:1px solid rgba(188,208,233,210);
-  border-radius:14px; padding:8px 14px; min-height:20px;
-  selection-background-color:#0a84ff; color:#0f1d32;
+  background:#ffffff; border:1px solid rgba(60,60,67,46);
+  border-radius:8px; padding:6px 12px; min-height:20px;
+  selection-background-color:#007aff; color:#1d1d1f;
 }
-QComboBox { padding-right:34px; combobox-popup:0; }
-QAbstractSpinBox { padding-right:30px; }
+QLineEdit:hover, QComboBox:hover, QAbstractSpinBox:hover { border-color:rgba(60,60,67,80); }
+QComboBox { padding-right:32px; combobox-popup:0; }
+QAbstractSpinBox { padding-right:28px; }
 QLineEdit:focus, QComboBox:focus, QAbstractSpinBox:focus {
-  border:2px solid #0a84ff; padding:7px 13px; background:#ffffff;
+  border:2px solid rgba(0,122,255,200); padding:5px 11px; background:#ffffff;
 }
-QComboBox:focus { padding-right:33px; }
-QAbstractSpinBox:focus { padding-right:29px; }
+QComboBox:focus { padding-right:31px; }
+QAbstractSpinBox:focus { padding-right:27px; }
+QLineEdit:disabled, QComboBox:disabled, QAbstractSpinBox:disabled { color:#a1a1a6; background:#f5f5f7; }
 QComboBox::drop-down {
   subcontrol-origin:padding; subcontrol-position:center right;
-  width:28px; margin-right:4px; border:0; border-radius:10px;
-  background:transparent;
+  width:24px; margin-right:4px; border:0; border-radius:6px; background:transparent;
 }
-QComboBox::drop-down:hover { background:rgba(10,132,255,24); }
+QComboBox::drop-down:hover { background:rgba(0,122,255,24); }
 QComboBox::down-arrow { image:url(__ICON_DIR__/chevron-down.svg); width:10px; height:7px; }
 QComboBox QLineEdit { background:transparent; border:0; border-radius:0; padding:0; }
-QComboBoxPrivateContainer {
-  background:transparent; border:0;
-}
+QComboBoxPrivateContainer { background:transparent; border:0; }
 QComboBox QAbstractItemView, QComboBox QListView {
-  background:rgba(252,254,255,246); border:1px solid rgba(176,199,226,230); border-radius:16px;
-  outline:0; padding:6px; margin-top:4px; color:#0f1d32;
-  selection-background-color:#dcebff; selection-color:#004eb3;
+  background:rgba(252,252,254,250); border:1px solid rgba(0,0,0,26); border-radius:12px;
+  outline:0; padding:5px; margin-top:4px; color:#1d1d1f;
+  selection-background-color:#007aff; selection-color:#ffffff;
   show-decoration-selected:1;
 }
 QComboBox QAbstractItemView::item, QComboBox QListView::item {
-  min-height:32px; border-radius:10px; padding:4px 12px; margin:1px 0;
+  min-height:28px; border-radius:6px; padding:3px 10px; margin:1px 0;
 }
-QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover {
-  background:rgba(10,132,255,22); color:#0f1d32;
-}
-QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected {
-  background:#d6e9ff; color:#0049ad;
-}
+QComboBox QAbstractItemView::item:hover, QComboBox QListView::item:hover { background:rgba(0,122,255,30); color:#1d1d1f; }
+QComboBox QAbstractItemView::item:selected, QComboBox QListView::item:selected { background:#007aff; color:#ffffff; }
 QAbstractSpinBox::up-button, QAbstractSpinBox::down-button {
-  subcontrol-origin:border; width:24px; border:0; margin:2px 4px 2px 0;
-  border-radius:7px; background:rgba(232,242,255,190);
+  subcontrol-origin:border; width:20px; border:0; margin:2px 4px 2px 0;
+  border-radius:5px; background:rgba(118,118,128,30);
 }
 QAbstractSpinBox::up-button { subcontrol-position:top right; image:url(__ICON_DIR__/chevron-up.svg); }
 QAbstractSpinBox::down-button { subcontrol-position:bottom right; image:url(__ICON_DIR__/chevron-down.svg); }
-QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background:rgba(10,132,255,36); }
-QCheckBox { spacing:9px; font-weight:550; color:#19304d; }
+QAbstractSpinBox::up-button:hover, QAbstractSpinBox::down-button:hover { background:rgba(0,122,255,46); }
+QCheckBox { spacing:8px; font-weight:500; color:#1d1d1f; }
 QCheckBox::indicator {
-  width:20px; height:20px; border:1px solid #a8bdd6; border-radius:7px;
-  background:rgba(255,255,255,235);
+  width:18px; height:18px; border:1px solid rgba(60,60,67,80); border-radius:5px; background:#ffffff;
 }
-QCheckBox::indicator:hover { border-color:#0a84ff; }
-QCheckBox::indicator:checked { background:#0a84ff; border-color:#0a84ff; }
-QPushButton { border:0; border-radius:18px; padding:9px 18px; font-weight:650; }
+QCheckBox::indicator:hover { border-color:#007aff; }
+QCheckBox::indicator:checked { background:#007aff; border-color:#007aff; image:url(__ICON_DIR__/check.svg); }
+QCheckBox:disabled { color:#a1a1a6; }
+QPushButton { border:0; border-radius:15px; padding:7px 16px; font-weight:600; }
 QPushButton::icon { margin-right:6px; }
 #primaryButton {
-  color:#ffffff;
-  background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #1a8dff, stop:1 #006be6);
-  border:1px solid rgba(255,255,255,95); min-height:22px;
+  color:#ffffff; background:#007aff; border:1px solid rgba(0,0,0,10); min-height:20px;
 }
-#primaryButton:hover {
-  background:qlineargradient(x1:0,y1:0,x2:0,y2:1, stop:0 #2d98ff, stop:1 #0a78f2);
-}
-#primaryButton:disabled { background:#a2bfe2; border-color:transparent; }
+#primaryButton:hover { background:#1a87ff; }
+#primaryButton:pressed { background:#0062cc; }
+#primaryButton:disabled { background:rgba(0,122,255,90); color:rgba(255,255,255,210); }
 #secondaryButton {
-  color:#113d77;
-  background:qlineargradient(x1:0,y1:0,x2:0,y2:1,
-    stop:0 rgba(255,255,255,235), stop:1 rgba(226,238,255,215));
-  border:1px solid rgba(194,214,238,220);
+  color:#1d1d1f; background:rgba(118,118,128,26); border:1px solid transparent;
 }
-#secondaryButton:hover { background:rgba(255,255,255,250); border-color:#9dc2ee; }
-#secondaryButton:pressed, #primaryButton:pressed { padding-top:10px; padding-bottom:8px; }
-QSlider::groove:horizontal {
-  height:6px; border-radius:3px; background:rgba(19,43,78,34);
-}
-QSlider::sub-page:horizontal {
-  height:6px; border-radius:3px; background:#0a84ff;
-}
+#secondaryButton:hover { background:rgba(118,118,128,42); }
+#secondaryButton:pressed { background:rgba(118,118,128,64); }
+#secondaryButton:disabled { color:#a1a1a6; background:rgba(118,118,128,16); }
+QSlider::groove:horizontal { height:4px; border-radius:2px; background:rgba(60,60,67,46); }
+QSlider::sub-page:horizontal { height:4px; border-radius:2px; background:#007aff; }
 QSlider::handle:horizontal {
-  background:#ffffff; border:1px solid rgba(25,52,92,65);
-  width:16px; height:16px; margin:-5px 0; border-radius:8px;
+  background:#ffffff; border:1px solid rgba(0,0,0,40);
+  width:18px; height:18px; margin:-7px 0; border-radius:9px;
 }
-QSlider::handle:horizontal:hover { border:2px solid #0a84ff; }
+QSlider::handle:horizontal:hover { border:1px solid rgba(0,122,255,160); }
 QScrollBar:vertical, QScrollBar:horizontal { background:transparent; width:8px; height:8px; margin:2px; }
 QScrollBar::handle:vertical, QScrollBar::handle:horizontal {
-  background:rgba(82,108,144,90); border-radius:4px; min-height:24px; min-width:24px;
+  background:rgba(0,0,0,60); border-radius:4px; min-height:24px; min-width:24px;
 }
-QScrollBar::handle:hover { background:rgba(10,132,255,140); }
+QScrollBar::handle:hover { background:rgba(0,0,0,110); }
 QScrollBar::add-line, QScrollBar::sub-line, QScrollBar::add-page, QScrollBar::sub-page {
   background:transparent; border:0; height:0; width:0;
 }
+QToolTip {
+  color:#1d1d1f; background:#ffffff; border:1px solid rgba(0,0,0,26); border-radius:6px; padding:5px 8px;
+}
 #log {
-  background:#0d1626; color:#dcebff; border:1px solid rgba(255,255,255,34);
-  border-radius:18px; padding:14px; font-family:Consolas; font-size:12px;
+  background:#1c1c1e; color:#e5e5ea; border:1px solid rgba(0,0,0,30);
+  border-radius:14px; padding:12px; font-family:'SF Mono',Consolas; font-size:12px;
 }
 #previewImage {
-  background:#0b1320; color:#9eb6d4; border:1px solid rgba(255,255,255,30);
-  border-radius:18px; padding:8px;
+  background:#000000; color:#8e8e93; border:1px solid rgba(0,0,0,30);
+  border-radius:14px; padding:6px;
 }
 #previewText {
-  background:rgba(255,255,255,222); color:#0f1d32;
-  border:1px solid rgba(188,208,233,205); border-radius:14px; padding:10px;
+  background:#ffffff; color:#1d1d1f;
+  border:1px solid rgba(60,60,67,46); border-radius:10px; padding:10px;
 }
 QTableWidget {
-  background:#f7fbff; border:1px solid #c3d2e5; border-radius:16px;
-  gridline-color:#deebf8; selection-background-color:#d0e5ff; selection-color:#0f3f75;
+  background:#ffffff; border:1px solid rgba(0,0,0,20); border-radius:12px; alternate-background-color:#f5f5f7;
+  gridline-color:rgba(60,60,67,24); selection-background-color:#007aff; selection-color:#ffffff;
 }
 QHeaderView::section {
-  background:#e8f1fc; color:#48617f; border:0; border-bottom:1px solid #c3d2e5; padding:8px; font-weight:650;
+  background:#f5f5f7; color:#6e6e73; border:0; border-bottom:1px solid rgba(60,60,67,36); padding:7px; font-weight:600;
 }
 QTableWidget::item { padding:6px; border:0; }
 """
@@ -1507,10 +1479,14 @@ def launch_qt():
     app = QApplication.instance() or QApplication(sys.argv)
     app.setStyle("Fusion")
     palette = QPalette()
-    palette.setColor(QPalette.Window, QColor("#edf4fc"))
+    palette.setColor(QPalette.Window, QColor("#f5f5f7"))
+    palette.setColor(QPalette.Highlight, QColor("#007aff"))
     app.setPalette(palette)
     icon_dir = (Path(__file__).parent / "assets" / "icons").resolve().as_posix()
     app.setStyleSheet(STYLESHEET.replace("__ICON_DIR__", icon_dir))
     window = StudioWindow()
+    for button in window.findChildren(QPushButton):
+        if button.objectName() == "primaryButton" and button.graphicsEffect() is None:
+            HoverLift(button)
     window.showMaximized()
     return app.exec()

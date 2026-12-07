@@ -5,19 +5,23 @@ import threading
 from collections import deque
 
 from PySide6.QtCore import QTimer, Qt, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import QFileDialog, QPushButton
 
+from ..components.motion import Pulse
 from ..config import load_app_config, save_app_config
 from ..modules.tts import voicestudio_launcher as launcher
 from ..modules.tts.voicestudio_engine import DEFAULT_API_BASE
 
-# Màu sáng vì nút nằm trên thanh bên nền tối.
+# Màu trạng thái hệ thống của Apple, đủ tương phản trên thanh bên nền sáng.
 _LABELS = {
-    None: ("#b6c6dc", "Đang kiểm tra"),
-    launcher.ONLINE: ("#5fdc94", "Đang chạy"),
-    launcher.BUSY: ("#ffc857", "Đang bận"),
-    launcher.OFFLINE: ("#ff8a80", "Chưa chạy · bấm để mở"),
-    "starting": ("#ffc857", "Đang khởi động…"),
+    None: ("#8e8e93", "Đang kiểm tra"),
+    launcher.ONLINE: ("#248a3d", "Đang chạy"),
+    launcher.BUSY: ("#c93400", "Đang bận"),
+    launcher.OFFLINE: ("#d70015", "Chưa chạy · bấm để mở"),
+    "starting": ("#c93400", "Đang khởi động…"),
+    # Bật tự khởi động: VoiceStudio chạy ngầm tự tắt khi rảnh 15 phút, sẽ tự mở lại khi cần đọc.
+    "resting": ("#6e6e73", "Đang nghỉ · tự mở khi cần"),
 }
 
 
@@ -43,11 +47,20 @@ class VoiceStudioStatusButton(QPushButton):
         self._learned_path = ""
         self._error = ""
         self._path_learned = False
+        self._autostart = True
+        self._color = _LABELS[None][0]
+        self._pulse = Pulse(self, self._tint)
         self.clicked.connect(self._on_clicked)
         self._timer = QTimer(self)
         self._timer.timeout.connect(self.tick)
         self._timer.start(poll_ms)
         self.tick()
+
+    def _tint(self, strength: float) -> None:
+        """Tô chữ theo màu trạng thái; strength < 1 làm nhạt dần (dùng cho nhấp nháy)."""
+        color = QColor(self._color)
+        color.setAlphaF(max(0.25, min(1.0, strength)))
+        self.setStyleSheet(f"color:rgba({color.red()},{color.green()},{color.blue()},{color.alpha()});")
 
     def is_starting(self) -> bool:
         return launcher.is_starting() or bool(self._start_thread and self._start_thread.is_alive())
@@ -61,6 +74,7 @@ class VoiceStudioStatusButton(QPushButton):
 
     def _poll(self) -> None:
         state = launcher.server_state(self.api_base)
+        self._autostart = bool(load_app_config().get("voicestudio_autostart", True))
         if state == launcher.ONLINE and not self._path_learned:
             self._learn_path()
         self.state = state
@@ -83,9 +97,15 @@ class VoiceStudioStatusButton(QPushButton):
         key = self.state
         if key != launcher.ONLINE and self.is_starting():
             key = "starting"
-        color, label = _LABELS[key]
+        elif key == launcher.OFFLINE and self._autostart:
+            key = "resting"
+        self._color, label = _LABELS[key]
         self.setText(f"●  VoiceStudio\n{label}")
-        self.setStyleSheet(f"color:{color};")
+        if key == "starting":
+            self._pulse.start()  # nhấp nháy nhẹ: đang làm, chưa xong
+        else:
+            self._pulse.stop()
+            self._tint(1.0)
         self.setToolTip(self._error or f"{self.api_base}\nChuột phải: chọn VoiceStudio.exe")
         previous, self._shown_state = self._shown_state, self.state
         if self.state == launcher.ONLINE and previous != launcher.ONLINE:

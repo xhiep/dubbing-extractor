@@ -1,6 +1,5 @@
 ﻿"""File utility functions."""
 from pathlib import Path
-import os
 
 def is_local_file(path: str) -> bool:
     """Check if path is a local file."""

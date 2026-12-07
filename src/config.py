@@ -1,14 +1,17 @@
 ﻿"""Configuration management for Dubbing Extractor."""
 import os
 import json
+import logging
+import threading
+import time
 from pathlib import Path
-from typing import Optional
 from .utils.runtime_env import ensure_local_runtime_env
 
 HERE = Path(__file__).parent.parent
 CONFIG_FILE = HERE / "config.json"
 ENV_FILE = HERE / ".env"
 RUNTIME_DIRS = ensure_local_runtime_env()
+logger = logging.getLogger(__name__)
 
 # Default configuration
 DEFAULTS = {
@@ -205,19 +208,51 @@ def load_app_config() -> dict:
     except Exception:
         return APP_CONFIG_DEFAULTS.copy()
 
+_save_lock = threading.Lock()
+
+
+def _read_config_strict() -> dict:
+    """Current config.json; {} if missing. Raises ValueError/OSError if it cannot be read."""
+    if not CONFIG_FILE.exists():
+        return {}
+    with open(CONFIG_FILE, "r", encoding="utf-8") as handle:
+        data = json.load(handle)
+    return data if isinstance(data, dict) else {}
+
+
 def save_app_config(data: dict) -> dict:
-    """Save app-specific config to config.json."""
-    current = load_app_config()
-    if data:
-        current.update(data)
-    
-    try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(current, f, indent=2, ensure_ascii=False)
-    except Exception:
-        pass
-    
-    return current
+    """Save app-specific config to config.json atomically.
+
+    Ghi ra file tạm rồi thay thế, nên tắt app giữa chừng không làm hỏng config.json.
+    Nếu không đọc được file cũ (đang bị ghi dở, hỏng) thì KHÔNG ghi đè bằng giá trị mặc định,
+    tránh mất hết thiết lập của người dùng.
+    """
+    with _save_lock:
+        current = APP_CONFIG_DEFAULTS.copy()
+        try:
+            stored = _read_config_strict()
+        except (OSError, ValueError) as exc:
+            logger.error(f"Khong doc duoc {CONFIG_FILE.name}, bo qua lan luu de khong mat thiet lap: {exc}")
+            current.update(data or {})
+            return current
+        current.update({key: stored[key] for key in APP_CONFIG_DEFAULTS if key in stored})
+        current.update(data or {})
+        merged = {**stored, **current}  # giữ cả khoá lạ do bản khác của app ghi
+        tmp = CONFIG_FILE.with_suffix(".json.tmp")
+        try:
+            tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
+            for attempt in range(10):
+                try:
+                    os.replace(tmp, CONFIG_FILE)
+                    break
+                except PermissionError:  # Windows: luồng khác đang mở đọc config.json
+                    if attempt == 9:
+                        raise
+                    time.sleep(0.05)
+        except OSError as exc:
+            logger.error(f"Khong luu duoc {CONFIG_FILE.name}: {exc}")
+            tmp.unlink(missing_ok=True)
+        return current
 
 # Global config instance
 config = Config()

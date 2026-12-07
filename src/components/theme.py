@@ -156,11 +156,6 @@ class ThemeManager:
         """Get current theme."""
         return self._current_theme
 
-    @property
-    def is_dark(self) -> bool:
-        """Check if dark mode is active."""
-        return self._is_dark
-
     def toggle(self):
         """Toggle between light and dark themes."""
         if self._is_dark:
@@ -170,19 +165,6 @@ class ThemeManager:
             self._current_theme = DarkTheme
             self._is_dark = True
         return self._current_theme
-
-    def set_light(self):
-        """Set light theme."""
-        self._current_theme = T
-        self._is_dark = False
-        return self._current_theme
-
-    def set_dark(self):
-        """Set dark theme."""
-        self._current_theme = DarkTheme
-        self._is_dark = True
-        return self._current_theme
-
 
 # Global theme manager instance
 theme_manager = ThemeManager()

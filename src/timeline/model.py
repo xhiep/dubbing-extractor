@@ -21,10 +21,6 @@ def sec_to_ms(value: Any) -> int:
     return max(0, int(round(float(value) * 1000.0)))
 
 
-def ms_to_sec(ms: int) -> float:
-    return max(0, int(ms)) / 1000.0
-
-
 def format_ms_timecode(ms: int) -> str:
     ms = max(0, int(ms))
     minutes, rem = divmod(ms, 60_000)
@@ -79,10 +75,6 @@ class Clip:
     @property
     def end_ms(self) -> int:
         return self.start_ms + self.duration_ms
-
-    @property
-    def target_duration_ms(self) -> int:
-        return max(1, int(self.target_end_ms) - int(self.target_start_ms))
 
     @property
     def overflows_target(self) -> bool:

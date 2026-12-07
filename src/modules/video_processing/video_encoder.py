@@ -7,8 +7,7 @@ from typing import Optional, Callable, Tuple, List, Dict, Any
 
 logger = logging.getLogger(__name__)
 
-from .ffmpeg_wrapper import ffmpeg_cmd, probe_duration
-from ...utils.file_utils import safe_path
+from .ffmpeg_wrapper import ffmpeg_cmd
 from ...utils.top_box_text import render_top_box_text
 
 def _has_nvenc() -> bool:

@@ -1,7 +1,6 @@
 """URL resolution for short links."""
 import logging
 import urllib.request
-from typing import Optional, Callable
 
 logger = logging.getLogger(__name__)
 

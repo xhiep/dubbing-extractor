@@ -19,7 +19,9 @@ class StatusButtonTests(unittest.TestCase):
 
     def setUp(self):
         self.state = launcher.OFFLINE
+        self.config = {"voicestudio_autostart": False}
         patches = [
+            patch.object(view, "load_app_config", side_effect=lambda: dict(self.config)),
             patch.object(launcher, "server_state", side_effect=lambda *_: self.state),
             patch.object(launcher, "find_running_executable", return_value=None),
         ]
@@ -47,6 +49,12 @@ class StatusButtonTests(unittest.TestCase):
         self.settle()
         self.assertIn("Đang chạy", self.button.text())
         self.assertEqual(len(self.online), 1)
+
+    def test_offline_with_autostart_reads_as_resting_not_crashed(self):
+        self.config = {"voicestudio_autostart": True}
+        self.settle()
+        self.assertIn("Đang nghỉ", self.button.text())
+        self.assertNotIn("Chưa chạy", self.button.text())
 
     def test_learns_path_of_running_app_and_saves_it(self):
         self.state = launcher.ONLINE

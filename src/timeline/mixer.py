@@ -165,14 +165,6 @@ class TimelineAudioMixer:
             self._clip_cache_bytes -= evicted.nbytes
         return buf
 
-    def preload_clips(self) -> None:
-        for track in self.project.tracks:
-            if track.type != "dub":
-                continue
-            for clip in track.clips:
-                if not clip.mute:
-                    self.get_clip_buffer(clip)
-
     def _ms_to_frame(self, ms: int) -> int:
         return int(round(max(0, ms) * self.sample_rate / 1000.0))
 

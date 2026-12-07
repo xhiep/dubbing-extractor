@@ -3,10 +3,8 @@ from __future__ import annotations
 
 import subprocess
 import threading
-import tkinter as tk
 from typing import Any, Callable
 
-from .theme import T
 
 
 def _short_gpu_name(name: str) -> str:
@@ -88,34 +86,3 @@ def collect_machine_status(
     return status
 
 
-class MachineStatusPanel(tk.Frame):
-    """Compact live system status used in the application header."""
-
-    def __init__(self, parent: tk.Misc, refresh_ms: int = 1500):
-        super().__init__(parent, bg=T.BG_DARK)
-        self.refresh_ms = refresh_ms
-        self._after_id: str | None = None
-        self._values = {key: tk.StringVar(value=value) for key, value in {
-            "cpu": "CPU --", "ram": "RAM --", "gpu": "GPU checking", "vram": "VRAM --",
-        }.items()}
-        for key in ("cpu", "ram", "gpu", "vram"):
-            tk.Label(self, textvariable=self._values[key], bg=T.BG_DARK,
-                     fg=T.TEXT_ON_DARK_SEC, font=T.FONT_CAPTION).pack(side=tk.LEFT, padx=(0, 12))
-
-    def start(self) -> None:
-        self._refresh()
-
-    def stop(self) -> None:
-        if self._after_id:
-            self.after_cancel(self._after_id)
-            self._after_id = None
-
-    def _refresh(self) -> None:
-        try:
-            import psutil
-            import torch
-            for key, value in collect_machine_status(psutil, torch).items():
-                self._values[key].set(value)
-        except Exception:
-            self._values["gpu"].set("GPU telemetry unavailable")
-        self._after_id = self.after(self.refresh_ms, self._refresh)

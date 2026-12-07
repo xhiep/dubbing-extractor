@@ -1,7 +1,6 @@
 """Preview and rendering helper functions."""
 import json
 import subprocess
-import tkinter as tk
 from pathlib import Path
 from typing import Optional
 
@@ -10,17 +9,6 @@ from src.modules.video_processing.subtitle_burner import build_burn_force_style,
 from src.modules.video_processing.video_encoder import boxblur_radii
 from src.utils.cover_band import band_from_percent, top_box_from_percent
 from src.utils.top_box_text import render_top_box_text
-
-
-def format_duration(seconds: float) -> str:
-    """Format duration in seconds to HH:MM:SS or MM:SS."""
-    total = int(seconds or 0)
-    h = total // 3600
-    m = (total % 3600) // 60
-    s = total % 60
-    if h:
-        return f"{h}:{m:02d}:{s:02d}"
-    return f"{m}:{s:02d}"
 
 
 def wrap_preview_text(text: str, max_chars: int) -> str:
@@ -62,24 +50,6 @@ def load_render_meta(output_dir: str) -> dict:
         return json.loads(meta_path.read_text(encoding="utf-8"))
     except Exception:
         return {}
-
-
-def extract_local_preview_frame(video_path: str, timestamp: float, output_dir: Path) -> Path:
-    """Extract a single frame from local video at timestamp."""
-    preview_dir = output_dir / "_preview_cache"
-    preview_dir.mkdir(parents=True, exist_ok=True)
-    out_path = preview_dir / "local_preview.png"
-    cmd = [
-        ffmpeg_cmd(), "-y",
-        "-ss", f"{max(0.0, timestamp):.2f}",
-        "-i", video_path,
-        "-frames:v", "1",
-        "-update", "1",
-        "-vf", "scale=480:-1",
-        str(out_path),
-    ]
-    subprocess.run(cmd, capture_output=True, check=True)
-    return out_path
 
 
 def write_preview_srt(text: str, output_dir: Path) -> Path:
@@ -184,23 +154,6 @@ def render_local_preview_composite(
         "-frames:v", "1",
         "-filter_complex", ";".join(filter_parts),
         "-map", "[out]",
-        str(out_path),
-    ]
-    subprocess.run(cmd, capture_output=True, check=True)
-    return out_path
-
-
-def extract_remote_preview_frame(image_url: str, output_dir: Path) -> Path:
-    """Extract preview frame from remote image URL."""
-    preview_dir = output_dir / "_preview_cache"
-    preview_dir.mkdir(parents=True, exist_ok=True)
-    out_path = preview_dir / "remote_preview.png"
-    cmd = [
-        ffmpeg_cmd(), "-y",
-        "-i", image_url,
-        "-frames:v", "1",
-        "-update", "1",
-        "-vf", "scale=480:-1",
         str(out_path),
     ]
     subprocess.run(cmd, capture_output=True, check=True)

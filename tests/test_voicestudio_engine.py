@@ -54,5 +54,34 @@ class VoiceStudioEngineTests(unittest.TestCase):
                 engine.synthesize_speech("xin chao", Path(temp_dir) / "voice.wav", preset_voice="youtube 2")
 
 
+class ReopenWhenIdleStoppedTests(unittest.TestCase):
+    """VoiceStudio chạy ngầm tự tắt khi rảnh 15 phút: lần đọc sau phải tự mở lại rồi đọc tiếp."""
+
+    def test_offline_server_is_reopened_and_request_retried_once(self):
+        from src.modules.tts import voicestudio_launcher as launcher
+
+        calls = [URLError("refused"), _Response(b"RIFF\x00\x00\x00\x00WAVEfmt ")]
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(engine, "urlopen", side_effect=calls) as request, \
+                patch.object(launcher, "server_state", return_value=launcher.OFFLINE), \
+                patch.object(launcher, "ensure_from_settings") as ensure:
+            out = engine.synthesize_speech("Xin chào", Path(tmp) / "a.wav", preset_voice="v1")
+            self.assertTrue(out.exists())
+        ensure.assert_called_once()
+        self.assertEqual(request.call_count, 2)
+
+    def test_busy_server_is_not_sent_the_text_twice(self):
+        from src.modules.tts import voicestudio_launcher as launcher
+
+        with tempfile.TemporaryDirectory() as tmp, \
+                patch.object(engine, "urlopen", side_effect=URLError("timed out")) as request, \
+                patch.object(launcher, "server_state", return_value=launcher.BUSY), \
+                patch.object(launcher, "ensure_from_settings") as ensure:
+            with self.assertRaises(engine.VoiceStudioUnreachable):
+                engine.synthesize_speech("Xin chào", Path(tmp) / "a.wav", preset_voice="v1")
+        ensure.assert_not_called()
+        self.assertEqual(request.call_count, 1)
+
+
 if __name__ == "__main__":
     unittest.main()
