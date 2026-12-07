@@ -62,7 +62,7 @@ class _FakeAI:
 
     def __call__(self, url, **kwargs):
         user = kwargs["json"]["messages"][1]["content"]
-        blocks = re.findall(r"### SEGMENT (\d+)\n(.*)", user.split("[NỘI DUNG CẦN DỊCH]\n")[-1])
+        blocks = re.findall(r"### SEGMENT (\d+)[^\n]*\n(.*)", user.split("[NỘI DUNG CẦN DỊCH]\n")[-1])
         self.user_contents.append(user)
         self.block_counts.append(len(blocks))
         if self.garbage:

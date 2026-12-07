@@ -137,8 +137,11 @@ def _build_ai_system_prompt(target_lang: str) -> str:
         "Nếu có phần ngữ cảnh các câu trước, tiếp tục đúng cặp xưng hô đã dùng ở đó, trừ khi rõ ràng là sai.\n"
         "3. NGẮT NGHỈ & DẤU CÂU CHUẨN LỒNG TIẾNG: Đặt dấu phẩy (,), dấu chấm (.), dấu hỏi (?), dấu chấm than (!) "
         "hợp lý theo nhịp nói và từng cụm ý trong mỗi câu để TTS đọc có nhịp thở tự nhiên, không nuốt chữ, không ngắt gãy giữa cụm từ.\n"
-        "4. TÁCH/GỌN CÂU VỪA NHỊP VIDEO: Dịch văn nói gãy gọn, súc tích, tránh câu rườm rà dài hơn khẩu hình và thời lượng gốc.\n"
-        "5. Đầu vào gồm các khối '### SEGMENT <id>'; mỗi từ gốc được đánh số dạng [0]từ [1]từ, "
+        "4. ĐỌC KỊP THỜI LƯỢNG (bắt buộc, vì bản dịch được máy đọc lồng tiếng): mỗi khối ghi thời lượng gốc và "
+        "'tối đa ~N tiếng' (N = số âm tiết tiếng Việt, máy đọc khoảng 4 tiếng mỗi giây). Tổng số tiếng của mọi câu "
+        "trong khối KHÔNG vượt N. Dài quá thì nói lại gọn hơn: bỏ chủ ngữ hiển nhiên, bỏ từ đệm, chọn từ ngắn đồng nghĩa; "
+        "giữ đủ ý chính, không cắt cụt làm câu sai ngữ pháp. Khối rất ngắn thì dịch thật gọn, có thể một hai từ.\n"
+        "5. Đầu vào gồm các khối '### SEGMENT <id> | <giây>s | tối đa ~N tiếng'; mỗi từ gốc được đánh số dạng [0]từ [1]từ, "
         "đánh số lại từ 0 ở mỗi khối.\n"
         "6. Trong mỗi khối, tách bản dịch thành từng câu trọn ý. Mỗi câu kết thúc bằng dấu . ! hoặc ?; tuyệt đối không dùng dấu ba chấm (... hoặc …).\n"
         "7. src_word_start và src_word_end là số của từ gốc đầu tiên và cuối cùng mà câu đó dịch; "
@@ -365,8 +368,26 @@ def _indexed_source(segments: list[dict]) -> str:
             body = " ".join(f"[{i}]{str(word['word']).strip()}" for i, word in enumerate(segment.get("words") or []))
         except (KeyError, TypeError):
             body = ""
-        blocks.append(f"### SEGMENT {number}\n{body or (segment.get('text') or '').strip()}")
+        blocks.append(f"### SEGMENT {number}{_syllable_budget_label(segment)}\n{body or (segment.get('text') or '').strip()}")
     return "\n".join(blocks)
+
+
+# VoiceStudio đọc tiếng Việt ~4 tiếng/giây (đo trên 4433 clip thật). Ngân sách 4.5 tiếng/giây
+# để giọng gốc chỉ cần tua 1.0-1.15x, còn dư tới trần 1.30x cho câu khó rút gọn.
+_DUB_SYLLABLES_PER_SECOND = 4.5
+_MIN_SYLLABLE_BUDGET = 2
+
+
+def _syllable_budget_label(segment: dict) -> str:
+    """Header suffix ' | 2.4s | tối đa ~11 tiếng'; empty when the segment has no usable timing."""
+    try:
+        duration = float(segment["end"]) - float(segment["start"])
+    except (KeyError, TypeError, ValueError):
+        return ""
+    if duration <= 0:
+        return ""
+    budget = max(_MIN_SYLLABLE_BUDGET, int(duration * _DUB_SYLLABLES_PER_SECOND))
+    return f" | {duration:.1f}s | tối đa ~{budget} tiếng"
 
 
 def _parse_ai_sentences(content: str) -> dict[int, list[dict]]:

@@ -54,6 +54,7 @@ from ..modules.transcription.srt_generator import wrap_srt_text
 from ..helpers.preview_helpers import load_render_meta, resolve_latest_srt_output
 from ..utils.timeline_locator import PARTIAL_FILENAME, TIMELINE_FILENAME, locate_dub_timeline, plan_timeline_reload
 from ..timeline.live_edits import EDITS_FILENAME, apply_edits, diff_edits, load_edits, save_edits
+from ..timeline.speech_bounds import speech_trim_ms
 from ..timeline.stem_speed import stretched_sources
 from ..timeline.subtitle_edits import subtitle_edits_open
 from ..utils.subtitle_overlay import fitted_overlay_width, overlay_edge_padding, resolve_source_video_size
@@ -2691,7 +2692,11 @@ class TimelineEditor(QWidget):
     def _attach_new_voice(self, sub_id: int, raw_name: str, raw_dur_ms: int, spoken_text: str) -> None:
         """Y1: giọng vừa tạo cho phụ đề chưa có clip -> thêm clip A2 gắn vào phụ đề đó."""
         holder: list[Clip] = []
-        cmd = make_attach_voice_clip_command(self.project, sub_id, raw_name, raw_dur_ms, spoken_text, out=holder)
+        trim_in, trim_out = speech_trim_ms(self.output_dir / "dub_segments" / raw_name)
+        cmd = make_attach_voice_clip_command(
+            self.project, sub_id, raw_name, raw_dur_ms, spoken_text, out=holder,
+            trim_in_ms=trim_in, trim_out_ms=trim_out,
+        )
         if cmd is None:
             return self._set_status("Phụ đề đã bị xoá hoặc đã có giọng: bỏ qua giọng vừa tạo")
         self.commands.execute(cmd)
@@ -2720,8 +2725,8 @@ class TimelineEditor(QWidget):
         clip.raw_audio = raw_name
         clip.voice_text = spoken_text
         clip.raw_duration_ms = raw_dur_ms
-        clip.trim_in_ms = 0
-        clip.trim_out_ms = 0
+        # Giọng mới: bỏ tiếng thở/ồn nhỏ ở hai đầu (cắt mềm, kéo mép clip để lấy lại được).
+        clip.trim_in_ms, clip.trim_out_ms = speech_trim_ms(self.output_dir / "dub_segments" / raw_name)
         # Không ghi lại chữ ở đây: ô nhập đã ghi thẳng vào clip/phụ đề khi gõ, và lúc này
         # ô nhập có thể đang hiện một clip khác (người dùng đổi clip trong lúc chờ).
         if self.mixer:

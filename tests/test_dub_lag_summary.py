@@ -56,7 +56,7 @@ class DubLagSummaryIntegrationTests(unittest.TestCase):
             render_dubbed_outputs(
                 video, [dict(s) for s in segments], out, mode="preset", engine_mode="voicestudio",
                 remote_api_base="http://127.0.0.1:3900", preset_voice="v1", ref_audio="", ref_text="",
-                render_video=False, log_cb=logs.append)
+                render_video=False, log_cb=logs.append, allow_speedup=False)  # đo độ trễ khi giữ tốc độ gốc
         return logs
 
     def test_voice_longer_than_slot_accumulates_and_is_summarised_once(self):

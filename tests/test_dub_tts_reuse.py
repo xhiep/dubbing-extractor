@@ -56,7 +56,8 @@ class TtsReuseTests(unittest.TestCase):
                 res = render_dubbed_outputs(
                     self.video, [dict(s) for s in segments], self.out, mode="preset", engine_mode="voicestudio",
                     remote_api_base="http://127.0.0.1:3900", preset_voice=voice,
-                    ref_audio="", ref_text="", log_cb=logs.append)
+                    ref_audio="", ref_text="", log_cb=logs.append,
+                    allow_speedup=False)  # file WAV giả, test chỉ về dùng lại giọng
             except RuntimeError:
                 if boom_on is None:
                     raise
