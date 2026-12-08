@@ -19,6 +19,8 @@ from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import clamp_band, render_clean_video
 from ..utils.render_preview import keep_original_video, ORIGINAL_STEM
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
+from .video_processing.logo_detector import detect_logo_boxes, logo_boxes_to_pixels
+from .transcription.translation_review import write_review_report
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
 from .tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
@@ -44,6 +46,7 @@ LIVE_STAGE_KEYS = {
     "translate": ("subtitle_offset_sec", "subtitle_timing_scale", "video_speed"),
     "review": ("stop_after_translate",),
     "cover": ("cover_mode", "blur_power", "band_bottom_pct", "band_height_pct", "top_box_pct", "top_box_text",
+              "auto_logo_cover",
               "burn_sub", "enable_dub", "srt_max_chars_per_line", "subtitle_font_scale", "subtitle_font_size",
               "subtitle_margin_px"),
     "dub": ("dub_preset_voice",),
@@ -389,6 +392,7 @@ def step4_cover(
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
+    logo_boxes: Optional[list] = None,
 ) -> Dict[str, Any]:
     """Cover original subtitles and render clean video.
 
@@ -406,6 +410,7 @@ def step4_cover(
         band_height_pct: Band height, % of video height
         top_box_pct: (left%, width%, height%) black box at the top edge, or None
         top_box_text: Text drawn on that box; blank for a plain box
+        logo_boxes: Logo boxes (x, y, w, h) as fractions of the frame, removed with delogo
 
     Returns:
         Dictionary containing:
@@ -440,6 +445,7 @@ def step4_cover(
         video_speed=video_speed,
         top_box=top_box,
         top_box_text=top_box_text,
+        logo_boxes=logo_boxes_to_pixels(logo_boxes or [], w, h),
     )
     keep_original_video(raw_video_path, out_dir_path)
 
@@ -518,6 +524,7 @@ def step5_export(
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
+    logo_boxes: Optional[list] = None,
 ) -> Optional[str]:
     """Export SRT subtitle file, script, bilingual reference, and render metadata.
 
@@ -545,6 +552,7 @@ def step5_export(
         band_height_pct: Cover band height, % of video height
         top_box_pct: (left%, width%, height%) black box at the top edge, or None
         top_box_text: Text drawn on that box; blank for a plain box
+        logo_boxes: Logo boxes (x, y, w, h) as fractions of the frame, covered at export
 
     Returns:
         Path to SRT file if successful, None if no segments to export
@@ -587,6 +595,7 @@ def step5_export(
                 "band_height_pct": band_height_pct,
                 "top_box_pct": None if top_box_pct is None else list(top_box_pct),
                 "top_box_text": top_box_text,
+                "logo_boxes": [list(box) for box in (logo_boxes or [])],
                 # True: video nền chưa che, bước Xuất của tab Biên tập phải che.
                 "cover_at_export": cover_meta.get("cover_at_export") is True,
             },
@@ -754,6 +763,54 @@ def step7_dub(
 #  PIPELINE ĐẦY ĐỦ (giữ nguyên cho nút "Bắt Đầu Xử Lý")
 # ─────────────────────────────────────────────
 
+def _log_translation_review(segs_vi: list, out_dir: str, _log: Callable[[str], None]) -> None:
+    """Rà bản dịch vừa xong (luật: dịch xong bắt buộc kiểm tra) và ghi ``kiem_tra_ban_dich.txt``."""
+    try:
+        report, issues = write_review_report(segs_vi, Path(out_dir))
+    except OSError as exc:
+        logger.warning("Cannot write translation review: %s", exc)
+        _log(f"⚠  Không ghi được báo cáo kiểm tra bản dịch: {exc}")
+        return
+    if not issues:
+        _log(f"✓  Rà bản dịch: {len(segs_vi)} câu, không thấy lỗi máy bắt được ({report.name}).")
+        return
+    _log(f"⚠  Rà bản dịch: {len(issues)} vấn đề / {len(segs_vi)} câu, xem {report.name}. Sửa trước khi lồng tiếng:")
+    for issue in issues[:10]:
+        _log(f"   #{issue.index} [{issue.message}] {issue.text}")
+    if len(issues) > 10:
+        _log(f"   ... và {len(issues) - 10} vấn đề khác trong {report.name}")
+
+
+def _find_logos(
+    raw_video: str,
+    enabled: bool,
+    cover_mode: str,
+    band_bottom_pct: float,
+    band_height_pct: float,
+    log_cb: Optional[Callable[[str], None]] = None,
+) -> list:
+    """Dò logo/watermark cố định ở góc video (luật: có logo thì phải che).
+
+    Bỏ qua vùng dải che sub gốc để chữ sub không bị nhận nhầm. Lỗi dò không chặn cả pipeline:
+    ghi cảnh báo để người dùng tự kiểm tra và bật ô đen che logo bằng tay.
+    """
+    if not enabled:
+        return []
+    _log = _make_log(log_cb)
+    _log("->  Dò logo/watermark ở góc video...")
+    exclude = None
+    try:
+        _w, h = get_dims(Path(raw_video))
+        if cover_mode != "none" and h:
+            top_y, bottom_y = band_from_percent(h, band_bottom_pct, band_height_pct)
+            exclude = (top_y / h, bottom_y / h)
+        return [list(box) for box in detect_logo_boxes(Path(raw_video), exclude_rows=exclude, log_cb=log_cb)]
+    except (OSError, RuntimeError, ValueError) as exc:
+        logger.warning("Logo detection failed: %s", exc)
+        _log(f"⚠  Không dò được logo ({exc}); hãy tự xem video và bật ô che logo nếu cần.")
+        return []
+
+
 def process_video(
     source_input: str,
     cover_mode: str = "blur",
@@ -783,6 +840,7 @@ def process_video(
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
+    auto_logo_cover: bool = True,
     partial_cb: Optional[Callable[[Path, int, int], None]] = None,
     options_cb: Optional[Callable[[str], dict]] = None,
     preview_cb: Optional[Callable[[Path], None]] = None,
@@ -897,6 +955,7 @@ def process_video(
             state.update(segs_vi=segs_vi, current_step=3)
             state.pop("translation_progress", None)
             _save_checkpoint(source_input, state)
+            _log_translation_review(segs_vi, out_dir, _log)
             _preview(raw_video, segs_vi)
 
         if state["current_step"] == 3:
@@ -913,12 +972,14 @@ def process_video(
             band_height_pct = live.get("band_height_pct", band_height_pct)
             top_box_pct = live.get("top_box_pct", top_box_pct)
             top_box_text = live.get("top_box_text", top_box_text)
+            auto_logo_cover = live.get("auto_logo_cover", auto_logo_cover)
             burn_sub = live.get("burn_sub", burn_sub)
             enable_dub = live.get("enable_dub", enable_dub)
             srt_max_chars_per_line = live.get("srt_max_chars_per_line", srt_max_chars_per_line)
             subtitle_font_scale = live.get("subtitle_font_scale", subtitle_font_scale)
             subtitle_font_size = live.get("subtitle_font_size", subtitle_font_size)
             subtitle_margin_px = live.get("subtitle_margin_px", subtitle_margin_px)
+            logo_boxes = _find_logos(raw_video, auto_logo_cover, cover_mode, band_bottom_pct, band_height_pct, log_cb)
             if enable_dub:
                 result4 = step4_defer_cover(
                     raw_video, out_dir, cover_mode,
@@ -931,6 +992,7 @@ def process_video(
                     blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
                     band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
                     top_box_pct=top_box_pct, top_box_text=top_box_text,
+                    logo_boxes=logo_boxes,
                 )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             # U11: điểm khoá — chỉnh sửa phụ đề ở tab Biên tập đi vào segs_vi trước khi xuất SRT và lồng tiếng.
@@ -944,6 +1006,7 @@ def process_video(
                 video_speed=video_speed, cover_mode=cover_mode, log_cb=log_cb,
                 band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
                 top_box_pct=top_box_pct, top_box_text=top_box_text,
+                logo_boxes=logo_boxes,
             )
             state.update(segs_vi=segs_vi, final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)

@@ -56,9 +56,12 @@ APP_CONFIG_DEFAULTS = {
     "subtitle_font_scale": 1.0,
     "subtitle_font_size": 0,
     "subtitle_margin_px": 0,
+    # 2: sub Việt tự nằm giữa dải che (subtitle_margin_px chỉ còn là tinh chỉnh quanh tâm dải).
+    "subtitle_layout_version": 2,
     "srt_max_chars_per_line": 45,
     "cover_band_bottom_pct": 5.0,
     "cover_band_height_pct": 14.0,
+    "auto_logo_cover": True,
     "top_box_enabled": False,
     "top_box_left_pct": 0.0,
     "top_box_width_pct": 100.0,
@@ -86,6 +89,8 @@ APP_CONFIG_DEFAULTS = {
     "dub_mix_mode": "nen_nho",
     "tts_preview_text": "Xin chao, day la mau thu giong tieng Viet de kiem tra long tieng.",
     "ai_translation_enabled": False,
+    # Luật kênh: không dịch bằng Google; chỉ bật khi đường cùng.
+    "translation_allow_google": False,
     "ai_translation_base_url": "http://localhost:20128/v1",
     "ai_translation_api_key": "",
     "ai_translation_model": "",
@@ -203,10 +208,27 @@ def load_app_config() -> dict:
         for key in APP_CONFIG_DEFAULTS:
             if key in data:
                 result[key] = data[key]
-        
-        return result
+        return migrate_app_config(data, result)
     except Exception:
         return APP_CONFIG_DEFAULTS.copy()
+
+def migrate_app_config(stored: dict, result: dict) -> dict:
+    """Nâng thiết lập cũ lên cách tính mới.
+
+    Bản cũ (chưa có ``subtitle_layout_version``) dùng ``subtitle_margin_px`` để bù công thức đặt sub
+    lệch khỏi dải che; nay sub tự nằm giữa dải nên độ bù cũ phải về 0, nếu không sub bị đẩy lệch.
+    """
+    try:
+        version = int(stored.get("subtitle_layout_version", 1))
+    except (TypeError, ValueError):
+        version = 1
+    if version < 2:
+        if result.get("subtitle_margin_px"):
+            logger.info("Dat lai subtitle_margin_px=%s ve 0: sub nay tu can giua dai che", result["subtitle_margin_px"])
+        result["subtitle_margin_px"] = 0
+        result["subtitle_layout_version"] = 2
+    return result
+
 
 _save_lock = threading.Lock()
 

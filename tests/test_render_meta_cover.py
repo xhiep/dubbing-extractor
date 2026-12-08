@@ -36,7 +36,7 @@ class Step5WritesCoverSettings(unittest.TestCase):
             {
                 "cover_mode": "blackbar", "blur_power": 6, "video_speed": 1.25,
                 "band_bottom_pct": 7.5, "band_height_pct": 12.0,
-                "top_box_pct": (70.0, 25.0, 9.0), "top_box_text": "LIKE",
+                "top_box_pct": (70.0, 25.0, 9.0), "top_box_text": "LIKE", "logo_boxes": [],
             },
         )
 
@@ -62,7 +62,7 @@ class ReadingOldOrBrokenMeta(unittest.TestCase):
     DEFAULTS = {
         "cover_mode": "blur", "blur_power": 4, "video_speed": 1.0,
         "band_bottom_pct": DEFAULT_BAND_BOTTOM_PCT, "band_height_pct": DEFAULT_BAND_HEIGHT_PCT,
-        "top_box_pct": None, "top_box_text": "",
+        "top_box_pct": None, "top_box_text": "", "logo_boxes": [],
     }
 
     def test_empty_meta(self):

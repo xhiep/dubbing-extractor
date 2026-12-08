@@ -43,6 +43,13 @@ def _compute_burn_margin(h: int, subtitle_top_y: Optional[int], subtitle_bottom_
         return max(28, int(h * 0.035))
     return min(max(28, h - subtitle_top_y + 14), int(h * 0.22))
 
+def center_in_band_margin(video_height: int, band_top_y: int, band_bottom_y: int, font_size: int) -> int:
+    """MarginV (đơn vị libass) để tâm ô chữ một dòng trùng tâm dải ``band_top_y..band_bottom_y``."""
+    scale = video_height / SRT_PLAY_RES_Y
+    center = (band_top_y + band_bottom_y) / 2
+    return round((video_height - center) / scale - font_size / 2)
+
+
 def compute_subtitle_layout(
     video_height: int,
     subtitle_top_y: Optional[int],
@@ -51,13 +58,22 @@ def compute_subtitle_layout(
     font_size_override: int = 0,
     margin_offset: int = 0,
 ) -> dict:
-    """Return the same subtitle sizing/position values used by burn_subtitle."""
-    margin_v = _compute_burn_margin(video_height, subtitle_top_y, subtitle_bottom_y) + margin_offset
-    margin_v = max(8, min(margin_v, int(video_height * 0.45)))
+    """Return the same subtitle sizing/position values used by burn_subtitle.
+
+    Khi biết cả mép trên và mép dưới của dải che sub gốc, dòng sub Việt được đặt NẰM GIỮA dải
+    (luật kiểm tra trước khi đăng). MarginV tính theo đơn vị libass (cao ``SRT_PLAY_RES_Y``),
+    không phải pixel video: ``(h - tâm_dải) / (h / 288) - font_size / 2``.
+    ``margin_offset`` vẫn cộng thêm để người dùng tinh chỉnh.
+    """
     if font_size_override and font_size_override > 0:
         font_size = max(10, int(font_size_override))
     else:
         font_size = max(14, int(video_height * 0.030 * max(font_scale, 0.5)))
+    if subtitle_top_y is not None and subtitle_bottom_y is not None and video_height > 0:
+        margin_v = center_in_band_margin(video_height, subtitle_top_y, subtitle_bottom_y, font_size) + margin_offset
+    else:
+        margin_v = _compute_burn_margin(video_height, subtitle_top_y, subtitle_bottom_y) + margin_offset
+    margin_v = max(8, min(margin_v, int(video_height * 0.45)))
     return {
         "margin_v": margin_v,
         "font_size": font_size,

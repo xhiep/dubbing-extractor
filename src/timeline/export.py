@@ -19,7 +19,8 @@ from ..modules.video_processing.subtitle_burner import (
 from ..modules.video_processing.video_encoder import build_cover_chains, clamp_band
 from ..utils.cover_band import cover_settings_from_meta
 from ..utils.top_box_text import render_top_box_text
-from .cover_at_export import cover_at_export_enabled, cover_geometry, ensure_covered_video
+from .check_frames import CHECK_SHEET_NAME, pick_check_times, write_check_sheet
+from .cover_at_export import cover_at_export_enabled, cover_geometry, ensure_covered_video, logo_geometry
 from .model import Clip, Project
 
 
@@ -218,7 +219,10 @@ def _preview_cover_filters(
     if top_box is not None and settings["top_box_text"].strip():
         text_image = render_top_box_text(
             settings["top_box_text"], top_box[2], top_box[3], cache_dir / "real_frame_top_box.png")
-    chains, label = build_cover_chains(mode, band, settings["blur_power"], top_box, text_image is not None)
+    chains, label = build_cover_chains(
+        mode, band, settings["blur_power"], top_box, text_image is not None,
+        logo_boxes=logo_geometry(settings, width, height),
+    )
     extra_inputs = ["-i", str(text_image)] if text_image is not None else []
     return extra_inputs, chains, label
 
@@ -341,6 +345,14 @@ def export_timeline_project(
             margin_offset=subtitle_margin_px,
         )
         result["burned_video"] = burned_video
+
+    # Luật trước khi đăng: soi dải mờ / sub Việt / logo trên vài khung có sub.
+    sheet = write_check_sheet(
+        result.get("burned_video", dub_video), pick_check_times(srt_segments),
+        out_dir / CHECK_SHEET_NAME, log_cb=log_cb,
+    )
+    if sheet is not None:
+        result["check_sheet"] = sheet
 
     return result
 

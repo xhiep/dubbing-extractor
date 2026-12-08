@@ -85,4 +85,18 @@ def cover_settings_from_meta(meta) -> dict:
         "band_height_pct": percent("band_height_pct", DEFAULT_BAND_HEIGHT_PCT),
         "top_box_pct": top_box,
         "top_box_text": text if isinstance(text, str) else "",
+        "logo_boxes": _logo_boxes(meta.get("logo_boxes")),
     }
+
+
+def _logo_boxes(value) -> list[tuple[float, float, float, float]]:
+    """Hộp logo ``(x, y, w, h)`` theo tỉ lệ khung (0..1); mục hỏng bị bỏ qua."""
+    boxes = []
+    for item in value if isinstance(value, (list, tuple)) else ():
+        if not isinstance(item, (list, tuple)) or len(item) != 4:
+            continue
+        parts = [_number(part, None) for part in item]
+        if any(part is None or part < 0 or part > 1 for part in parts) or parts[2] <= 0 or parts[3] <= 0:
+            continue
+        boxes.append(tuple(parts))
+    return boxes

@@ -5,9 +5,10 @@ Lỗi cũ: ``_layout_sub_overlay`` đọc khóa ``video_h`` (không tồn tại;
 (``VideoPreviewWidget._on_video_frame`` ghi đè ``_video_size``) trong khi ``subtitle_top_y/bottom_y``
 là pixel video gốc, nên lề và cỡ chữ bị tính theo sai chiều cao.
 
-Số kỳ vọng tính tay (đơn vị libass h/288, K2): video 1080p, bottom_y=1000 -> margin_v =
-min(max(28, 1080-1000+18), 0.22*1080) = 98; khung hiển thị cao 360 -> 98*360/288 = 122.5px.
-Nếu bị tính theo proxy 480: margin_v 28 -> 35px.
+Số kỳ vọng tính tay (đơn vị libass h/288, K2), sub Việt nằm GIỮA dải che 930..1000:
+video 1080p, font tự động int(1080*0.030) = 32, tâm dải 965 -> margin_v =
+round((1080-965)/(1080/288) - 32/2) = 15; khung hiển thị cao 360 -> 15*360/288 = 18.75px.
+Nếu bị tính theo proxy 480: tâm dải nằm ngoài khung, margin_v bị kẹp về 8 -> 10px.
 """
 import json
 import shutil
@@ -72,7 +73,7 @@ class OverlaySourceSizeTests(unittest.TestCase):
             {"video_width": 1920, "video_height": 1080, "subtitle_top_y": 930, "subtitle_bottom_y": 1000}
         )
         editor._layout_sub_overlay()
-        self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 18.75, delta=1)
 
     def test_auto_font_size_comes_from_source_height_not_proxy(self):
         editor = self._editor(
@@ -86,7 +87,7 @@ class OverlaySourceSizeTests(unittest.TestCase):
     def test_probed_size_is_used_when_meta_has_no_dimensions(self):
         editor = self._editor({"subtitle_top_y": 930, "subtitle_bottom_y": 1000}, probed=(1920, 1080))
         editor._layout_sub_overlay()
-        self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 18.75, delta=1)
 
     def test_meta_dimensions_win_over_probed(self):
         editor = self._editor(
@@ -94,14 +95,14 @@ class OverlaySourceSizeTests(unittest.TestCase):
             probed=(854, 480),
         )
         editor._layout_sub_overlay()
-        self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 18.75, delta=1)
 
     def test_no_dimension_info_keeps_old_fallback_to_widget_size(self):
         """Không có thông tin nào về video gốc: giữ hành vi cũ (dùng kích thước widget), không crash."""
         editor = self._editor({"subtitle_top_y": 430, "subtitle_bottom_y": 470})
         editor._layout_sub_overlay()
-        # src_h = 480 (widget): margin_v = min(max(28, 480-470+18), 105) = 28 -> 28 * 360/288 = 35
-        self.assertAlmostEqual(_text_gap_to_bottom(editor), 35, delta=1)
+        # src_h = 480 (widget), font 14, tâm dải 450: margin_v = round(30/(480/288) - 7) = 11 -> 11*360/288 = 13.75
+        self.assertAlmostEqual(_text_gap_to_bottom(editor), 13.75, delta=1)
 
 
 @unittest.skipUnless(shutil.which("ffmpeg"), "cần ffmpeg để tạo video thật")
@@ -150,7 +151,7 @@ class LoadPathSourceSizeTests(unittest.TestCase):
             editor.video_widget._video_size = QSize(PROXY)  # khung proxy ghi đè khi phát
             editor.sub_overlay.setText("Chào mọi người nhé.")
             editor._layout_sub_overlay()
-            self.assertAlmostEqual(_text_gap_to_bottom(editor), 122.5, delta=1)
+            self.assertAlmostEqual(_text_gap_to_bottom(editor), 18.75, delta=1)
             _dispose_editor(editor, self.app)
 
     def test_missing_video_file_takes_size_from_meta(self):

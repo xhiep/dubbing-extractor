@@ -45,7 +45,7 @@ VĂN PHONG TIẾNG VIỆT
 # Chỉ dùng cho prompt dạng file (mỗi dòng có start/end); đường API không gửi thời lượng.
 DUBBING_FIT_RULES = """ĐỌC KỊP KHI LỒNG TIẾNG
 - Mỗi câu phải đọc kịp khung thời gian (end - start): máy đọc khoảng 4 tiếng mỗi giây, nên số tiếng
-  (âm tiết) của câu KHÔNG vượt quá 4,5 x số giây. Ví dụ khung 2 giây thì tối đa khoảng 9 tiếng.
+  (âm tiết) của câu KHÔNG vượt quá 5 x số giây. Ví dụ khung 2 giây thì tối đa khoảng 10 tiếng.
 - Dài quá thì diễn đạt lại cho gọn và bỏ chữ thừa. Không bỏ ý, không đổi xưng hô, không cắt từ cần thiết
   làm câu cụt hoặc sai (phải viết "ngủ trên gối", không viết "ngủ gối").
 - Đặt dấu phẩy, chấm, hỏi, chấm than theo nhịp nói để máy đọc (TTS) ngắt nghỉ tự nhiên.

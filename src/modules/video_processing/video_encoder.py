@@ -3,7 +3,7 @@ import logging
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional, Callable, Tuple, List, Dict, Any
+from typing import Optional, Callable, Tuple, List, Dict, Any, Sequence
 
 logger = logging.getLogger(__name__)
 
@@ -42,14 +42,14 @@ def boxblur_radii(band_h: int) -> tuple[int, int]:
     return luma_r, chroma_r
 
 
-def _blur_band_filter(top_y: int, band_h: int, blur_power: int) -> tuple[str, str]:
+def _blur_band_filter(top_y: int, band_h: int, blur_power: int, source: str = "[0:v]") -> tuple[str, str]:
     """Làm mờ một dải ngang hết khung, suốt cả video.
 
     Trả về (filter_complex_string, output_label).
     """
     luma_r, chroma_r = boxblur_radii(band_h)
     parts = [
-        "[0:v]split=2[base][src]",
+        f"{source}split=2[base][src]",
         f"[src]crop=iw:{band_h}:0:{top_y},boxblur=luma_radius={luma_r}:luma_power={blur_power}:"
         f"chroma_radius={chroma_r}:chroma_power={blur_power}[blurred]",
         f"[base][blurred]overlay=0:{top_y}[vcov]",
@@ -57,8 +57,8 @@ def _blur_band_filter(top_y: int, band_h: int, blur_power: int) -> tuple[str, st
     return ";".join(parts), "[vcov]"
 
 
-def _blackbar_band_filter(top_y: int, band_h: int) -> tuple[str, str]:
-    return f"[0:v]drawbox=x=0:y={top_y}:w=iw:h={band_h}:color=black:t=fill[vcov]", "[vcov]"
+def _blackbar_band_filter(top_y: int, band_h: int, source: str = "[0:v]") -> tuple[str, str]:
+    return f"{source}drawbox=x=0:y={top_y}:w=iw:h={band_h}:color=black:t=fill[vcov]", "[vcov]"
 
 def clamp_band(frame_height: int, band: Tuple[int, int]) -> Tuple[int, int]:
     """Ép dải che ``(top_y, bottom_y)`` nằm trong khung."""
@@ -73,22 +73,28 @@ def build_cover_chains(
     blur_power: int,
     top_box: Optional[Tuple[int, int, int, int]],
     has_text_image: bool,
+    logo_boxes: Sequence[Tuple[int, int, int, int]] = (),
 ) -> Tuple[List[str], str]:
     """Các đoạn filter_complex che sub gốc / ô đen, dùng chung cho video xuất và 'Khung thật'.
 
     ``band`` đã qua :func:`clamp_band`; ảnh chữ trên ô đen (nếu có) là input số 1.
+    ``logo_boxes`` là các hộp pixel ``(x, y, w, h)`` (không chạm mép khung) xoá bằng ``delogo``.
     Trả ``(các đoạn, nhãn đầu ra)``; không có gì để che thì ``([], "[0:v]")``.
     """
     chains: List[str] = []
     current = "[0:v]"
+    # Xoá logo trước, để dải che sub gốc luôn là lớp cuối (delogo nội suy từ viền, không được làm sáng dải che).
+    for index, (x, y, box_w, box_h) in enumerate(logo_boxes or ()):
+        chains.append(f"{current}delogo=x={x}:y={y}:w={box_w}:h={box_h}[vlogo{index}]")
+        current = f"[vlogo{index}]"
     if mode != "none" and band is not None:
         top_y, bottom_y = band
         band_h = bottom_y - top_y + 1
         if mode == "blackbar":
-            cover_chain, current = _blackbar_band_filter(top_y, band_h)
+            cover_chain, current = _blackbar_band_filter(top_y, band_h, current)
         else:
             power = max(1, min(10, int(blur_power or 4)))
-            cover_chain, current = _blur_band_filter(top_y, band_h, power)
+            cover_chain, current = _blur_band_filter(top_y, band_h, power, current)
         chains.append(cover_chain)
     if top_box is not None:
         x, y, box_w, box_h = top_box
@@ -175,6 +181,7 @@ def render_clean_video(
     video_speed: float = 1.0,
     top_box: Optional[Tuple[int, int, int, int]] = None,
     top_box_text: str = "",
+    logo_boxes: Sequence[Tuple[int, int, int, int]] = (),
 ) -> Dict[str, Any]:
     """Render video with subtitle covering.
     
@@ -185,6 +192,7 @@ def render_clean_video(
         band: (top_y, bottom_y) of the full-width area covered for the whole video
         top_box: (x, y, w, h) painted black for the whole video (logo cover), or None
         top_box_text: Call-to-action drawn on top_box; blank for a plain box
+        logo_boxes: Pixel boxes (x, y, w, h) of logos/watermarks removed with ``delogo``
         log_cb: Logging callback
     
     Returns:
@@ -210,8 +218,10 @@ def render_clean_video(
     }
 
     speed = max(0.25, min(4.0, float(video_speed or 1.0)))
+    logo_boxes = list(logo_boxes or ())
+    nothing_else = top_box is None and not logo_boxes
 
-    if mode == "none" and top_box is None and abs(speed - 1.0) <= 0.001:
+    if mode == "none" and nothing_else and abs(speed - 1.0) <= 0.001:
         _log(f"->  {w}x{h} ({orient}) | Giu nguyen sub goc, khong che.")
         _copy_video_passthrough(src, dst, log_cb, speed)
         meta["subtitle_top_y"] = None
@@ -223,7 +233,7 @@ def render_clean_video(
 
     if mode == "none" or band is None:
         effective_mode = "none"
-        if top_box is None and abs(speed - 1.0) <= 0.001:
+        if nothing_else and abs(speed - 1.0) <= 0.001:
             _copy_video_passthrough(src, dst, log_cb, speed)
             return meta
     else:
@@ -241,6 +251,10 @@ def render_clean_video(
     if top_box is not None:
         meta["top_box"] = list(top_box)
         _log(f"->  O den mep tren (che logo): x={top_box[0]} rong={top_box[2]} cao={top_box[3]}")
+
+    if logo_boxes:
+        meta["logo_boxes"] = [list(box) for box in logo_boxes]
+        _log(f"->  Che {len(logo_boxes)} logo/watermark: " + ", ".join(f"x={b[0]} y={b[1]} {b[2]}x{b[3]}" for b in logo_boxes))
 
     text_image = None
     if top_box is not None and top_box_text.strip():
@@ -260,6 +274,7 @@ def render_clean_video(
         sped_up = abs(speed - 1.0) > 0.001
         chains, current = build_cover_chains(
             effective_mode, (top_y, bottom_y), power, top_box, text_image is not None,
+            logo_boxes=logo_boxes,
         )
         if sped_up:
             chains.append(f"{current}setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]")

@@ -223,7 +223,8 @@ class AudioDubberTests(unittest.TestCase):
         self._render_overflow(allow_speedup=False, expect_speeds=[1.0, 1.0])
 
     def test_render_speeds_up_overflowing_clips_by_default_up_to_1_30(self):
-        self._render_overflow(allow_speedup=None, expect_speeds=[1.3, 1.0])  # câu 2 bị đẩy qua mốc cắt cảnh nên hết chỗ, giữ 1.0
+        # câu 2 bị đẩy trễ quá cửa sổ: vẫn tua 1.30x để đuổi kịp, không để độ trễ cộng dồn
+        self._render_overflow(allow_speedup=None, expect_speeds=[1.3, 1.3])
 
     def _render_overflow(self, allow_speedup, expect_speeds):
         from src.modules.tts.audio_dubber import render_dubbed_outputs

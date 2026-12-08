@@ -16,7 +16,7 @@ from ..utils.cover_band import band_from_percent, cover_settings_from_meta, top_
 COVERED_NAME = "video_nen_da_che.mp4"
 CACHE_NAME = "video_nen_da_che.json"
 _PART_NAME = "video_nen_da_che.part.mp4"
-_CACHE_VERSION = 1
+_CACHE_VERSION = 2
 
 
 def cover_at_export_enabled(meta) -> bool:
@@ -32,7 +32,13 @@ def cover_geometry(settings: dict, width: int, height: int):
     return mode, band, top_box
 
 
-def _cache_key(video: Path, dims: tuple[int, int], settings: dict, band, top_box) -> dict:
+def logo_geometry(settings: dict, width: int, height: int) -> list[tuple[int, int, int, int]]:
+    """Hộp logo pixel (cho ``delogo``) từ hộp tỉ lệ trong ``render_meta.json``."""
+    from ..modules.video_processing.logo_detector import logo_boxes_to_pixels
+    return logo_boxes_to_pixels(settings.get("logo_boxes") or [], width, height)
+
+
+def _cache_key(video: Path, dims: tuple[int, int], settings: dict, band, top_box, logos=()) -> dict:
     stat = video.stat()
     return {
         "version": _CACHE_VERSION,
@@ -46,6 +52,7 @@ def _cache_key(video: Path, dims: tuple[int, int], settings: dict, band, top_box
         "band": list(band) if band is not None else None,
         "top_box": list(top_box) if top_box is not None else None,
         "top_box_text": settings["top_box_text"],
+        "logo_boxes": [list(box) for box in logos],
     }
 
 
@@ -79,11 +86,12 @@ def ensure_covered_video(
 
     width, height = dims(video_path)
     mode, band, top_box = cover_geometry(settings, width, height)
-    if band is None and top_box is None:
+    logos = logo_geometry(settings, width, height)
+    if band is None and top_box is None and not logos:
         return video_path
 
     covered, cache_file, part = out_dir / COVERED_NAME, out_dir / CACHE_NAME, out_dir / _PART_NAME
-    key = _cache_key(video_path, (width, height), settings, band, top_box)
+    key = _cache_key(video_path, (width, height), settings, band, top_box, logos)
     if covered.exists() and covered.stat().st_size > 0 and _read_cache(cache_file) == key:
         if log_cb:
             log_cb("Dùng lại video nền đã che (thông số không đổi).")
@@ -99,6 +107,7 @@ def ensure_covered_video(
             video_path, part, mode, band, log_cb,
             blur_power=settings["blur_power"], video_speed=1.0,
             top_box=top_box, top_box_text=settings["top_box_text"],
+            logo_boxes=logos,
         )
         if not part.exists() or part.stat().st_size == 0:
             raise RuntimeError("Che sub gốc lúc xuất không tạo ra video.")

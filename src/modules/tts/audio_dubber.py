@@ -483,10 +483,12 @@ def _fit_dub_segment_sync(
     raw_duration is the length that will be spoken: when speech_window (start, end seconds in src)
     cuts quiet lead-in/tail, pass end - start.
     """
-    if not allow_speedup or raw_duration <= target_slot + 0.03 or target_slot <= 0.1:
+    if not allow_speedup or raw_duration <= target_slot + 0.03:
         _keep_natural_segment(src, dst, speech_window, log_cb)
         return dst, 1.0
 
+    # Slot <= 0.1s nghĩa là câu đã bị đẩy trễ quá cửa sổ của nó: tua nhanh tối đa để đuổi kịp
+    # (trước đây trả về 1.0x khiến độ trễ cộng dồn qua cả đoạn thoại dày).
     required = raw_duration / max(0.1, target_slot)
     speed = round(min(max_speed, max(1.0, required)), 4)
     if speed < 1.02:

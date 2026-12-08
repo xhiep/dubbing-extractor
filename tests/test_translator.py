@@ -8,6 +8,18 @@ import requests
 from src.modules.transcription import translator
 
 
+# Các test ở đây kiểm tra đường Google Dịch cũ (chỉ chạy khi người dùng bật "đường cùng").
+_google_switch = patch.dict("os.environ", {"TRANSLATION_ALLOW_GOOGLE": "true"})
+
+
+def setUpModule():
+    _google_switch.start()
+
+
+def tearDownModule():
+    _google_switch.stop()
+
+
 class _Response:
     def __init__(self, status_code=200, payload=None):
         self.status_code = status_code

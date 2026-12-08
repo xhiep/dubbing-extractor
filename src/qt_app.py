@@ -58,6 +58,7 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "blur_power": values["blur_power"],
         "top_box_pct": top_box_from_values(values),
         "top_box_text": values.get("top_box_text", ""),
+        "auto_logo_cover": bool(values.get("auto_logo_cover", True)),
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
@@ -96,6 +97,11 @@ def configure_ai_translation(enabled: bool, base_url: str, api_key: str, model: 
         return "Bật dịch AI cần Endpoint, API key và Model."
     os.environ.update(values)
     return None
+
+
+def set_google_translate_allowed(allowed: bool) -> None:
+    """Luật kênh: mặc định cấm Google Dịch; chỉ bật khi người dùng tích ô 'đường cùng'."""
+    os.environ["TRANSLATION_ALLOW_GOOGLE"] = "true" if allowed else "false"
 
 
 def apply_recognition_settings(
@@ -384,8 +390,8 @@ class StudioWindow(QMainWindow):
             self.top_box_height, self.top_box_left, self.top_box_width,
         )]
         signals += [w.toggled for w in (
-            self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled,
-            self.top_box_check, self.vs_autostart, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
+            self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled, self.allow_google,
+            self.top_box_check, self.auto_logo_check, self.vs_autostart, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
         signals += [w.currentIndexChanged for w in (self.model, self.cover)]
         signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text, self.top_box_text)]
@@ -422,6 +428,7 @@ class StudioWindow(QMainWindow):
             "subtitle_offset_sec": self.preview_sub_offset.value(),
             "subtitle_timing_scale": self.preview_timing_scale.value(),
             "ai_translation_enabled": self.ai_enabled.isChecked(),
+            "translation_allow_google": self.allow_google.isChecked(),
             "ai_translation_base_url": self.ai_base_url.text().strip(),
             "ai_translation_api_key": self.ai_api_key.text(),
             "ai_translation_model": self.ai_model.text().strip(),
@@ -432,6 +439,7 @@ class StudioWindow(QMainWindow):
             "timeline_show_sub": self.timeline_editor.show_sub_chk.isChecked(),
         }
         values.update(self._top_box_values())
+        values["auto_logo_cover"] = self.auto_logo_check.isChecked()
         self.config.update(values)
         save_app_config(values)
 
@@ -621,6 +629,14 @@ class StudioWindow(QMainWindow):
         self.ai_enabled = QCheckBox("Dùng API AI tương thích OpenAI")
         self.ai_enabled.setChecked(bool(self.config.get("ai_translation_enabled", False)))
         ai_layout.addWidget(self.ai_enabled)
+        self.allow_google = QCheckBox("Cho phép Google Dịch khi AI hỏng (đường cùng)")
+        self.allow_google.setToolTip(
+            "Mặc định app KHÔNG dùng Google Dịch: AI lỗi thì chờ, thử lại rồi dừng để bạn dịch bằng AI khác.\n"
+            "Chỉ tích ô này khi đã hết cách.")
+        self.allow_google.setChecked(bool(self.config.get("translation_allow_google", False)))
+        set_google_translate_allowed(self.allow_google.isChecked())
+        self.allow_google.toggled.connect(set_google_translate_allowed)
+        ai_layout.addWidget(self.allow_google)
         ai_form = QGridLayout()
         ai_form.setHorizontalSpacing(16)
         ai_form.setVerticalSpacing(8)
@@ -811,6 +827,11 @@ class StudioWindow(QMainWindow):
             form.addRow(name, widget)
         layout.addLayout(form)
 
+        self.auto_logo_check = QCheckBox("Tự dò và che logo/watermark ở góc video")
+        self.auto_logo_check.setToolTip(
+            "Trước khi che sub, app dò logo/watermark đứng yên ở 4 góc video và xoá mờ (delogo) suốt video.\n"
+            "Kết quả ghi trong Nhật ký; nếu sót logo thì bật thêm ô đen bên dưới.")
+        self.auto_logo_check.setChecked(bool(self.config.get("auto_logo_cover", True)))
         self.top_box_check = QCheckBox("Bôi đen mép trên (che logo)")
         self.top_box_check.setToolTip(
             "Tô đen một ô sát mép trên suốt cả video. Thu hẹp 'Rộng' và tăng 'Cách trái' để chỉ che góc có logo.\n"
@@ -835,6 +856,7 @@ class StudioWindow(QMainWindow):
         top_form.addRow("Chữ trên ô đen", self.top_box_text)
         self.top_box_check.toggled.connect(
             lambda on: [widget.setEnabled(on) for widget in (*top_spins, self.top_box_text)])
+        layout.addWidget(self.auto_logo_check)
         layout.addWidget(self.top_box_check)
         layout.addLayout(top_form)
         self.open_preview_button = QPushButton("Xem vùng che")
@@ -1026,6 +1048,7 @@ class StudioWindow(QMainWindow):
             **values, "source_input": values["source"], "dub_backend_mode": "voicestudio",
             "dub_preset_voice": values["voice"],
             "ai_translation_enabled": self.ai_enabled.isChecked(),
+            "translation_allow_google": self.allow_google.isChecked(),
             "ai_translation_base_url": self.ai_base_url.text().strip(),
             "ai_translation_api_key": self.ai_api_key.text(),
             "ai_translation_model": self.ai_model.text().strip(),
@@ -1049,6 +1072,7 @@ class StudioWindow(QMainWindow):
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
         }
         values.update(self._top_box_values())
+        values["auto_logo_cover"] = self.auto_logo_check.isChecked()
         return values
 
     def _publish_live_options(self) -> None:

@@ -45,6 +45,21 @@ class _UnusableAIReply(ValueError):
     """
 
 
+# Luật kênh: KHÔNG dịch bằng Google Translate. AI lỗi thì chờ rồi thử lại, hết lượt thì dừng để
+# người dùng dịch bằng AI khác (web/subagent); chỉ bật Google khi đã cùng đường.
+_AI_OUTAGE_WAITS_SECONDS = (30, 60, 120)
+_sleep = time.sleep
+
+
+class GoogleNotAllowedError(RuntimeError):
+    """Google Translate is disabled by policy and the AI translator is unavailable."""
+
+
+def _google_allowed() -> bool:
+    """Google Translate chỉ được dùng khi người dùng bật rõ ràng (đường cùng)."""
+    return os.getenv("TRANSLATION_ALLOW_GOOGLE", "false").strip().lower() in ("1", "true", "yes")
+
+
 def _ai_settings() -> tuple[str, str, str] | None:
     """Return explicitly configured OpenAI-compatible translation settings."""
     if os.getenv("AI_TRANSLATION_ENABLED", "true").lower() in ("0", "false", "no"):
@@ -139,7 +154,7 @@ def _build_ai_system_prompt(target_lang: str) -> str:
         "hợp lý theo nhịp nói và từng cụm ý trong mỗi câu để TTS đọc có nhịp thở tự nhiên, không nuốt chữ, không ngắt gãy giữa cụm từ.\n"
         "4. ĐỌC KỊP THỜI LƯỢNG (bắt buộc, vì bản dịch được máy đọc lồng tiếng): mỗi khối ghi thời lượng gốc và "
         "'tối đa ~N tiếng' (N = số âm tiết tiếng Việt, máy đọc khoảng 4 tiếng mỗi giây). Tổng số tiếng của mọi câu "
-        "trong khối KHÔNG vượt N. Dài quá thì nói lại gọn hơn: bỏ chủ ngữ hiển nhiên, bỏ từ đệm, chọn từ ngắn đồng nghĩa; "
+        "trong khối KHÔNG vượt N nhưng phải giữ đủ ý chính (ai làm gì). Dài quá thì nói lại gọn hơn: bỏ chủ ngữ hiển nhiên, bỏ từ đệm, chọn từ ngắn đồng nghĩa; "
         "giữ đủ ý chính, không cắt cụt làm câu sai ngữ pháp. Khối rất ngắn thì dịch thật gọn, có thể một hai từ.\n"
         "5. Đầu vào gồm các khối '### SEGMENT <id> | <giây>s | tối đa ~N tiếng'; mỗi từ gốc được đánh số dạng [0]từ [1]từ, "
         "đánh số lại từ 0 ở mỗi khối.\n"
@@ -372,9 +387,9 @@ def _indexed_source(segments: list[dict]) -> str:
     return "\n".join(blocks)
 
 
-# VoiceStudio đọc tiếng Việt ~4 tiếng/giây (đo trên 4433 clip thật). Ngân sách 4.5 tiếng/giây
-# để giọng gốc chỉ cần tua 1.0-1.15x, còn dư tới trần 1.30x cho câu khó rút gọn.
-_DUB_SYLLABLES_PER_SECOND = 4.5
+# VoiceStudio đọc tiếng Việt ~4 tiếng/giây (đo trên 4433 clip thật). Ngân sách 5 tiếng/giây
+# để giọng chỉ cần tua ~1.0-1.25x (4,5 làm mất ý câu ngắn), vẫn dưới trần 1.30x.
+_DUB_SYLLABLES_PER_SECOND = 5.0
 _MIN_SYLLABLE_BUDGET = 2
 
 
@@ -432,10 +447,11 @@ def _translate_batch_with_ai(
     context_lines: list[tuple[str, str]],
     global_context: str = "",
 ) -> list[str | list[dict]]:
-    """Translate one group into sentence lists; segments the AI skipped go to Google.
+    """Translate one group into sentence lists; segments the AI skipped go to Google if allowed.
 
     Raises:
-        _UnusableAIReply: If the reply is unusable as a whole (a ValueError)
+        _UnusableAIReply: If the reply is unusable as a whole (a ValueError), or the AI skipped
+            a segment while Google is not allowed (the group is then retried in halves)
         ValueError: If the AI skipped a segment and Google could not translate it
     """
     source = _indexed_source(segments)
@@ -455,6 +471,8 @@ def _translate_batch_with_ai(
         if number in parsed:
             results.append(parsed[number])
             continue
+        if not _google_allowed():
+            raise _UnusableAIReply(f"AI skipped segment {number}")
         text, failed = _translate_with_retry((segment.get("text") or "").strip(), target_lang)
         if failed:
             raise ValueError("AI skipped a segment and Google could not translate it")
@@ -506,6 +524,42 @@ def _translate_group_adaptive(
         return first + second
 
 
+def _translate_group_with_ai_retries(
+    group: list[dict],
+    target_lang: str,
+    ai_settings: tuple[str, str, str],
+    context_window: list[tuple[str, str]],
+    global_context: str,
+    log_cb: Optional[Callable[[str], None]],
+) -> list[str | list[dict]] | None:
+    """Dịch một nhóm bằng AI; Google bị cấm thì chờ rồi thử lại AI vài lần trước khi bỏ cuộc.
+
+    Trả ``None`` khi AI vẫn lỗi (người gọi quyết định dùng Google hay dừng).
+    """
+    waits = () if _google_allowed() else _AI_OUTAGE_WAITS_SECONDS
+    for attempt in range(len(waits) + 1):
+        try:
+            return _translate_group_adaptive(
+                group, target_lang, ai_settings, context_window,
+                global_context=global_context, log_cb=log_cb,
+            )
+        except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
+            if attempt < len(waits):
+                logger.warning("AI translation failed; retrying in %ss: %s", waits[attempt], exc)
+                if log_cb:
+                    log_cb(f"! Dich AI loi ({_format_ai_error(exc)}); cho {waits[attempt]}s roi thu lai AI "
+                           f"(lan {attempt + 1}/{len(waits)}).")
+                _sleep(waits[attempt])
+                continue
+            if _google_allowed():
+                logger.warning("AI translation failed; falling back to Google: %s", exc)
+                if log_cb:
+                    log_cb(f"! Dich AI loi ({_format_ai_error(exc)}); chuyen sang Google cho nhom hien tai.")
+            else:
+                logger.error("AI translation failed after retries: %s", exc)
+    return None
+
+
 def _translate_batch(batch: list[str], target_lang: str, done_before: int, total: int,
                      log_cb: Optional[Callable[[str], None]],
                      prior_context: list[tuple[str, str]] | None = None,
@@ -525,15 +579,14 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         failed = False
         split = None
         if ai_settings:
-            try:
-                split = _translate_group_adaptive(
-                    group, target_lang, ai_settings, context_window,
-                    global_context=global_context, log_cb=log_cb,
-                )
-            except (requests.RequestException, ValueError, KeyError, IndexError, TypeError) as exc:
-                logger.warning("AI translation failed; falling back to Google: %s", exc)
-                if log_cb:
-                    log_cb(f"! Dich AI loi ({_format_ai_error(exc)}); chuyen sang Google cho nhom hien tai.")
+            split = _translate_group_with_ai_retries(group, target_lang, ai_settings, context_window,
+                                                     global_context, log_cb)
+        if split is None and not _google_allowed():
+            errors += len(packed)
+            if log_cb:
+                log_cb("! Dich AI that bai sau nhieu lan thu; KHONG dung Google (luat kenh). "
+                       "Dung lai: kiem tra dich vu AI hoac xuat file de dich bang AI khac, roi bam Xu ly de tiep tuc.")
+            return results, errors, True
         if split is None:
             translated, failed = _translate_with_retry(source, target_lang)
             split = [_clean_translated_line(item) for item in translated.split(_SEGMENT_SEPARATOR)]
@@ -598,6 +651,11 @@ def translate(
 
     target_lang = config["target_language"]
     total = len(segments)
+    if not _ai_settings() and not _google_allowed():
+        raise GoogleNotAllowedError(
+            "Chua cau hinh dich AI va app khong dung Google Dich (luat kenh). "
+            "Bat 'Dung API AI' (Endpoint, API key, Model) hoac xuat file de dich bang AI khac."
+        )
     engine = "AI" if _ai_settings() else "Google"
     _log(f"->  Dich {total} cau qua {engine} (toi da {_PACKED_BATCH_MAX_ITEMS} cau/request)...")
 
