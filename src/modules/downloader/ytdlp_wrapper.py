@@ -97,13 +97,64 @@ def resolve_short_douyin_url(url: str, log_cb=None) -> str:
         return url
 
 
+_URL_IN_TEXT_RE = re.compile(
+    r"(?:https?://)?(?:[\w-]+\.)*(?:bilibili\.com|b23\.tv|bili2233\.cn)/[^\s\u3000\u3010\u3011]*",
+    re.IGNORECASE,
+)
+_BILIBILI_SHORT_HOSTS = ("b23.tv", "bili2233.cn")
+
+
+def extract_bilibili_url(text: str) -> str:
+    """Pull the first Bilibili URL out of pasted text.
+
+    Bilibili's share button copies "【title】 https://...", and users often paste
+    links without the scheme. Anything yt-dlp cannot match falls back to its
+    Generic extractor, which downloads the HTML page and fails with
+    "extracted extension ('html') is unusual".
+    """
+    text = (text or "").strip()
+    if not text or "bilibili.com" not in text.lower() and not any(h in text.lower() for h in _BILIBILI_SHORT_HOSTS):
+        return text
+    match = _URL_IN_TEXT_RE.search(text)
+    if not match:
+        return text
+    found = match.group(0).rstrip(".,;)]}>\"'")
+    if not re.match(r"https?://", found, re.IGNORECASE):
+        found = "https://" + found
+    return found
+
+
+def resolve_bilibili_short_url(url: str, log_cb=None) -> str:
+    """Follow b23.tv / bili2233.cn short links to the real video URL."""
+    host = (urlsplit(url).hostname or "").lower()
+    if host not in _BILIBILI_SHORT_HOSTS:
+        return url
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"}, method="HEAD")
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            final_url = resp.geturl()
+        if final_url != url and log_cb:
+            log_cb("->  Da resolve short URL Bilibili")
+        return final_url
+    except (urllib.error.URLError, OSError) as exc:
+        logger.warning(f"Could not resolve Bilibili short URL: {exc}")
+        return url
+
+
 def normalize_bilibili_url(url: str) -> str:
     """Remove locale prefixes and tracking query params from Bilibili video URLs.
 
     yt-dlp sends the input URL as Referer, so only the meaningful params
     (p = part number, t = start time) are kept on /video/ pages.
     """
-    url = re.sub(r"(bilibili\.com)/[a-z]{2}/video/", r"\1/video/", url, flags=re.IGNORECASE)
+    url = url.strip()
+    if "://" not in url and re.match(r"(?:[\w-]+\.)*bilibili\.com/", url, re.IGNORECASE):
+        url = "https://" + url
+    # Locale prefixes: /en/, /vi/, /zh-Hans/, /zh-Hant/, /pt-BR/ ... plus the /s/ share path.
+    url = re.sub(
+        r"(bilibili\.com)/(?:s|[a-z]{2,3}(?:-[a-z0-9]{2,8})?)/video/",
+        r"\1/video/", url, flags=re.IGNORECASE,
+    )
     parts = urlsplit(url)
     host = (parts.hostname or "").lower()
     if host not in ("bilibili.com", "www.bilibili.com", "m.bilibili.com"):
@@ -283,6 +334,25 @@ def _is_fresh_cookies_error(err_str: str) -> bool:
 def _is_bilibili_412_error(err_str: str) -> bool:
     return "BiliBili" in err_str and "HTTP Error 412" in err_str
 
+def _assert_not_generic_fallback(meta: dict, platform: str, url: str) -> None:
+    """Fail fast when a known platform URL was handled by yt-dlp's Generic extractor.
+
+    Generic only scrapes the HTML page (no duration, no views), so the later
+    download would fetch an .html file and abort with an "unusual extension" error.
+    """
+    if platform not in ("bilibili", "douyin"):
+        return
+    key = str(meta.get("extractor_key") or meta.get("extractor") or "").lower()
+    if key != "generic":
+        return
+    raise RuntimeError(
+        f"yt-dlp khong nhan ra URL {platform.capitalize()} nay nen roi vao trinh doc HTML chung.\n"
+        f"URL: {url}\n\n"
+        "CACH SUA: dung link dang https://www.bilibili.com/video/BVxxxxxxxxxx "
+        "(khong dung link thieu https://, link /s/video/, hoac link trang danh sach/bai viet)."
+    )
+
+
 def _build_extra_ydl_opts(platform: str, log_cb=None) -> dict:
     if platform == "douyin":
         opts = {
@@ -328,6 +398,8 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
     def _log(m): log_cb and log_cb(m)
 
     orig_url   = url
+    url        = extract_bilibili_url(url)
+    url        = resolve_bilibili_short_url(url, log_cb)
     # Bước 1: resolve short link (v.douyin.com → URL thực, có thể là lesdouyin.com)
     url        = resolve_short_douyin_url(url, log_cb)
     # Bước 2: normalize URL (lesdouyin.com / modal_id → douyin.com/video/<id>)
@@ -359,10 +431,13 @@ def download(url: str, work_dir: Path, log_cb: Optional[Callable[[str], None]] =
         with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True,
                                 "http_headers": headers, **extra_opts}) as ydl:
             meta  = ydl.extract_info(url, download=False)
-            title = meta.get("title", "video")
-            dur   = meta.get("duration", 0)
+            _assert_not_generic_fallback(meta, platform, url)
+            title = meta.get("title") or "video"
+            dur   = meta.get("duration") or 0
             _log(f"   {title[:60]}")
-            _log(f"   {int(dur//60)}:{int(dur%60):02d}  |  {meta.get('view_count',0):,} luot xem")
+            _log(f"   {int(dur//60)}:{int(dur%60):02d}  |  {meta.get('view_count') or 0:,} luot xem")
+    except RuntimeError:
+        raise
     except Exception as exc:
         clean = strip_ansi(str(exc))
         if platform == "bilibili" and _is_bilibili_412_error(clean):
