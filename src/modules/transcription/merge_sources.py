@@ -4,6 +4,7 @@ import re
 from difflib import SequenceMatcher
 
 TRUSTED_SCORE = 0.6
+REPEAT_GAP_SEC = 0.6  # câu lặp/câu con sát nhau là cùng một phụ đề
 _JUNK = re.compile(r"请不吝点赞|感谢观看|感谢收看|中文字幕|字幕由|明镜与点点|Amara", re.IGNORECASE)
 
 
@@ -24,6 +25,34 @@ def _match_ratio(ocr_text: str, whisper_text: str) -> float:
     return sum(block.size for block in blocks) / len(a)
 
 
+def _join_repeats(ocr: list[dict]) -> list[dict]:
+    """Gộp các câu OCR sát nhau mà câu này nằm trọn trong câu kia (chữ hiện dần, nhấp nháy)."""
+    joined: list[dict] = []
+    for line in ocr:
+        if joined and line["start"] - joined[-1]["end"] <= REPEAT_GAP_SEC:
+            last = joined[-1]
+            a, b = _clean(last["text"]), _clean(line["text"])
+            if min(len(a), len(b)) >= 2 and (a in b or b in a):
+                if len(b) > len(a):
+                    last.update(text=line["text"], score=line.get("score", 1.0))
+                last["end"] = max(last["end"], line["end"])
+                continue
+        joined.append(dict(line))
+    return joined
+
+
+def _noise_reason(text: str, duration: float) -> str:
+    """Lý do bỏ một câu chỉ Whisper nghe thấy; chuỗi rỗng nghĩa là giữ."""
+    chinese = sum("\u3400" <= ch <= "\u9fff" for ch in text)
+    if not chinese:
+        return "không có chữ Hán"
+    if chinese == 1:
+        return "chỉ một chữ"
+    if duration >= 8 and chinese / duration < 0.7:
+        return "quá ít chữ so với độ dài"
+    return ""
+
+
 def merge_segments(ocr: list[dict], whisper: list[dict]) -> tuple[list[dict], list[dict]]:
     """Trả ``(segments, review)``; ``review`` là các chỗ cần người xem lại."""
     merged, review, used = [], [], []
@@ -32,7 +61,7 @@ def merge_segments(ocr: list[dict], whisper: list[dict]) -> tuple[list[dict], li
         review.append({"start": seg["start"], "end": seg["end"], "text": seg["text"],
                        "reason": reason, "other": other})
 
-    for line in ocr:
+    for line in _join_repeats(ocr):
         near = [w for w in whisper if _overlap(line, w) > 0]
         heard = "".join(str(w.get("text", "")).strip() for w in near)
         trusted = line.get("score", 1.0) >= TRUSTED_SCORE
@@ -54,6 +83,10 @@ def merge_segments(ocr: list[dict], whisper: list[dict]) -> tuple[list[dict], li
         if _JUNK.search(text):
             continue
         item = {"start": seg["start"], "end": seg["end"], "text": text}
+        noise = _noise_reason(text, duration) if used else ""
+        if noise:
+            flag(item, f"Đã bỏ: {noise}")  # vẫn ghi ra để người dùng kiểm tra
+            continue
         merged.append(item)
         if used:
             flag(item, "Chỉ Whisper nghe thấy")

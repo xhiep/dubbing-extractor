@@ -27,6 +27,15 @@ class MergeTests(unittest.TestCase):
         self.assertEqual([s["id"] for s in merged], [0, 1])
         self.assertEqual(len(review), 1)
 
+    def test_joins_repeated_shout_and_drops_noise(self):
+        ocr = [seg(15.5, 16.0, "阴阳归元！"), seg(16.0, 16.25, "阴阳，"), seg(16.5, 16.75, "阴阳，归元！")]
+        whisper = [seg(0, 3.2, "我空心已流太久了"), seg(3.2, 15.5, "金陽龜的時候"),
+                   seg(19.9, 20.7, "ulen"), seg(22.1, 23.0, "輝。")]
+        merged, review = merge_segments(ocr, whisper)
+        self.assertEqual([s["text"] for s in merged], ["我空心已流太久了", "阴阳归元！"])
+        self.assertEqual((merged[1]["start"], merged[1]["end"]), (15.5, 16.75))
+        self.assertEqual(sum(r["reason"].startswith("Đã bỏ") for r in review), 3)
+
     def test_low_confidence_uses_whisper(self):
         merged, _ = merge_segments([seg(0, 2, "乱码字", score=0.52)], [seg(0, 2, "正确的话")])
         self.assertEqual([s["text"] for s in merged], ["正确的话"])
