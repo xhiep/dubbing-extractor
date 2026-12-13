@@ -994,3 +994,14 @@ Môi trường test (Linux): `pip install -r requirements.txt pytest`; bỏ qua 
 📝 Test import `src.modules.*` kéo theo cả workflow (cv2, torch...) nên phải cài đủ requirements trước khi chạy test translator.
 
 📝 Phiên S: tiến trình con thừa hưởng biến môi trường của run.bat (HF_HOME, TEMP) — mở app ngoài phải dọn trước. Test vòng chờ phải luôn truyền đồng hồ giả, nếu không mutation treo 10 phút và để lại file đang bị sửa.
+
+## OCR phụ đề cứng + Whisper (nhánh `feature/hardsub-ocr`)
+
+- OCR-A: `transcription/subtitle_ocr.py` (RapidOCR, CPU, quét trong dải che), `merge_sources.py`, `combined.py`.
+- OCR-B: nối vào `step2_transcribe`, ô "Nguồn lời thoại" (mặc định Kết hợp), requirements + installer.
+- Đã thử: test mới + test workflow pass; OCR thật trên video giả lập 8 giây (4/4 câu, đúng mốc, sai 1 chữ 凑→凌).
+- CHƯA thử: video thật, Windows, giao diện bằng tay. Một số test GUI không chạy xong trong môi trường dựng (timeout).
+
+### Bước tiếp theo
+1. Chạy đoạn 5 phút video thật, so `ocr_phu_de.json` và `can_xem_lai.txt`, đo thời gian.
+2. Chỉnh ngưỡng; sau đó mới cân nhắc OCR bằng GPU và nút "Đối chiếu OCR" cho dự án cũ.

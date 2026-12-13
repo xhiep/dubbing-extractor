@@ -62,6 +62,7 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
+        "subtitle_source": values.get("subtitle_source", "whisper"),
         "dub_backend_mode": "voicestudio", "dub_mode": "preset",
         "dub_preset_voice": values["voice"], "dub_source_volume": 0.0,
         "dub_mix_mode": "tat_goc",
@@ -393,7 +394,7 @@ class StudioWindow(QMainWindow):
             self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled, self.allow_google,
             self.top_box_check, self.auto_logo_check, self.vs_autostart, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
-        signals += [w.currentIndexChanged for w in (self.model, self.cover)]
+        signals += [w.currentIndexChanged for w in (self.model, self.cover, self.sub_source)]
         signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text, self.top_box_text)]
         for signal in signals:
             signal.connect(lambda *_: self._settings_timer.start())
@@ -415,6 +416,7 @@ class StudioWindow(QMainWindow):
             "video_speed": self.speed.value(),
             "burn_sub": self.burn.isChecked(),
             "isolate_vocals": self.isolate_vocals.isChecked(),
+            "subtitle_source": self.sub_source.currentData(),
             "enable_dub": self.dub.isChecked(),
             "voicestudio_autostart": self.vs_autostart.isChecked(),
             "review_before_dub": self.review_before_dub.isChecked(),
@@ -585,6 +587,12 @@ class StudioWindow(QMainWindow):
         self.burn.setChecked(bool(self.config.get("burn_sub", False)))
         self.isolate_vocals = QCheckBox("Tách nhạc nền trước khi nhận dạng giọng")
         self.isolate_vocals.setChecked(bool(self.config.get("isolate_vocals", True)))
+        self.sub_source = style_combo_popup(QComboBox())
+        self.sub_source.addItem("Kết hợp Whisper và chữ trên hình", "both")
+        self.sub_source.addItem("Chỉ Whisper", "whisper")
+        self.sub_source.addItem("Chỉ chữ trên hình (OCR)", "ocr")
+        self.sub_source.setCurrentIndex(max(0, self.sub_source.findData(self.config.get("subtitle_source", "both"))))
+        self.sub_source.setToolTip("OCR quét trong dải che phụ đề gốc: chỉnh dải trùm đúng phụ đề trước khi chạy.")
         fields = (
             ("Mô hình Whisper", self.model),
             ("Xử lý phụ đề gốc", self.cover),
@@ -598,6 +606,8 @@ class StudioWindow(QMainWindow):
         form.addWidget(self.burn, 3, 1)
         render_layout.addLayout(form)
         render_layout.addWidget(self.isolate_vocals)
+        render_layout.addWidget(QLabel("Nguồn lời thoại"))
+        render_layout.addWidget(self.sub_source)
         grid.addWidget(render, 1, 0)
         action = GlassPanel()
         action_layout = QVBoxLayout(action)
@@ -1068,7 +1078,7 @@ class StudioWindow(QMainWindow):
     def _run_values(self) -> dict[str, Any]:
         """Thiết lập xử lý đang hiện trên giao diện."""
         values = {
-            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
+            "source": self.source.text(), "cover_mode": self.cover.currentData(), "whisper_model": self.model.currentText(), "video_speed": self.speed.value(), "burn_sub": self.burn.isChecked(), "isolate_vocals": self.isolate_vocals.isChecked(), "subtitle_source": self.sub_source.currentData(), "enable_dub": self.dub.isChecked(), "review_before_dub": self.review_before_dub.isChecked(), "voice": self.voice.currentText(),
             "subtitle_offset_sec": self.preview_sub_offset.value(), "subtitle_timing_scale": self.preview_timing_scale.value(), "srt_max_chars_per_line": self.preview_chars.value(), "subtitle_font_scale": self.preview_font_scale.value(), "subtitle_font_size": self.preview_font_size.value(), "subtitle_margin_px": self.preview_margin.value(), "cover_band_bottom_pct": self.preview_band_bottom.value(), "cover_band_height_pct": self.preview_band_height.value(), "blur_power": self.preview_power.value(),
         }
         values.update(self._top_box_values())

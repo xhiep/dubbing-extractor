@@ -18,6 +18,7 @@ from .transcription.srt_generator import write_srt, parse_srt
 from .video_processing.ffmpeg_wrapper import extract_audio_local, get_dims
 from .video_processing.video_encoder import clamp_band, render_clean_video
 from ..utils.render_preview import keep_original_video, ORIGINAL_STEM
+from .transcription.combined import recognize
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
 from .video_processing.logo_detector import detect_logo_boxes, logo_boxes_to_pixels
 from .transcription.translation_review import write_review_report
@@ -42,7 +43,7 @@ _ACTIVE_CHECKPOINTS: dict[str, Path] = {}
 
 # Thiết lập được đọc lại ngay trước mỗi bước (U8). Tốc độ/timing chốt ở bước dịch vì đã ghi vào mốc phụ đề.
 LIVE_STAGE_KEYS = {
-    "transcribe": ("isolate_vocals",),
+    "transcribe": ("isolate_vocals", "subtitle_source", "band_bottom_pct", "band_height_pct"),
     "translate": ("subtitle_offset_sec", "subtitle_timing_scale", "video_speed"),
     "review": ("stop_after_translate",),
     "cover": ("cover_mode", "blur_power", "band_bottom_pct", "band_height_pct", "top_box_pct", "top_box_text",
@@ -294,6 +295,11 @@ def step2_transcribe(
     audio_path: str,
     log_cb: Optional[Callable[[str], None]] = None,
     isolate_vocals: Optional[bool] = None,
+    video_path: Optional[str] = None,
+    out_dir: Optional[str] = None,
+    subtitle_source: str = "whisper",
+    band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
+    band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
 ) -> List[Dict[str, Any]]:
     """Transcribe audio using Whisper speech recognition.
 
@@ -316,24 +322,30 @@ def step2_transcribe(
     _log = _make_log(log_cb)
     _log("\n" + "="*52 + "\n  BƯỚC 2: NHẬN DẠNG GIỌNG NÓI (WHISPER)\n" + "="*52)
     src_audio = Path(audio_path)
-    use_isolation = bool(config.get("isolate_vocals", True)) if isolate_vocals is None else bool(isolate_vocals)
-    transcribe_target = src_audio
-    if use_isolation and src_audio.exists():
-        vocals_wav = src_audio.parent / "audio_giong_noi.wav"
-        music_wav = src_audio.parent / "audio_nhac_nen.wav"
-        try:
-            if vocals_wav.exists() and vocals_wav.stat().st_size > 44 and music_wav.exists() and music_wav.stat().st_size > 44:
-                _log(f"->  Dung file da tach san: {vocals_wav.name} + {music_wav.name}")
-                transcribe_target = vocals_wav
-            else:
-                isolated, _ = separate_audio_stems(src_audio, vocals_wav, music_wav, log_cb=log_cb)
-                if isolated.exists() and isolated.stat().st_size > 44:
-                    transcribe_target = isolated
-        except Exception as exc:
-            _log(f"! Bo qua tach nhac nen ({exc}); dung audio goc.")
-    _log_vram_before_whisper(log_cb)
-    segs = transcribe(transcribe_target, log_cb)
-    return segs or []
+
+    def _run_whisper() -> list:
+        use_isolation = bool(config.get("isolate_vocals", True)) if isolate_vocals is None else bool(isolate_vocals)
+        transcribe_target = src_audio
+        if use_isolation and src_audio.exists():
+            vocals_wav = src_audio.parent / "audio_giong_noi.wav"
+            music_wav = src_audio.parent / "audio_nhac_nen.wav"
+            try:
+                if vocals_wav.exists() and vocals_wav.stat().st_size > 44 and music_wav.exists() and music_wav.stat().st_size > 44:
+                    _log(f"->  Dung file da tach san: {vocals_wav.name} + {music_wav.name}")
+                    transcribe_target = vocals_wav
+                else:
+                    isolated, _ = separate_audio_stems(src_audio, vocals_wav, music_wav, log_cb=log_cb)
+                    if isolated.exists() and isolated.stat().st_size > 44:
+                        transcribe_target = isolated
+            except Exception as exc:
+                _log(f"! Bo qua tach nhac nen ({exc}); dung audio goc.")
+        _log_vram_before_whisper(log_cb)
+        segs = transcribe(transcribe_target, log_cb)
+        return segs or []
+
+    return recognize(
+        subtitle_source, _run_whisper, video_path, band_bottom_pct, band_height_pct, out_dir, _log,
+    )
 
 
 def step3_translate(
@@ -836,6 +848,7 @@ def process_video(
     dub_mix_mode: str = "nen_nho",
     isolate_vocals: bool = True,
     stop_after_translate: bool = False,
+    subtitle_source: str = "whisper",
     band_bottom_pct: float = DEFAULT_BAND_BOTTOM_PCT,
     band_height_pct: float = DEFAULT_BAND_HEIGHT_PCT,
     top_box_pct: Optional[tuple] = None,
@@ -920,8 +933,15 @@ def process_video(
         _preview(final_video if state["current_step"] >= 4 else raw_video, segs_vi or segs)
 
         if state["current_step"] < 2:
-            isolate_vocals = _latest("transcribe").get("isolate_vocals", isolate_vocals)
-            segs = step2_transcribe(raw_audio, log_cb, isolate_vocals=isolate_vocals)
+            live = _latest("transcribe")
+            isolate_vocals = live.get("isolate_vocals", isolate_vocals)
+            segs = step2_transcribe(
+                raw_audio, log_cb, isolate_vocals=isolate_vocals,
+                video_path=raw_video, out_dir=out_dir,
+                subtitle_source=live.get("subtitle_source", subtitle_source),
+                band_bottom_pct=live.get("band_bottom_pct", band_bottom_pct),
+                band_height_pct=live.get("band_height_pct", band_height_pct),
+            )
             state.update(segs=segs, current_step=2)
             _save_checkpoint(source_input, state)
             _preview(raw_video, segs)

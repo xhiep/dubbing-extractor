@@ -18,6 +18,16 @@ yt-dlp==2026.11.23
 opencv-python-headless==5.1.0.95
 pillow==13.0.0
 
+# --- OCR phu de cung (chay CPU) ---
+# rapidocr-onnxruntime cai rieng de khong keo theo opencv-python (dung voi ban headless):
+#   pip install --no-deps rapidocr-onnxruntime==1.4.4
+onnxruntime>=1.20
+pyclipper>=1.3
+Shapely>=2.0
+PyYAML>=6.0
+six>=1.16
+tqdm>=4.66
+
 # --- HTTP / Network ---
 requests==2.34.2
 

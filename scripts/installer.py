@@ -295,6 +295,14 @@ def install_packages():
         warn("Khong tim thay requirements.txt — cai tung package mot...")
         all_ok = _install_fallback(env)
 
+    # --- 3b: OCR phu de cung; --no-deps de khong cai de opencv-python len ban headless ---
+    r = run([str(VENV_PYTHON), "-m", "pip", "install", "--no-deps", "rapidocr-onnxruntime==1.4.4",
+             "-q", "--no-warn-script-location"], capture_output=True, env=env)
+    if r.returncode == 0:
+        ok("rapidocr-onnxruntime OK")
+    else:
+        warn("Khong cai duoc OCR; app van chay bang Whisper")
+
     return all_ok
 
 

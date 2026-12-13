@@ -49,6 +49,7 @@ APP_CONFIG_DEFAULTS = {
     "cover_mode": "blur",
     "whisper_model": "base",
     "isolate_vocals": True,
+    "subtitle_source": "both",
     "burn_sub": False,
     "subtitle_offset_sec": 0.0,
     "subtitle_timing_scale": 1.0,
