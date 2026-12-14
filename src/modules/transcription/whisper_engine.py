@@ -8,8 +8,21 @@ from typing import Optional, Callable, List, Dict, Any
 from contextlib import contextmanager
 from types import SimpleNamespace
 
-import torch
-import whisper
+
+
+class _LazyModule:
+    """Nạp module ở lần dùng đầu: torch + whisper mất ~1,4 s, không nên chặn lúc mở app."""
+
+    def __init__(self, name: str) -> None:
+        self._name = name
+
+    def __getattr__(self, attr: str):
+        module = importlib.import_module(self._name)
+        return getattr(module, attr)
+
+
+torch = _LazyModule("torch")
+whisper = _LazyModule("whisper")
 
 logger = logging.getLogger(__name__)
 

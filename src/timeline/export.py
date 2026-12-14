@@ -21,7 +21,7 @@ from ..utils.cover_band import cover_settings_from_meta
 from ..utils.top_box_text import render_top_box_text
 from .check_frames import CHECK_SHEET_NAME, pick_check_times, write_check_sheet
 from .cover_at_export import cover_at_export_enabled, cover_geometry, ensure_covered_video, logo_geometry
-from .model import Clip, Project
+from .model import MAX_MUSIC_VOLUME, Clip, Project
 
 
 @dataclass
@@ -452,7 +452,7 @@ def _mux_with_stems(
 ) -> Path:
     """Mux dub track with separated original vocals + background music stems."""
     src_vol = max(0.0, min(1.0, float(source_volume)))
-    mus_vol = max(0.0, min(1.5, float(music_volume)))
+    mus_vol = max(0.0, min(MAX_MUSIC_VOLUME, float(music_volume)))
     dub_vol = max(0.0, float(dub_volume))
     use_vocals = vocals_wav is not None and src_vol > 0.0
     use_music = music_wav is not None and mus_vol > 0.0
@@ -497,7 +497,8 @@ def _mux_with_stems(
 
     filters.append(
         f"{''.join(mix_labels)}amix=inputs={len(mix_labels)}:duration=first:dropout_transition=0:normalize=0,"
-        f"apad,atrim=0:{max(0.1, total_duration):.6f}[aout]"
+        # Chong re khi nhac/giong cong lai vuot 0 dBFS (user 9/12 tang nhac ngang giong long).
+        f"alimiter=limit=0.95:attack=5:release=50:level=disabled,apad,atrim=0:{max(0.1, total_duration):.6f}[aout]"
     )
     cmd.extend([
         "-filter_complex", ";".join(filters),

@@ -559,6 +559,53 @@ def _tts_raw_path(dub_dir: Path, key: str) -> Path:
 tts_raw_path = _tts_raw_path
 
 
+def _synthesize_missing_first(
+    clusters: list[dict],
+    dub_dir: Path,
+    preset_voice: str,
+    remote_api_base: str,
+    legacy_files: dict[str, Path],
+    log_cb: Optional[Callable[[str], None]],
+) -> None:
+    """Tạo trước mọi câu chưa có giọng, gọn trong MỘT lượt khóa GPU; căn thời lượng (CPU) làm sau.
+
+    Luật dùng GPU chung (9/12/2026): chỉ giữ khóa lúc GPU chạy thật, xong nhả ngay cho phiên khác.
+    """
+    from ...utils.gpu_lock import gpu_turn
+
+    api_base = normalize_voicestudio_api_base(remote_api_base)
+    missing: list[tuple[str, str, Path]] = []
+    seen: set[str] = set()
+    for seg in clusters:
+        text = seg["text"]
+        key = _tts_key(text, "preset", preset_voice, api_base)
+        raw_wav = _tts_raw_path(dub_dir, key)
+        if key in seen:
+            continue
+        seen.add(key)
+        if not _tts_reusable(raw_wav, key) and key in legacy_files:
+            _tts_key_path(raw_wav).unlink(missing_ok=True)
+            shutil.copy2(legacy_files[key], raw_wav)
+            _write_tts_key(raw_wav, key)
+        if not _tts_reusable(raw_wav, key):
+            missing.append((text, key, raw_wav))
+    if not missing:
+        return
+    minutes = max(1, round(len(missing) * 1.2 / 60))  # ~1,2 s/câu trên RTX 5060
+    try:
+        with gpu_turn(f"tạo giọng {len(missing)} câu", log=lambda m: _log(log_cb, m), minutes=minutes):
+            for n, (text, key, raw_wav) in enumerate(missing, start=1):
+                _log(log_cb, f"->  TTS truoc {n}/{len(missing)}")
+                _tts_key_path(raw_wav).unlink(missing_ok=True)
+                synthesize_voicestudio_speech(
+                    text=text, out_path=raw_wav, mode="preset", remote_api_base=api_base,
+                    preset_voice=preset_voice, log_cb=log_cb,
+                )
+                _write_tts_key(raw_wav, key)
+    except Exception as exc:  # vòng chính tạo lại câu còn thiếu và báo lỗi đúng chỗ, giữ bản dở để mở xem
+        _log(log_cb, f"->  Tạo giọng trước dừng giữa chừng: {exc}")
+
+
 def _legacy_tts_files(dub_dir: Path) -> dict[str, Path]:
     """Giọng đã tạo theo tên seg_*_raw*.wav (bản cũ hoặc 'Tạo lại giọng'), tra theo dấu .key mới nhất."""
     found: dict[str, Path] = {}
@@ -720,6 +767,7 @@ def render_dubbed_outputs(
     source_volume_used = 0.0 if mix_mode == "tat_goc" else source_volume
     has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
     total_clusters = len(clusters)
+    _synthesize_missing_first(clusters, dub_dir, preset_voice, remote_api_base, legacy_files, log_cb)
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
         target_start = float(seg["start"])

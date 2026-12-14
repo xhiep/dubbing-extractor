@@ -103,6 +103,7 @@ from ..timeline.subtitles import pick_verify_time_ms, subtitle_at
 from ..modules.tts.voicestudio_launcher import ensure_from_settings as ensure_voicestudio_ready
 from ..timeline.mixer import TimelineAudioMixer, ensure_pcm_f32_memmap
 from ..timeline.model import (
+    MAX_MUSIC_VOLUME,
     MIN_SUBTITLE_DURATION_MS,
     SPEED_MAX_SAFE,
     SPEED_MIN_SAFE,
@@ -420,6 +421,7 @@ class MediaPrepWorker(QObject):
     ready = Signal(object)       # dict payload (proxy + waveforms + A1 memmap)
     scenesReady = Signal(object) # list[int] scene cut timestamps in ms
     status = Signal(str)
+    failed = Signal()
 
     # cancel() không dừng được FFmpeg đang chạy: các luồng cùng thư mục cache phải xếp hàng,
     # nếu không chúng ghi chồng một file tạm (Windows: WinError 5) hoặc đọc proxy đang ghi dở.
@@ -520,6 +522,7 @@ class MediaPrepWorker(QObject):
                     self.scenesReady.emit(scenes)
         except Exception as exc:
             self.status.emit(f"Chuẩn bị media lỗi: {exc}")
+            self.failed.emit()
 
 
 class ExportWorker(QObject):
@@ -1589,6 +1592,7 @@ class TimelineEditor(QWidget):
         self._prep_worker.status.connect(self._set_status)
         self._prep_worker.ready.connect(self._on_media_ready)
         self._prep_worker.scenesReady.connect(self._on_scenes_ready)
+        self._prep_worker.failed.connect(self._on_media_failed)
         self._prep_worker.start()
 
     def _refresh_video_speed_enabled(self) -> None:
@@ -1629,6 +1633,7 @@ class TimelineEditor(QWidget):
         self.duration_ms = project.duration_ms(video_dur_ms)
         project.scene_cuts = []  # mốc cắt cảnh cũ ở trục thời gian của tốc độ trước: tính lại
         self.canvas.a1_peaks = None
+        self.canvas.peaks_loading = True
         self.mixer.source_audio = None  # tới khi stem co giãn xong, tránh phát giọng gốc lệch tốc độ
         self.mixer.music_audio = None
         cache_dir = out / "_timeline_cache"
@@ -1646,6 +1651,7 @@ class TimelineEditor(QWidget):
         if not self.project:
             return
         self.canvas.a1_peaks = payload.get("a1_peaks")
+        self.canvas.peaks_loading = False
         self.canvas.clip_peaks = payload.get("clip_peaks") or {}
         cuts = payload.get("scene_cuts") or []
         if cuts and not self.project.scene_cuts:
@@ -1668,6 +1674,10 @@ class TimelineEditor(QWidget):
             self.playback.seek(cur_pos)
         self.canvas.update()
         self._set_status("Sẵn sàng phát đồng bộ")
+
+    def _on_media_failed(self) -> None:
+        self.canvas.peaks_loading = False
+        self.canvas.update()
 
     def _on_scenes_ready(self, scenes: list[int]) -> None:
         if not self.project or not scenes or self.project.scene_cuts:

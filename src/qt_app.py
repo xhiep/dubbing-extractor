@@ -780,7 +780,10 @@ class StudioWindow(QMainWindow):
         card_layout.addWidget(self.voice_status)
         layout.addWidget(card)
         layout.addStretch()
-        self._load_voices()
+        # Không hỏi VoiceStudio lúc mở app (chặn giao diện, có khi còn tự bật VoiceStudio); nạp khi nó báo online.
+        saved = self.config.get("dub_preset_voice", "")
+        if saved:
+            self.voice.addItem(saved)
         return page
 
     def _preview_section(self) -> QWidget:
@@ -1004,7 +1007,7 @@ class StudioWindow(QMainWindow):
 
     def _load_voices_if_empty(self) -> None:
         # Gọi VoiceStudio ngay trên luồng giao diện nên chỉ làm khi thật sự cần.
-        if self.voice.count() == 0:
+        if self.voice.count() <= 1:  # mới có giọng đã lưu, chưa có danh sách thật
             self._load_voices()
 
     def _choose_file(self):

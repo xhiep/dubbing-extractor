@@ -278,7 +278,7 @@ class AudioDubberTests(unittest.TestCase):
 
         def fake_synth(text, out_path, **_kw):
             spoken.append(text)
-            out_path.write_bytes(b"wav")
+            out_path.write_bytes(b"RIFF" + b"x" * 200)  # đủ lớn để được dùng lại
             return out_path
 
         with tempfile.TemporaryDirectory() as tmp:

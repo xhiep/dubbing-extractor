@@ -27,6 +27,10 @@ def format_ms_timecode(ms: int) -> str:
     return f"{minutes:02d}:{rem // 1000:02d}.{rem % 1000:03d}"
 
 
+# Nhac nen tach tu Demucs thuong nho hon giong long 8-12 dB: cho phep khuech dai toi 4x de to ngang giong long.
+MAX_MUSIC_VOLUME = 4.0
+
+
 @dataclass
 class Clip:
     id: int
@@ -376,7 +380,7 @@ class Project:
             fps=max(1.0, float(v2.get("fps", 30.0))),
             audio_track=str(v2.get("audio_track", "")),
             source_volume=max(0.0, min(1.0, float(v2.get("source_volume", 0.0)))),
-            music_volume=max(0.0, min(1.5, float(v2.get("music_volume", 0.0)))),
+            music_volume=max(0.0, min(MAX_MUSIC_VOLUME, float(v2.get("music_volume", 0.0)))),
             dub_volume=max(0.0, min(3.0, float(v2.get("dub_volume", 1.0)))),
             ducking=bool(v2.get("ducking", False)),
             tracks=tracks,

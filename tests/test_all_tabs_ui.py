@@ -101,6 +101,9 @@ class AllTabsEndToEndTests(unittest.TestCase):
     def test_tab2_voice_load_and_preview_signals(self):
         win = self._make_window({"enable_dub": True, "dub_preset_voice": "voice-a"})
         win.pages.setCurrentIndex(2)
+        self.assertEqual(win.voice.count(), 1)  # lúc mở chỉ có giọng đã lưu, chưa gọi VoiceStudio
+        with patch("src.qt_app.list_voicestudio_voices", return_value=["voice-a", "voice-b"]):
+            win._load_voices_if_empty()  # VoiceStudio báo online
         self.assertEqual(win.voice.count(), 2)
         win.voice_text.setPlainText("")
         win._play_voice_preview()

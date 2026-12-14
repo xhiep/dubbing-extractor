@@ -65,6 +65,7 @@ class TimelineCanvas(QWidget):
         self.selected_ids: set[int] = set()
         self.selected_sub_ids: set[int] = set()
         self.a1_peaks: np.ndarray | None = None
+        self.peaks_loading = False  # True: đang tính sóng âm, vẽ khung xám (skeleton) thay vì để trống
         self.clip_peaks: dict[str, np.ndarray] = {}
 
         # Drag / trim / scrub state
@@ -282,8 +283,21 @@ class TimelineCanvas(QWidget):
                 p.fillRect(QRectF(rect.left(), rect.top() + 3, 4, rect.height() - 6), QColor("#ffffff"))
                 p.fillRect(QRectF(rect.right() - 4, rect.top() + 3, 4, rect.height() - 6), QColor("#ffffff"))
 
+    def _paint_skeleton(self, p: QPainter, y: float, h: float) -> None:
+        """Các thanh xám bo tròn ở chỗ sóng âm chưa tính xong."""
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 28))
+        width = self.width() - HEADER_WIDTH - 16
+        for i in range(2):
+            bar_h = min(10.0, h / 4)
+            bar_w = width * (1.0 if i == 0 else 0.6)
+            p.drawRoundedRect(QRectF(HEADER_WIDTH + 8, y + h * (0.3 + i * 0.3), bar_w, bar_h), bar_h / 2, bar_h / 2)
+        p.setBrush(Qt.NoBrush)
+
     def _paint_a1_waveform(self, p: QPainter, vis_start: int, vis_end: int) -> None:
         if self.a1_peaks is None or len(self.a1_peaks) == 0:
+            if self.peaks_loading:
+                self._paint_skeleton(p, TRACK_Y["A1"], TRACK_H["A1"])
             return
         y = TRACK_Y["A1"]
         th = TRACK_H["A1"]
