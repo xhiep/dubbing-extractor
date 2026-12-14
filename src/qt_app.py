@@ -592,7 +592,7 @@ class StudioWindow(QMainWindow):
         self.sub_source.addItem("Chỉ Whisper", "whisper")
         self.sub_source.addItem("Chỉ chữ trên hình (OCR)", "ocr")
         self.sub_source.setCurrentIndex(max(0, self.sub_source.findData(self.config.get("subtitle_source", "both"))))
-        self.sub_source.setToolTip("OCR quét trong dải che phụ đề gốc: chỉnh dải trùm đúng phụ đề trước khi chạy.")
+        self.sub_source.setToolTip("OCR tự dò độ cao phụ đề gốc; chỉ khi dò không ra mới quét theo dải che.")
         fields = (
             ("Mô hình Whisper", self.model),
             ("Xử lý phụ đề gốc", self.cover),

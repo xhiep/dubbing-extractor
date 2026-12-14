@@ -18,7 +18,9 @@ MAX_WIDTH = 1280
 REGION_MARGIN_PCT = 3.0
 MIN_SCORE = 0.5
 MAX_STATIC_SEC = 30.0  # chữ đứng yên lâu hơn là logo/watermark
-_CACHE_VERSION = 1
+CALIBRATE_SAMPLES = 120  # khung mẫu để dò độ cao phụ đề
+CALIBRATE_BOTTOM_FRACTION = 0.45  # phụ đề cứng hầu như luôn nằm ở nửa dưới
+_CACHE_VERSION = 2  # 2: tự dò vùng phụ đề thay vì tin dải che
 _CJK = re.compile(r"[\u3400-\u9fff]")
 
 
@@ -30,8 +32,8 @@ def region_pixels(height: int, bottom_pct: float, height_pct: float) -> tuple[in
     return y, min(height, bottom + 1 + margin) - y
 
 
-def lines_from_result(result, width: int) -> list[tuple[str, float]]:
-    """Giữ dòng có chữ Hán, đủ tin cậy, nằm gần giữa khung; xếp từ trên xuống."""
+def _centered_lines(result, width: int) -> list[tuple[float, float, float, str, float]]:
+    """(y trên, y dưới, x trái, chữ, điểm) của các dòng có chữ Hán, đủ tin cậy, nằm gần giữa khung."""
     rows = []
     for box, text, score in result or []:
         text, score = str(text).strip(), float(score)
@@ -40,8 +42,29 @@ def lines_from_result(result, width: int) -> list[tuple[str, float]]:
             continue
         if not (min(xs) <= width * 0.65 and max(xs) >= width * 0.35):
             continue
-        rows.append((min(ys), min(xs), text, score))
-    return [(text, score) for _, _, text, score in sorted(rows)]
+        rows.append((min(ys), max(ys), min(xs), text, score))
+    return sorted(rows)
+
+
+def lines_from_result(result, width: int) -> list[tuple[str, float]]:
+    """Giữ dòng có chữ Hán, đủ tin cậy, nằm gần giữa khung; xếp từ trên xuống."""
+    return [(text, score) for _, _, _, text, score in _centered_lines(result, width)]
+
+
+def pick_subtitle_rows(hits: list[tuple[float, float]], samples: int) -> Optional[tuple[float, float]]:
+    """``hits``: (y trên, y dưới) các dòng đọc được ở khung mẫu -> (y trên, y dưới) vùng phụ đề, hoặc None.
+
+    Phụ đề lặp lại ở cùng một độ cao qua rất nhiều khung; chữ trong cảnh thì không.
+    """
+    if len(hits) < max(5, samples * 0.05):
+        return None
+    line_h = sorted(b - t for t, b in hits)[len(hits) // 2]
+    centers = [(t + b) / 2 for t, b in hits]
+    best, count = max(((c, sum(abs(o - c) <= line_h / 2 for o in centers)) for c in centers), key=lambda p: p[1])
+    if count < max(5, len(hits) * 0.15):
+        return None
+    # Chừa chỗ một dòng nữa phía trên cho phụ đề 2 dòng.
+    return best - line_h * 1.8, best + line_h
 
 
 def _similar(a: str, b: str) -> bool:
@@ -90,6 +113,40 @@ def _video_size(video: Path) -> tuple[int, int]:
     return width, height
 
 
+def locate_subtitle_region(video: Path, width: int, height: int, engine, samples: int = CALIBRATE_SAMPLES):
+    """Đọc thử khung rải đều cả video ở nửa dưới khung hình -> (y, cao) vùng phụ đề, hoặc None."""
+    import cv2
+
+    top = round(height * (1 - CALIBRATE_BOTTOM_FRACTION))
+    scale = min(1.0, MAX_WIDTH / width)
+    cap = cv2.VideoCapture(str(video))
+    hits: list[tuple[float, float]] = []
+    read = 0
+    try:
+        frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if frames <= 0:
+            return None
+        for k in range(samples):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(frames * (k + 0.5) / samples))
+            ok, frame = cap.read()
+            if not ok:
+                continue
+            read += 1
+            crop = frame[top:]
+            if scale < 1.0:
+                crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+            result, _ = engine(crop)
+            for y0, y1, _x, _t, _s in _centered_lines(result, crop.shape[1]):
+                hits.append((top + y0 / scale, top + y1 / scale))
+    finally:
+        cap.release()
+    rows = pick_subtitle_rows(hits, read)
+    if not rows:
+        return None
+    y = max(0, int(rows[0]))
+    return y, min(height, int(rows[1]) + 1) - y
+
+
 def _default_engine(threads: int):
     from rapidocr_onnxruntime import RapidOCR
 
@@ -125,11 +182,17 @@ def read_hardsubs(
     import numpy as np
 
     width, height = _video_size(video)
-    y, crop_h = region_pixels(height, band_bottom_pct, band_height_pct)
-    out_w = min(width, MAX_WIDTH) // 2 * 2
-    out_h = max(32, round(crop_h * out_w / width) // 2 * 2)
     threads = threads or max(1, min(6, (os.cpu_count() or 4) // 2))
     engine = engine or _default_engine(threads)
+    found = locate_subtitle_region(video, width, height, engine)
+    if found:
+        y, crop_h = found
+        log(f"->  OCR: tự dò thấy phụ đề ở y={y}-{y + crop_h}px.")
+    else:
+        y, crop_h = region_pixels(height, band_bottom_pct, band_height_pct)
+        log(f"->  OCR: không dò được vị trí phụ đề, quét theo dải che y={y}-{y + crop_h}px.")
+    out_w = min(width, MAX_WIDTH) // 2 * 2
+    out_h = max(32, round(crop_h * out_w / width) // 2 * 2)
     ffmpeg = str(LOCAL_FFMPEG) if LOCAL_FFMPEG.exists() else (shutil.which("ffmpeg") or "ffmpeg")
     command = [
         ffmpeg, "-v", "error", "-nostdin", "-i", str(video), "-an", "-sn",
@@ -165,10 +228,12 @@ def read_hardsubs(
                 log(f"->  OCR: đã quét {int(time_s // 60) + 1} phút video ({calls} lần đọc chữ)")
         stopped = stop is not None and stop.is_set()
     finally:
-        if proc.poll() is None:
-            proc.kill()
         proc.stdout.close()
-        proc.wait()
+        try:
+            proc.wait(timeout=10)  # vừa đọc hết thì ffmpeg có thể chưa kịp thoát; kill lúc đó ra mã lỗi giả
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
     if stopped:
         return []
     if proc.returncode != 0 or not index:

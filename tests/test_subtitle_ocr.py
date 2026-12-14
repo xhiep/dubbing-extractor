@@ -4,7 +4,7 @@ from pathlib import Path
 
 from src.modules.transcription.combined import recognize
 from src.modules.transcription.merge_sources import merge_segments
-from src.modules.transcription.subtitle_ocr import build_segments, lines_from_result, region_pixels
+from src.modules.transcription.subtitle_ocr import build_segments, lines_from_result, pick_subtitle_rows, region_pixels
 
 
 def seg(start, end, text, **extra):
@@ -56,6 +56,18 @@ class OcrHelperTests(unittest.TestCase):
         self.assertEqual(lines_from_result(result, 1000), [("中间字幕", 0.9)])
         y, h = region_pixels(1080, 5.0, 14.0)
         self.assertTrue(0 < y and y + h <= 1080)
+
+
+class SubtitleRowTests(unittest.TestCase):
+    def test_picks_repeated_row_and_ignores_scene_text(self):
+        hits = [(990, 1030)] * 60 + [(940, 980)] * 8 + [(700, 760), (820, 900)]  # 2 dòng + chữ trong cảnh
+        top, bottom = pick_subtitle_rows(hits, 120)
+        self.assertLessEqual(top, 940)
+        self.assertGreaterEqual(bottom, 1030)
+        self.assertGreater(top, 900)
+
+    def test_too_few_hits_returns_none(self):
+        self.assertIsNone(pick_subtitle_rows([(990, 1030)] * 3, 120))
 
 
 class RecognizeTests(unittest.TestCase):
