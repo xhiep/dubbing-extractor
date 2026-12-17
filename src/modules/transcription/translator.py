@@ -465,14 +465,19 @@ def _translate_batch_with_ai(
     except ValueError as exc:
         raise _UnusableAIReply(str(exc)) from exc
     if not parsed:
-        raise _UnusableAIReply("AI translation response has no sentences")
+        exc = _UnusableAIReply("AI translation response has no sentences")
+        if not _google_allowed():
+            exc.partial = [None] * len(segments)  # AI bỏ cả nhóm (thường toàn chữ rác OCR)
+        raise exc
     results: list[str | list[dict]] = []
     for number, segment in enumerate(segments):
         if number in parsed:
             results.append(parsed[number])
             continue
         if not _google_allowed():
-            raise _UnusableAIReply(f"AI skipped segment {number}")
+            exc = _UnusableAIReply(f"AI skipped segment {number}")
+            exc.partial = [parsed.get(n) for n in range(len(segments))]  # câu AI bỏ qua = None
+            raise exc
         text, failed = _translate_with_retry((segment.get("text") or "").strip(), target_lang)
         if failed:
             raise ValueError("AI skipped a segment and Google could not translate it")
@@ -507,7 +512,16 @@ def _translate_group_adaptive(
         )
     except _UnusableAIReply as exc:
         if len(segments) < 2 or depth >= _AI_SPLIT_MAX_DEPTH:
-            raise
+            partial = getattr(exc, "partial", None)
+            if partial is None:
+                raise
+            # Chia hết cỡ mà AI vẫn bỏ câu: thường là câu rác (chữ OCR lẫn), để trống thay vì dừng cả phim.
+            for seg, item in zip(segments, partial):
+                if item is None:
+                    logger.warning("AI keeps skipping segment, left untranslated: %s", (seg.get("text") or "")[:60])
+                    if log_cb:
+                        log_cb(f"! AI bo qua cau: {(seg.get('text') or '')[:40]} -> bo cau nay")
+            return [item if item is not None else [] for item in partial]  # danh sách rỗng = bỏ câu
         logger.warning("AI reply unusable for %d segments (%s); retrying as two halves", len(segments), exc)
         if log_cb:
             log_cb(f"! AI tra ve JSON loi/cat voi {len(segments)} cau; chia doi nhom de thu lai.")
@@ -581,6 +595,7 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         if ai_settings:
             split = _translate_group_with_ai_retries(group, target_lang, ai_settings, context_window,
                                                      global_context, log_cb)
+        from_ai = split is not None
         if split is None and not _google_allowed():
             errors += len(packed)
             if log_cb:
@@ -612,8 +627,9 @@ def _translate_batch(batch: list[str], target_lang: str, done_before: int, total
         results.extend(split)
         context_window = (context_window + list(zip(packed, map(_joined_text, split))))[-4:]
         translated_count += len(packed)
-        # ponytail: capped at ~4 packed requests/s; use an authenticated API for higher throughput.
-        time.sleep(_REQUEST_INTERVAL_SECONDS)
+        if not from_ai:
+            # ponytail: capped at ~4 packed requests/s; use an authenticated API for higher throughput.
+            time.sleep(_REQUEST_INTERVAL_SECONDS)  # chỉ Google bị giới hạn tốc độ; AI không cần chờ
         if log_cb:
             log_cb(f"-> Dich {done_before + translated_count}/{total} cau...")
     return results, errors, False

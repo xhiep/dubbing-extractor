@@ -371,6 +371,18 @@ class TranslatorTests(unittest.TestCase):
         self.assertEqual([item["text"] for item in result], ["mot.", "hai"])
         self.assertNotIn("timing_source", result[1])
 
+    def test_segment_ai_always_skips_is_dropped_without_google(self):
+        env = dict(_AI_ENV, TRANSLATION_ALLOW_GOOGLE="false")
+        with patch.dict("os.environ", env), patch.object(translator.time, "sleep"), \
+                patch.object(translator, "_AI_SPLIT_MAX_DEPTH", 0), \
+                patch.object(translator.requests, "post", return_value=_ai_response(_ai_reply("mot"))):
+            result = translator.translate([
+                {"start": 0.0, "end": 1.0, "text": "one"},
+                {"start": 1.0, "end": 2.0, "text": "rac ocr"},
+            ])
+
+        self.assertEqual([r["text"] for r in result], ["mot."])  # câu rác AI bỏ qua bị loại, không giữ chữ gốc
+
     def test_end_punctuation_is_added_only_when_requested(self):
         clean = translator._clean_translated_line
         self.assertEqual(clean("Xin chào"), "Xin chào")
