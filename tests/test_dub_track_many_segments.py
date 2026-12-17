@@ -80,7 +80,8 @@ class ManySegmentsTests(unittest.TestCase):
                 return real_run(_compat(cmd), log_cb, cwd=cwd)
 
             total = 850 * 0.5 + 1.0
-            with patch.object(ad, "_run", side_effect=spy):
+            # đường ffmpeg (dự phòng khi WAV khác định dạng); đường cộng trong RAM thử ở test riêng bên dưới
+            with patch.object(ad, "_run", side_effect=spy), patch.object(ad, "_mix_in_memory", return_value=False):
                 ad._build_dub_track(placements, total, out)
 
             self.assertGreater(len(lengths), 2, "phải chia thành nhiều đợt")
@@ -112,9 +113,34 @@ class ManySegmentsTests(unittest.TestCase):
                 placements.append((path, i * 0.5))
             calls = []
             real_run = ad._run
-            with patch.object(ad, "_run", side_effect=lambda c, l=None, cwd=None: (calls.append(1), real_run(_compat(c), l, cwd=cwd))[1]):
+            with patch.object(ad, "_run", side_effect=lambda c, l=None, cwd=None: (calls.append(1), real_run(_compat(c), l, cwd=cwd))[1]), \
+                    patch.object(ad, "_mix_in_memory", return_value=False):
                 ad._build_dub_track(placements, 16.0, Path(temp) / "t.wav")
             self.assertEqual(len(calls), 1)
+
+    def test_in_memory_mix_matches_ffmpeg(self):
+        with tempfile.TemporaryDirectory() as temp:
+            dub_dir = Path(temp) / "dub_segments"
+            dub_dir.mkdir()
+            placements = []
+            for i in range(850):
+                path = dub_dir / f"seg_{i + 1:04d}.wav"
+                _write_const_wav(path, 2.0 if i == 399 else 0.2, amp=AMP if i % 3 else 30000)  # có chỗ cộng vượt 16-bit
+                placements.append((path, i * 0.5 + 0.0004 * i))
+            total = 850 * 0.5 + 1.0
+            fast, slow = Path(temp) / "fast.wav", Path(temp) / "slow.wav"
+            real_run = ad._run
+            calls = []
+            with patch.object(ad, "_run", side_effect=lambda c, l=None, cwd=None: (calls.append(1), real_run(_compat(c), l, cwd=cwd))[1]):
+                ad._build_dub_track(placements, total, fast)
+            self.assertEqual(calls, [], "đường RAM không được gọi ffmpeg")
+            with patch.object(ad, "_run", side_effect=lambda c, l=None, cwd=None: real_run(_compat(c), l, cwd=cwd)), \
+                    patch.object(ad, "_mix_in_memory", return_value=False):
+                ad._build_dub_track(placements, total, slow)
+            a, b = _read(fast), _read(slow)
+            self.assertLessEqual(abs(len(a) - len(b)), 1)
+            n = min(len(a), len(b))
+            self.assertEqual(max(abs(x - y) for x, y in zip(a[:n], b[:n])), 0, "RAM và ffmpeg phải ra cùng mẫu")
 
 
 if __name__ == "__main__":

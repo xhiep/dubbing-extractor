@@ -62,16 +62,19 @@ def ensure_preview_proxy(
 
     ff = ffmpeg_cmd()
     base_args = [
-        ff, "-y", "-i", str(video_path),
+        "-i", str(video_path),
         "-vf", "scale=-2:480",
         "-g", "15",
         "-keyint_min", "15",
         "-c:a", "aac", "-b:a", "128k",
         "-movflags", "+faststart",
     ]
+    nvenc_args = ["-c:v", "h264_nvenc", "-preset", "p1", str(proxy_path)]
+    # giải mã bằng GPU (không hwaccel_output_format: khung về RAM nên filter CPU vẫn chạy); lỗi thì thử lại như cũ
     attempts = [
-        base_args + ["-c:v", "h264_nvenc", "-preset", "p1", str(proxy_path)],
-        base_args + ["-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", str(proxy_path)],
+        [ff, "-y", "-hwaccel", "cuda", *base_args, *nvenc_args],
+        [ff, "-y", *base_args, *nvenc_args],
+        [ff, "-y", *base_args, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "26", str(proxy_path)],
     ]
     if log_cb:
         log_cb("Đang tạo video proxy 480p GOP ngắn để tua mượt…")

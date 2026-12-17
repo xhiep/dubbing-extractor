@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable, Optional, Sequence
 
@@ -41,10 +42,10 @@ LogoBox = tuple[float, float, float, float]  # (x, y, w, h) theo tỉ lệ khung
 
 def _sample_frames(video: Path, count: int, width: int, height: int, duration: float) -> np.ndarray:
     """Đọc ``count`` khung xám cỡ ``width`` x ``height`` rải đều (bỏ 5% đầu/cuối)."""
-    frames = []
     start, end = duration * 0.05, duration * 0.95
     times = np.linspace(start, end, count) if duration > 1 else [0.0]
-    for t in times:
+
+    def grab(t: float) -> Optional[np.ndarray]:
         cmd = [
             ffmpeg_cmd(), "-v", "error", "-ss", f"{t:.2f}", "-i", str(video),
             "-frames:v", "1", "-vf", f"scale={width}:{height},format=gray",
@@ -54,9 +55,14 @@ def _sample_frames(video: Path, count: int, width: int, height: int, duration: f
             raw = subprocess.run(cmd, capture_output=True, timeout=60).stdout
         except (subprocess.SubprocessError, OSError) as exc:
             logger.debug("Logo sample at %.1fs failed: %s", t, exc)
-            continue
+            return None
         if len(raw) == width * height:
-            frames.append(np.frombuffer(raw, dtype=np.uint8).reshape(height, width))
+            return np.frombuffer(raw, dtype=np.uint8).reshape(height, width)
+        return None
+
+    # mỗi khung một lần ffmpeg tua độc lập: 8 tiến trình song song, map giữ đúng thứ tự khung
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        frames = [frame for frame in pool.map(grab, times) if frame is not None]
     if not frames:
         return np.zeros((0, height, width), dtype=np.uint8)
     return np.stack(frames)

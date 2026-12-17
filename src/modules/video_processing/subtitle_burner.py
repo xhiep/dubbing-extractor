@@ -175,39 +175,39 @@ def burn_subtitle(
     nvenc = _has_nvenc()
     enc_args, label = _build_enc_args(nvenc)
     _log(f"->  Encoder: {label}")
-    
+
     ff = ffmpeg_cmd()
-    cmd = [
-        ff, "-y",
-        "-i", str(src),
-        "-vf", f"subtitles='{srt_esc}':force_style='{style}'",
-        "-map", "0:v:0",
-        "-map", "0:a?",
-        *enc_args,
-        "-c:a", "aac", "-b:a", "192k",
-        "-movflags", "+faststart",
-        str(dst),
-    ]
-    
+
+    def _make_cmd(enc: list, hwaccel: bool) -> list:
+        return [
+            ff, "-y",
+            *(["-hwaccel", "cuda"] if hwaccel else []),
+            "-i", str(src),
+            "-vf", f"subtitles='{srt_esc}':force_style='{style}'",
+            "-map", "0:v:0",
+            "-map", "0:a?",
+            *enc,
+            "-c:a", "aac", "-b:a", "192k",
+            "-movflags", "+faststart",
+            str(dst),
+        ]
+
     _log("->  Dang render sub vao video...")
     try:
-        _run_ff(cmd, log_cb)
+        if not nvenc:
+            _run_ff(_make_cmd(enc_args, False), log_cb)
+        else:
+            # NVENC thử giải mã CUDA trước (khung về RAM, libass vẫn chạy CPU); lỗi thì thử lại không hwaccel
+            try:
+                _run_ff(_make_cmd(enc_args, True), log_cb)
+            except RuntimeError:
+                _log("⚠  Giai ma CUDA that bai khi burn sub, thu lai NVENC khong hwaccel...")
+                _run_ff(_make_cmd(enc_args, False), log_cb)
     except RuntimeError:
         if not nvenc:
             raise
         _log("⚠  NVENC that bai khi burn sub, thu CPU...")
         enc_args_cpu, _ = _build_enc_args(False)
-        cmd_cpu = [
-            ff, "-y",
-            "-i", str(src),
-            "-vf", f"subtitles='{srt_esc}':force_style='{style}'",
-            "-map", "0:v:0",
-            "-map", "0:a?",
-            *enc_args_cpu,
-            "-c:a", "aac", "-b:a", "192k",
-            "-movflags", "+faststart",
-            str(dst),
-        ]
-        _run_ff(cmd_cpu, log_cb)
+        _run_ff(_make_cmd(enc_args_cpu, False), log_cb)
     
     _log(f"✓  Video co sub: {dst.stat().st_size/1024/1024:.1f} MB")

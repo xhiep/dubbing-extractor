@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import os
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Optional
@@ -93,15 +94,16 @@ def stretched_sources(
     if speed is None or abs(clamp_video_speed(speed) - 1.0) < 0.005:
         return StretchedSources(a1, music, [])
     speed = clamp_video_speed(speed)
-    warnings: list[str] = []
-    result: list[Optional[Path]] = []
-    for source in (a1, music):
+
+    def run(source: Optional[Path]) -> tuple[Optional[Path], Optional[str]]:
         if source is None:
-            result.append(None)
-            continue
+            return None, None
         try:
-            result.append(stretch(source, cache_dir, speed))
+            return stretch(source, cache_dir, speed), None
         except (OSError, RuntimeError) as exc:
-            warnings.append(f"Không co giãn được {Path(source).name} theo tốc độ {speed:.2f}x, tắt nguồn này: {exc}")
-            result.append(None)
-    return StretchedSources(result[0], result[1], warnings)
+            return None, f"Không co giãn được {Path(source).name} theo tốc độ {speed:.2f}x, tắt nguồn này: {exc}"
+
+    # hai lần ffmpeg độc lập (Giọng gốc, Nhạc nền): chạy song song
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        (a1_out, a1_warn), (music_out, music_warn) = pool.map(run, (a1, music))
+    return StretchedSources(a1_out, music_out, [w for w in (a1_warn, music_warn) if w])

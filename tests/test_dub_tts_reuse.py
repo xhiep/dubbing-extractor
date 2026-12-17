@@ -30,14 +30,19 @@ class TtsReuseTests(unittest.TestCase):
         clips = json.loads(result["timeline"].read_text(encoding="utf-8"))["tracks"][0]["clips"]
         return [self.out / "dub_segments" / c["raw_audio"] for c in clips]
 
-    def _run(self, segments=SEGMENTS, voice="v1", boom_on=None, hard_kill=False, kill_before_key=False):
+    def _run(self, segments=SEGMENTS, voice="v1", boom_on=None, hard_kill=False, kill_before_key=False,
+             parallel=1, busy_once=()):
         spoken = []
+        busy = set(busy_once)
 
         def fake_synth(text, out_path, **_kw):
             if boom_on is not None and len(spoken) == boom_on:
                 if hard_kill:  # file ghi dở rồi tiến trình bị giết
                     out_path.write_bytes(b"RIFF" + b"x" * 120)
                 raise RuntimeError("TTS sập")
+            if text in busy:  # VoiceStudio hết worker: 429, chưa chạy gì
+                busy.discard(text)
+                raise RuntimeError("VoiceStudio HTTP 429: busy")
             spoken.append(text)
             out_path.write_bytes(b"RIFF" + b"x" * 200)
             return out_path
@@ -51,6 +56,7 @@ class TtsReuseTests(unittest.TestCase):
                 patch("src.modules.tts.audio_dubber._scene_safe_end", return_value=9.0), \
                 patch("src.modules.tts.audio_dubber._build_dub_track"), \
                 patch("src.modules.tts.audio_dubber._mux_dubbed_video"), \
+                patch("src.modules.tts.audio_dubber._TTS_PARALLEL", parallel), \
                 patch("src.modules.tts.audio_dubber.synthesize_voicestudio_speech", side_effect=fake_synth):
             try:
                 res = render_dubbed_outputs(
@@ -107,6 +113,13 @@ class TtsReuseTests(unittest.TestCase):
         self._run(voice="v1")
         spoken, _l, _r = self._run(voice="v2")
         self.assertEqual(len(spoken), 4)
+
+    def test_parallel_tts_retries_busy_server(self):
+        # 3 câu gửi cùng lúc; "Câu hai." bị 429 một lần thì gửi lại, không bỏ câu nào
+        spoken, logs, res = self._run(parallel=3, busy_once=["Câu hai."])
+        self.assertEqual(sorted(spoken), sorted(["Câu một.", "Câu hai.", "Câu ba.", "Câu bốn."]))
+        self.assertIsNotNone(res)
+        self.assertFalse(any("dừng giữa chừng" in line for line in logs))
 
     def test_missing_or_empty_file_is_spoken_again(self):
         _s, _l, res = self._run()

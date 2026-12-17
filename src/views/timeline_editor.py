@@ -464,11 +464,21 @@ class MediaPrepWorker(QObject):
                 self._prepare()
 
     def _prepare(self) -> None:
+        # import tại chỗ: test_media_prep_speed dựng lớp này từ mã nguồn, không có import đầu file
+        import os
+        from concurrent.futures import ThreadPoolExecutor
+
+        # `with` chờ mọi việc trong pool xong kể cả khi hủy giữa chừng: không để proxy ghi dở lúc luồng sau vào
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            self._prepare_with(pool)
+
+    def _prepare_with(self, pool) -> None:
         try:
-            proxy = self.video_path
+            proxy_job = None
             if self.video_path.exists():
                 self.status.emit("Đang chuẩn bị proxy 480p & waveform…")
-                proxy = ensure_preview_proxy(self.video_path, self.cache_dir)
+                # proxy (NVENC/giải mã video) chạy song song với phần âm thanh bên dưới (CPU)
+                proxy_job = pool.submit(ensure_preview_proxy, self.video_path, self.cache_dir)
             if self._cancelled:
                 return
 
@@ -490,20 +500,22 @@ class MediaPrepWorker(QObject):
             a1_source, music_source = stems.a1, stems.music
             if self._cancelled:
                 return
-            a1_peaks = extract_peaks(a1_source, self.cache_dir) if a1_source is not None else None
-            clip_peaks: dict[str, Any] = {}
-            for name in sorted(set(self.raw_names)):
-                if self._cancelled:
-                    return
-                wav_path = self.dub_dir / name
-                if wav_path.exists():
-                    clip_peaks[name] = extract_peaks(wav_path, self.cache_dir)
+            a1_job = pool.submit(extract_peaks, a1_source, self.cache_dir) if a1_source is not None else None
+            names = [name for name in sorted(set(self.raw_names)) if (self.dub_dir / name).exists()]
+            # mỗi clip một lần ffmpeg độc lập (file cache riêng): chạy song song, map giữ đúng thứ tự
+            peaks = list(pool.map(
+                lambda name: None if self._cancelled else extract_peaks(self.dub_dir / name, self.cache_dir), names))
+            if self._cancelled:
+                return
+            clip_peaks: dict[str, Any] = dict(zip(names, peaks))
+            a1_peaks = a1_job.result() if a1_job is not None else None
 
             a1_mm = ensure_pcm_f32_memmap(a1_source, self.cache_dir) if a1_source is not None else None
             music_mm = ensure_pcm_f32_memmap(music_source, self.cache_dir) if music_source is not None else None
             cached_scenes = get_cached_scene_cuts(self.video_path, self.cache_dir) if self.need_scenes else []
             if cached_scenes and abs(self.scene_speed - 1.0) >= 0.005:
                 cached_scenes = cuts_to_timeline(cached_scenes, self.scene_speed)
+            proxy = proxy_job.result() if proxy_job is not None else self.video_path
             if not self._cancelled:
                 self.ready.emit({
                     "proxy": proxy,

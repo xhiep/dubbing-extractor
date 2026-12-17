@@ -1,11 +1,12 @@
 """Đọc phụ đề in cứng trên hình bằng RapidOCR (ONNX, chạy CPU)."""
 
 import json
-import os
 import re
 import shutil
 import subprocess
-from collections import Counter
+import threading
+from collections import Counter, deque
+from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Callable, Optional
@@ -20,6 +21,9 @@ MIN_SCORE = 0.5
 MAX_STATIC_SEC = 30.0  # chữ đứng yên lâu hơn là logo/watermark
 CALIBRATE_SAMPLES = 120  # khung mẫu để dò độ cao phụ đề
 CALIBRATE_BOTTOM_FRACTION = 0.45  # phụ đề cứng hầu như luôn nằm ở nửa dưới
+# Số engine RapidOCR chạy song song, mỗi engine 1 luồng ONNX. Đo trên i5-14600KF (17/12): 1 engine x 6 luồng
+# 698 ms/khung, 4x4 552, 4x1 265, 6x1 229, 8x1 230 (nghẽn GIL ở hậu xử lý); nhiều luồng ONNX/engine chỉ chậm hơn.
+OCR_WORKERS = 6
 _CACHE_VERSION = 2  # 2: tự dò vùng phụ đề thay vì tin dải che
 _CJK = re.compile(r"[\u3400-\u9fff]")
 
@@ -113,15 +117,18 @@ def _video_size(video: Path) -> tuple[int, int]:
     return width, height
 
 
-def locate_subtitle_region(video: Path, width: int, height: int, engine, samples: int = CALIBRATE_SAMPLES):
-    """Đọc thử khung rải đều cả video ở nửa dưới khung hình -> (y, cao) vùng phụ đề, hoặc None."""
+def locate_subtitle_region(video: Path, width: int, height: int, pool: Executor, ocr: Callable,
+                           samples: int = CALIBRATE_SAMPLES):
+    """Đọc thử khung rải đều cả video ở nửa dưới khung hình -> (y, cao) vùng phụ đề, hoặc None.
+
+    ``ocr(khung) -> result`` chạy trên ``pool``; kết quả gom lại đúng thứ tự khung.
+    """
     import cv2
 
     top = round(height * (1 - CALIBRATE_BOTTOM_FRACTION))
     scale = min(1.0, MAX_WIDTH / width)
     cap = cv2.VideoCapture(str(video))
-    hits: list[tuple[float, float]] = []
-    read = 0
+    jobs: list[tuple[Future, int]] = []
     try:
         frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
         if frames <= 0:
@@ -131,16 +138,17 @@ def locate_subtitle_region(video: Path, width: int, height: int, engine, samples
             ok, frame = cap.read()
             if not ok:
                 continue
-            read += 1
             crop = frame[top:]
             if scale < 1.0:
                 crop = cv2.resize(crop, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
-            result, _ = engine(crop)
-            for y0, y1, _x, _t, _s in _centered_lines(result, crop.shape[1]):
-                hits.append((top + y0 / scale, top + y1 / scale))
+            jobs.append((pool.submit(ocr, crop), crop.shape[1]))
     finally:
         cap.release()
-    rows = pick_subtitle_rows(hits, read)
+    hits: list[tuple[float, float]] = []
+    for job, crop_w in jobs:
+        for y0, y1, _x, _t, _s in _centered_lines(job.result(), crop_w):
+            hits.append((top + y0 / scale, top + y1 / scale))
+    rows = pick_subtitle_rows(hits, len(jobs))
     if not rows:
         return None
     y = max(0, int(rows[0]))
@@ -153,6 +161,20 @@ def _default_engine(threads: int):
     # Vùng quét dẹt: mặc định RapidOCR phóng cạnh ngắn lên 736px (rất chậm) và bỏ dò chữ khi quá dẹt.
     return RapidOCR(intra_op_num_threads=threads, inter_op_num_threads=1,
                     det_limit_type="max", det_limit_side_len=960, width_height_ratio=-1)
+
+
+def _ocr_pool(engine, threads: int) -> tuple[ThreadPoolExecutor, Callable]:
+    """(pool, ocr(khung) -> result). Có ``engine`` (test) thì 1 luồng gọi lần lượt đúng engine đó như cũ."""
+    if engine is not None:
+        return ThreadPoolExecutor(max_workers=1), lambda frame: engine(frame)[0]
+    local = threading.local()
+
+    def ocr(frame):
+        if not hasattr(local, "engine"):
+            local.engine = _default_engine(threads)  # mỗi luồng một engine, không dùng chung giữa luồng
+        return local.engine(frame)[0]
+
+    return ThreadPoolExecutor(max_workers=OCR_WORKERS, thread_name_prefix="ocr"), ocr
 
 
 def read_hardsubs(
@@ -182,9 +204,8 @@ def read_hardsubs(
     import numpy as np
 
     width, height = _video_size(video)
-    threads = threads or max(1, min(6, (os.cpu_count() or 4) // 2))
-    engine = engine or _default_engine(threads)
-    found = locate_subtitle_region(video, width, height, engine)
+    pool, ocr = _ocr_pool(engine, threads or 1)
+    found = locate_subtitle_region(video, width, height, pool, ocr)
     if found:
         y, crop_h = found
         log(f"->  OCR: tự dò thấy phụ đề ở y={y}-{y + crop_h}px.")
@@ -203,8 +224,11 @@ def read_hardsubs(
                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     frame_bytes = out_w * out_h * 3
     step = 1.0 / FPS
-    samples, last_mask, last_lines, last_ocr = [], None, [], -10.0
-    index = calls = 0
+    # Dò đổi chữ (mask) vẫn tuần tự như cũ, chỉ đẩy lần OCR vào pool; mỗi khung ghi chỉ số lần OCR gần nhất
+    # trước nó (= last_lines cũ), điền kết quả sau khi pool chạy xong.
+    marks, jobs, inflight, last_mask, last_ocr = [], [], deque(), None, -10.0
+    index = 0
+    stopped = True  # lỗi giữa chừng cũng hủy các lần OCR còn chờ
     try:
         while not (stop is not None and stop.is_set()):
             raw = proc.stdout.read(frame_bytes)
@@ -218,16 +242,18 @@ def read_hardsubs(
                 union = np.count_nonzero(mask | last_mask)
                 changed = union > 0 and np.count_nonzero(mask ^ last_mask) / union > 0.15
             if changed or time_s - last_ocr >= 1.5:
-                result, _ = engine(frame)
-                last_lines = lines_from_result(result, out_w)
+                jobs.append(pool.submit(ocr, frame))
+                inflight.append(jobs[-1])
+                if len(inflight) > OCR_WORKERS * 4:  # giới hạn số khung chờ OCR nằm trong RAM
+                    inflight.popleft().result()
                 last_mask, last_ocr = mask, time_s
-                calls += 1
-            samples.append((time_s, last_lines))
+            marks.append((time_s, len(jobs) - 1))
             index += 1
             if index % int(FPS * 300) == 0:
-                log(f"->  OCR: đã quét {int(time_s // 60) + 1} phút video ({calls} lần đọc chữ)")
+                log(f"->  OCR: đã quét {int(time_s // 60) + 1} phút video ({len(jobs)} lần đọc chữ)")
         stopped = stop is not None and stop.is_set()
     finally:
+        pool.shutdown(wait=True, cancel_futures=stopped)
         proc.stdout.close()
         try:
             proc.wait(timeout=10)  # vừa đọc hết thì ffmpeg có thể chưa kịp thoát; kill lúc đó ra mã lỗi giả
@@ -239,6 +265,8 @@ def read_hardsubs(
     if proc.returncode != 0 or not index:
         raise RuntimeError(f"ffmpeg không đọc được video (mã {proc.returncode})")
 
+    read = [lines_from_result(job.result(), out_w) for job in jobs]
+    samples = [(time_s, read[job]) for time_s, job in marks]
     segments = build_segments(samples, step)
     if cache_path:
         Path(cache_path).write_text(

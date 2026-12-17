@@ -19,6 +19,7 @@ logger = logging.getLogger(__name__)
 _DEMUCS_SAMPLE_RATE = 44100
 _CHUNK_SECONDS = 10.0
 _OVERLAP_SECONDS = 1.0
+_BATCH_CHUNKS = 4  # số đoạn 10 s gộp mỗi lần chạy model; hết VRAM thì tự giảm một nửa tới 1
 
 
 def _log(log_cb: Optional[Callable[[str], None]], msg: str) -> None:
@@ -120,37 +121,64 @@ def _separate_with_hdemucs(
             weights = np.zeros(total, dtype=np.float32)
 
             stride = max(sample_rate, chunk_len - overlap)
-            progress = ProgressReporter("Tach nhac nen", total / sample_rate, log_cb)
+            spans: list[tuple[int, int]] = []
             start = 0
             while start < total:
                 end = min(total, start + chunk_len)
-                seg = waveform_np[:, start:end]
-                pad = max(0, sample_rate // 2 - seg.shape[1])
-                if pad > 0:
-                    seg = np.pad(seg, ((0, 0), (0, pad)))
-                x = torch.from_numpy(seg).unsqueeze(0).to(device)
-                ref = x.mean(dim=(1, 2), keepdim=True).abs().clamp_min(1e-6)
-                with torch.no_grad():
-                    est = model(x / ref) * ref
-                v_chunk = est[0, vocals_idx, :, : end - start].detach().cpu().numpy()
-                m_chunk = est[0, other_idxs, :, : end - start].sum(dim=0).detach().cpu().numpy()
-                del x, est
-
-                w = np.ones(end - start, dtype=np.float32)
-                if start > 0:
-                    fade_in = min(overlap, end - start)
-                    w[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
-                if end < total:
-                    fade_out = min(overlap, end - start)
-                    w[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
-
-                vocals_out[:, start:end] += v_chunk * w[None, :]
-                music_out[:, start:end] += m_chunk * w[None, :]
-                weights[start:end] += w
-                progress.update(end / sample_rate)
+                spans.append((start, end))
                 if end >= total:
                     break
                 start += stride
+
+            def separate(group: list[tuple[int, int]]) -> tuple[np.ndarray, np.ndarray]:
+                segs = []
+                for s, e in group:
+                    seg = waveform_np[:, s:e]
+                    pad = max(0, sample_rate // 2 - seg.shape[1])
+                    segs.append(np.pad(seg, ((0, 0), (0, pad))) if pad > 0 else seg)
+                x = torch.from_numpy(np.stack(segs)).to(device)
+                ref = x.mean(dim=(1, 2), keepdim=True).abs().clamp_min(1e-6)  # chuẩn hóa riêng từng đoạn như cũ
+                with torch.no_grad():
+                    est = model(x / ref) * ref.unsqueeze(1)  # est (B, nguồn, kênh, mẫu): ref phải theo trục B
+                vocals = est[:, vocals_idx].detach().cpu().numpy()
+                music = est[:, other_idxs].sum(dim=1).detach().cpu().numpy()
+                del x, est
+                return vocals, music
+
+            progress = ProgressReporter("Tach nhac nen", total / sample_rate, log_cb)
+            batch = _BATCH_CHUNKS
+            done = 0
+            while done < len(spans):
+                # chỉ đoạn cuối có thể ngắn hơn: gộp các đoạn cùng độ dài, đoạn lẻ cuối chạy riêng
+                length = spans[done][1] - spans[done][0]
+                group = [span for span in spans[done:done + batch] if span[1] - span[0] == length]
+                try:
+                    v_batch, m_batch = separate(group)
+                except RuntimeError as exc:
+                    if batch > 1 and "out of memory" in str(exc).lower():
+                        batch //= 2
+                        if device == "cuda":
+                            torch.cuda.empty_cache()
+                        _log(log_cb, f"! HDemucs het VRAM; giam xuong {batch} doan moi lan...")
+                        continue
+                    raise
+                for k, (start, end) in enumerate(group):
+                    v_chunk = v_batch[k, :, : end - start]
+                    m_chunk = m_batch[k, :, : end - start]
+
+                    w = np.ones(end - start, dtype=np.float32)
+                    if start > 0:
+                        fade_in = min(overlap, end - start)
+                        w[:fade_in] *= np.linspace(0.0, 1.0, fade_in, dtype=np.float32)
+                    if end < total:
+                        fade_out = min(overlap, end - start)
+                        w[-fade_out:] *= np.linspace(1.0, 0.0, fade_out, dtype=np.float32)
+
+                    vocals_out[:, start:end] += v_chunk * w[None, :]
+                    music_out[:, start:end] += m_chunk * w[None, :]
+                    weights[start:end] += w
+                    progress.update(end / sample_rate)
+                done += len(group)
 
             weights = np.maximum(weights, 1e-6)
             return vocals_out / weights[None, :], music_out / weights[None, :]

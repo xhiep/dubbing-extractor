@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -270,22 +272,25 @@ def export_timeline_project(
         video_path = ensure_covered_video(video_path, out_dir, cover_meta, log_cb=log_cb)
 
     clip_by_id = {c.id: c for t in project.tracks for c in t.clips}
-    placements: list[tuple[Path, float]] = []
-    exported_clips: list[Clip] = []
 
-    for plan in plans:
+    def render(plan: ExportClipPlan) -> Path:
         clip = clip_by_id.get(plan.clip_id)
         need_trim = bool(clip and (clip.trim_in_ms > 0 or clip.trim_out_ms > 0))
         if log_cb:
             log_cb(f"Render clip #{plan.clip_id} ({plan.speed:.2f}x)…")
-        rendered = _render_clip_audio(plan, need_trim=need_trim, log_cb=log_cb)
-        placements.append((rendered, plan.start_sec))
-        if clip:
-            exported_clips.append(clip)
+        return _render_clip_audio(plan, need_trim=need_trim, log_cb=log_cb)
+
+    # mỗi clip một tiến trình ffmpeg độc lập (file ra riêng): chạy hết luồng CPU, map giữ đúng thứ tự
+    with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+        placements: list[tuple[Path, float]] = [
+            (rendered, plan.start_sec) for rendered, plan in zip(pool.map(render, plans), plans)
+        ]
+    exported_clips: list[Clip] = [clip for clip in (clip_by_id.get(plan.clip_id) for plan in plans) if clip]
 
     srt_segments = build_subtitle_srt_segments(project, fallback_clips=exported_clips)
 
-    total_duration = probe_duration(video_path)
+    # Độ dài luồng hình (không phải container): tiếng cắt đúng bằng hình, khỏi ghép lại cả file ở bước căn A/V.
+    total_duration = probe_av_durations(video_path)[0] or probe_duration(video_path)
     dub_track = out_dir / "audio_long_tieng_chinh_sua.wav"
     dub_video = out_dir / "video_long_tieng_chinh_sua.mp4"
     dub_srt = out_dir / "file_sub_viet_long_tieng_chinh_sua.srt"

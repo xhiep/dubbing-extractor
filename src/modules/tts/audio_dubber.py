@@ -1,12 +1,17 @@
 """Audio dubbing helpers using FFmpeg + VoiceStudio."""
 from __future__ import annotations
 
+import bisect
 import json
 import hashlib
 import os
 import shutil
 import subprocess
 import tempfile
+import time
+import wave
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional, Callable, Dict, List
 
@@ -133,11 +138,43 @@ def _speech_window_filter(speech_window: tuple[float, float] | None) -> str:
     return f"atrim=start={start:.3f}:end={end:.3f},asetpts=PTS-STARTPTS"
 
 
+def _wav_duration(path: Path) -> float:
+    """Độ dài WAV đọc từ header (không bật ffprobe, nhanh hơn ~100 lần); file lạ thì hỏi ffprobe."""
+    try:
+        with wave.open(str(path), "rb") as wav:
+            rate = wav.getframerate()
+            if rate > 0 and wav.getnframes() > 0:
+                return wav.getnframes() / rate
+    except (OSError, EOFError, wave.Error):
+        pass
+    return probe_duration(path)
+
+
+def _trim_wav_in_memory(src: Path, dst: Path, start: float, end: float) -> bool:
+    """Cắt [start, end) giây của WAV PCM 24 kHz mono bằng Python (thay ffmpeg atrim); False nếu không hợp."""
+    try:
+        with wave.open(str(src), "rb") as wav:
+            if wav.getnchannels() != 1 or wav.getframerate() != 24000 or wav.getcomptype() != "NONE":
+                return False
+            params = wav.getparams()
+            first = max(0, int(round(start * 24000)))
+            wav.setpos(min(first, wav.getnframes()))
+            data = wav.readframes(max(0, int(round(end * 24000)) - first))
+        with wave.open(str(dst), "wb") as out:
+            out.setparams(params)
+            out.writeframes(data)
+        return True
+    except (OSError, EOFError, wave.Error):
+        return False
+
+
 def _keep_natural_segment(src: Path, dst: Path, speech_window: tuple[float, float] | None = None, log_cb=None) -> Path:
     """Keep generated speech at its native speed; cut quiet lead-in/tail when speech_window is given."""
     trim = _speech_window_filter(speech_window)
     if not trim:
         shutil.copy2(src, dst)
+        return dst
+    if _trim_wav_in_memory(src, dst, *speech_window):
         return dst
     _run([ffmpeg_cmd(), "-y", "-i", str(src), "-filter:a", trim, "-ar", "24000", "-ac", "1", str(dst)], log_cb)
     return dst
@@ -149,8 +186,88 @@ def _natural_read_duration(text: str) -> float:
     return max(0.45, characters / _MIN_NATURAL_CHARS_PER_SECOND)
 
 
-def _scene_safe_end(video_path: Path, start: float, desired_end: float, video_duration: float) -> float:
+def _scene_cut_times(video_path: Path, cache_path: Path, total: float) -> list[float] | None:
+    """Một lượt ffmpeg giải mã cả video (4 khung/giây, 96x54 xám) -> các mốc chuyển cảnh, lưu cache.
+
+    Thay cho việc mở/tua video 6 giây mỗi câu: cùng ngưỡng _SCENE_CHANGE_THRESHOLD, lưới mẫu cố định.
+    """
+    key = [video_path.stat().st_size, _SCENE_SAMPLE_SECONDS, _SCENE_CHANGE_THRESHOLD]
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if data.get("key") == key:
+            return data["cuts"]
+    except (OSError, ValueError):
+        pass
+    w, h = 96, 54
+    if total <= 0:
+        return None
+    # Chia video thành nhiều đoạn ~2 phút; luồng GPU (NVDEC) và luồng CPU cùng lấy đoạn kế tiếp tới khi hết,
+    # nên cả GPU lẫn mọi nhân CPU đều chạy kín. Đoạn nào GPU lỗi thì làm lại bằng CPU.
+    chunk = 120.0
+    parts = max(1, int(total // chunk) + 1)
+    pending = list(range(parts))
+    lock = threading.Lock()
+    results: list[list[float] | None] = [None] * parts
+    failed: list[int] = []
+
+    def scan(k: int, gpu: bool) -> list[float] | None:
+        offset = k * chunk
+        try:
+            proc = subprocess.Popen(
+                [ffmpeg_cmd(), "-v", "error", "-nostdin", *(["-hwaccel", "cuda"] if gpu else []),
+                 "-threads", "2", "-ss", f"{offset:.3f}", "-t", f"{chunk:.3f}",
+                 "-i", str(video_path), "-an", "-sn",
+                 "-vf", f"fps={1 / _SCENE_SAMPLE_SECONDS},scale={w}:{h},format=gray", "-f", "rawvideo", "-"],
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            )
+        except OSError:
+            return None  # khong chay duoc ffmpeg: do tung cau nhu cu
+        found, previous, index = [], None, 0
+        data = proc.stdout.read()
+        for index in range(len(data) // (w * h)):
+            frame = np.frombuffer(data, np.uint8, w * h, index * w * h).astype(np.int16)
+            if previous is not None and float(np.mean(np.abs(frame - previous))) >= _SCENE_CHANGE_THRESHOLD:
+                found.append(round(offset + index * _SCENE_SAMPLE_SECONDS, 3))
+            previous = frame
+        if proc.wait() != 0 or not data:
+            return scan(k, False) if gpu else None
+        return found
+
+    def worker(gpu: bool) -> None:
+        while True:
+            with lock:
+                if not pending:
+                    return
+                k = pending.pop(0)
+            r = scan(k, gpu)
+            results[k] = r
+            if r is None:
+                failed.append(k)
+
+    gpu_workers, cpu_workers = 2, max(1, (os.cpu_count() or 4) // 2)  # đo 17/12: CPU giải mã -threads 2 nhanh gấp ~5 lần -threads 1
+    with ThreadPoolExecutor(max_workers=gpu_workers + cpu_workers) as ex:
+        list(ex.map(worker, [True] * gpu_workers + [False] * cpu_workers))
+    if failed:
+        return None
+    cuts = [t for r in results for t in r]
+    cache_path.write_text(json.dumps({"key": key, "cuts": cuts}), encoding="utf-8")
+    return cuts
+
+
+def _scene_end_from_cuts(cuts: list[float], start: float, desired_end: float, video_duration: float) -> float:
+    """Như _scene_safe_end nhưng tra danh sách mốc chuyển cảnh đã tính sẵn."""
+    limit = min(desired_end, video_duration)
+    i = bisect.bisect_right(cuts, start)
+    if i < len(cuts) and cuts[i] < limit:
+        return max(start + 0.1, cuts[i] - _DUB_GAP_SECONDS)
+    return limit
+
+
+def _scene_safe_end(video_path: Path, start: float, desired_end: float, video_duration: float,
+                    cuts: list[float] | None = None) -> float:
     """Find the next visual cut, so speech never extends into another scene."""
+    if cuts is not None:
+        return _scene_end_from_cuts(cuts, start, desired_end, video_duration)
     cap = cv2.VideoCapture(str(video_path))
     try:
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0, start) * 1000)
@@ -273,9 +390,9 @@ def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]
         return _group_dub_segments(segments)
 
     base_url, api_key, model = settings
-    clusters: list[dict] = []
-    for batch_start in range(0, len(segments), _AI_CLUSTER_BATCH_SIZE):
-        batch = segments[batch_start:batch_start + _AI_CLUSTER_BATCH_SIZE]
+
+    def group_batch(batch: list[dict]) -> list[dict]:
+        clusters: list[dict] = []
         rows = "\n".join(f"{index}: {segment.get('text', '').strip()}" for index, segment in enumerate(batch))
         try:
             response = requests.post(
@@ -311,7 +428,12 @@ def _group_dub_segments_with_ai(segments: list[dict], log_cb=None) -> list[dict]
         except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, json.JSONDecodeError) as exc:
             _log(log_cb, f"! AI khong gom duoc cum thoai ({exc}); dung timing mac dinh cho nhom nay.")
             clusters.extend(_group_dub_segments(batch))
-    return clusters
+        return clusters
+
+    batches = [segments[i:i + _AI_CLUSTER_BATCH_SIZE] for i in range(0, len(segments), _AI_CLUSTER_BATCH_SIZE)]
+    # mỗi nhóm hỏi AI độc lập (không cần ngữ cảnh nhóm trước): 4 request song song, map giữ thứ tự
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return [cluster for clusters in pool.map(group_batch, batches) for cluster in clusters]
 
 
 _MAX_MIX_INPUTS = 400  # mỗi lệnh ffmpeg trộn tối đa ngần này đầu vào (Windows giới hạn ~32.7K ký tự/dòng lệnh)
@@ -319,6 +441,8 @@ _MAX_MIX_INPUTS = 400  # mỗi lệnh ffmpeg trộn tối đa ngần này đầu
 
 def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
     """Trộn các đoạn thoại vào một track; nhiều đoạn thì trộn theo đợt rồi trộn các đợt lại."""
+    if _mix_in_memory(segment_files, total_duration, out_path):
+        return out_path
     if len(segment_files) <= _MAX_MIX_INPUTS:
         return _mix_dub_segments(segment_files, total_duration, out_path, log_cb)
 
@@ -326,16 +450,51 @@ def _build_dub_track(segment_files: list[tuple[Path, float]], total_duration: fl
     batches = [ordered[i:i + _MAX_MIX_INPUTS] for i in range(0, len(ordered), _MAX_MIX_INPUTS)]
     _log(log_cb, f"->  Nhieu doan ({len(ordered)}): tron theo {len(batches)} dot de khong vuot gioi han dong lenh...")
     with tempfile.TemporaryDirectory(prefix="dub_mix_", dir=ordered[0][0].parent) as tmp:
-        parts: list[tuple[Path, float]] = []
-        for number, batch in enumerate(batches, start=1):
+        def mix_part(number: int, batch: list[tuple[Path, float]]) -> tuple[Path, float]:
             origin_ms = max(0, int(round(batch[0][1] * 1000)))
             origin = origin_ms / 1000.0
-            end = max(start + probe_duration(path) for path, start in batch)
+            end = max(start + _wav_duration(path) for path, start in batch)
             part = Path(tmp) / f"part_{number:03d}.wav"
             relative = [(path, max(0.0, start - origin)) for path, start in batch]
             _mix_dub_segments(relative, max(end - origin, 0.1), part, log_cb)
-            parts.append((part, origin))
+            return part, origin
+
+        # các đợt độc lập, mỗi đợt ghi part riêng: trộn song song, map giữ đúng thứ tự
+        with ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
+            parts = list(pool.map(mix_part, range(1, len(batches) + 1), batches))
         return _build_dub_track(parts, total_duration, out_path, log_cb)
+
+
+def _mix_in_memory(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path) -> bool:
+    """Cộng thẳng các WAV 24 kHz mono 16-bit vào một mảng, giống amix normalize=0 + adelay (ms) + atrim.
+
+    amix của ffmpeg chạy 1 luồng: phim 10 giờ 13k câu mất ~8 phút, cộng mảng chỉ vài chục giây.
+    Trả False (để quay về ffmpeg) khi có file khác định dạng hoặc đọc lỗi.
+    """
+    rate = 24000
+    total = max(1, int(round(max(total_duration, 0.1) * rate)))
+    # shortcut: giữ cả track trong RAM (4 byte/mẫu, ~3,4 GB cho 10 giờ); phim dài hơn ~40 giờ thì phải cộng theo khúc
+    acc = np.zeros(total, dtype=np.int32)
+    try:
+        for path, start in segment_files:
+            with wave.open(str(path), "rb") as wav:
+                if (wav.getframerate(), wav.getnchannels(), wav.getsampwidth(), wav.getcomptype()) != (rate, 1, 2, "NONE"):
+                    return False
+                data = np.frombuffer(wav.readframes(wav.getnframes()), dtype="<i2")
+            offset = max(0, int(round(start * 1000))) * rate // 1000  # adelay tính theo ms như ffmpeg
+            end = min(total, offset + len(data))
+            if end > offset:
+                acc[offset:end] += data[:end - offset]
+    except (wave.Error, EOFError, OSError):
+        return False
+    with wave.open(str(out_path), "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(rate)
+        step = rate * 600  # ghi từng 10 phút để khỏi nhân đôi RAM khi đổi kiểu
+        for i in range(0, total, step):
+            wav.writeframes(np.clip(acc[i:i + step], -32768, 32767).astype("<i2").tobytes())
+    return True
 
 
 def _mix_dub_segments(segment_files: list[tuple[Path, float]], total_duration: float, out_path: Path, log_cb=None) -> Path:
@@ -559,6 +718,10 @@ def _tts_raw_path(dub_dir: Path, key: str) -> Path:
 tts_raw_path = _tts_raw_path
 
 
+_TTS_PARALLEL = max(1, int(os.getenv("VOICESTUDIO_PARALLEL", "3")))
+_TTS_BUSY_RETRIES = 400  # ~10 phút nếu server chỉ có 1 worker và luôn bận
+
+
 def _synthesize_missing_first(
     clusters: list[dict],
     dub_dir: Path,
@@ -594,14 +757,27 @@ def _synthesize_missing_first(
     minutes = max(1, round(len(missing) * 1.2 / 60))  # ~1,2 s/câu trên RTX 5060
     try:
         with gpu_turn(f"tạo giọng {len(missing)} câu", log=lambda m: _log(log_cb, m), minutes=minutes):
-            for n, (text, key, raw_wav) in enumerate(missing, start=1):
+            def synth(item: tuple[int, tuple[str, str, Path]]) -> None:
+                n, (text, key, raw_wav) = item
                 _log(log_cb, f"->  TTS truoc {n}/{len(missing)}")
                 _tts_key_path(raw_wav).unlink(missing_ok=True)
-                synthesize_voicestudio_speech(
-                    text=text, out_path=raw_wav, mode="preset", remote_api_base=api_base,
-                    preset_voice=preset_voice, log_cb=log_cb,
-                )
+                for attempt in range(_TTS_BUSY_RETRIES):
+                    try:
+                        synthesize_voicestudio_speech(
+                            text=text, out_path=raw_wav, mode="preset", remote_api_base=api_base,
+                            preset_voice=preset_voice, log_cb=log_cb,
+                        )
+                        break
+                    except RuntimeError as exc:
+                        # 429 = mọi worker GPU của VoiceStudio đang bận: chưa chạy gì, gửi lại an toàn.
+                        if "429" not in str(exc) or attempt == _TTS_BUSY_RETRIES - 1:
+                            raise
+                        time.sleep(1.5)
                 _write_tts_key(raw_wav, key)
+
+            # Đo 17/12 (VoiceStudio OMNIVOICE_GPU_WORKERS=4): 1 câu/lần 1,77 s/câu, 3 câu cùng lúc 1,12 s/câu.
+            with ThreadPoolExecutor(max_workers=_TTS_PARALLEL) as pool:
+                list(pool.map(synth, enumerate(missing, start=1)))
     except Exception as exc:  # vòng chính tạo lại câu còn thiếu và báo lỗi đúng chỗ, giữ bản dở để mở xem
         _log(log_cb, f"->  Tạo giọng trước dừng giữa chừng: {exc}")
 
@@ -768,6 +944,49 @@ def render_dubbed_outputs(
     has_music_stem = (out_dir / "audio_nhac_nen.wav").exists()
     total_clusters = len(clusters)
     _synthesize_missing_first(clusters, dub_dir, preset_voice, remote_api_base, legacy_files, log_cb)
+
+    _log(log_cb, "->  Do moc chuyen canh ca video (1 luot ffmpeg)...")
+    scene_cuts_all = _scene_cut_times(video_path, dub_dir / "scene_cuts.json", video_duration)
+    _log(log_cb, f"->  {len(scene_cuts_all) if scene_cuts_all is not None else 'khong'} moc chuyen canh")
+
+    def plan_clip(index: int, start: float, raw_wav: Path, fit_wav: Path) -> dict:
+        """Đo + căn một câu khi biết thời điểm bắt đầu (ffprobe/ffmpeg/OpenCV, chạy được song song)."""
+        seg = clusters[index - 1]
+        text = seg["text"]
+        target_start = float(seg["start"])
+        target_end = max(target_start + 0.1, float(seg["end"]))
+        full_duration = max(0.05, _wav_duration(raw_wav))
+        # Cắt tiếng thở/ồn nhỏ ở hai đầu (không sửa file gốc): clip ngắn lại nên đỡ phải tua nhanh.
+        trim_in_ms, trim_out_ms = speech_trim_ms(raw_wav)
+        raw_duration = max(0.05, full_duration - (trim_in_ms + trim_out_ms) / 1000.0)
+        speech_window = (trim_in_ms / 1000.0, trim_in_ms / 1000.0 + raw_duration) if (trim_in_ms or trim_out_ms) else None
+        next_start = float(clusters[index]["start"]) if index < len(clusters) else video_duration
+        desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, target_end - start))
+        scene_end = _scene_safe_end(video_path, start, desired_end, video_duration, cuts=scene_cuts_all)
+        hard_end = min(scene_end, max(target_end, next_start - _DUB_GAP_SECONDS))
+        sync_slot = max(target_end - start, hard_end - start)
+        _, hard_stop = _scene_speech_slot(text, start, target_end, raw_duration, scene_end)
+        _, applied_speed = _fit_dub_segment_sync(
+            raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb, allow_speedup=allow_speedup,
+            speech_window=speech_window,
+        )
+        return {
+            "start": start, "full_duration": full_duration, "trim_in_ms": trim_in_ms, "trim_out_ms": trim_out_ms,
+            "raw_duration": raw_duration, "scene_end": scene_end, "desired_end": desired_end,
+            "sync_slot": sync_slot, "hard_stop": hard_stop, "applied_speed": applied_speed,
+            "rendered_duration": max(0.05, _wav_duration(fit_wav)),
+        }
+
+    # Tính trước song song với giả định câu vào đúng giờ phụ đề (đa số câu); câu bị đẩy trễ thì tính lại tuần tự.
+    api_base_all = normalize_voicestudio_api_base(remote_api_base)
+    # shortcut: lỗi giữa vòng thì luồng nền vẫn chạy nốt việc tính trước rồi mới thoát; cần dừng gấp thì bọc try/finally.
+    pool = ThreadPoolExecutor(max_workers=os.cpu_count() or 4)  # dùng hết luồng CPU (luật người dùng 17/12)
+
+    def speculative(index: int, seg: dict):
+        raw = _tts_raw_path(dub_dir, _tts_key(seg["text"], "preset", preset_voice, api_base_all))
+        return pool.submit(plan_clip, index, float(seg["start"]), raw, dub_dir / f"seg_{index:04d}.wav")
+
+    futures = {i: speculative(i, s) for i, s in enumerate(clusters, start=1)}
     for index, seg in enumerate(clusters, start=1):
         text = seg["text"]
         target_start = float(seg["start"])
@@ -798,25 +1017,19 @@ def render_dubbed_outputs(
                 log_cb=log_cb,
             )
             _write_tts_key(raw_wav, tts_key)  # chỉ ghi dấu SAU khi đọc xong
-        full_duration = max(0.05, probe_duration(raw_wav))
-        # Cắt tiếng thở/ồn nhỏ ở hai đầu (không sửa file gốc): clip ngắn lại nên đỡ phải tua nhanh.
-        trim_in_ms, trim_out_ms = speech_trim_ms(raw_wav)
-        raw_duration = max(0.05, full_duration - (trim_in_ms + trim_out_ms) / 1000.0)
-        speech_window = (trim_in_ms / 1000.0, trim_in_ms / 1000.0 + raw_duration) if (trim_in_ms or trim_out_ms) else None
-        next_start = float(clusters[index]["start"]) if index < len(clusters) else video_duration
-        desired_end = min(video_duration, start + max(_MAX_SCENE_EXTENSION_SECONDS, raw_duration, target_end - start))
-        scene_end = _scene_safe_end(video_path, start, desired_end, video_duration)
-        if scene_end < desired_end - 0.05:
+        try:
+            plan = futures.pop(index).result()
+        except Exception:  # file giọng chưa sẵn lúc tính trước (vừa đọc/chép): tính lại bên dưới
+            plan = None
+        if plan is None or abs(plan["start"] - start) > 1e-6:
+            plan = plan_clip(index, start, raw_wav, fit_wav)
+        full_duration, raw_duration = plan["full_duration"], plan["raw_duration"]
+        trim_in_ms, trim_out_ms = plan["trim_in_ms"], plan["trim_out_ms"]
+        scene_end, sync_slot, hard_stop = plan["scene_end"], plan["sync_slot"], plan["hard_stop"]
+        applied_speed, rendered_duration = plan["applied_speed"], plan["rendered_duration"]
+        if scene_end < plan["desired_end"] - 0.05:
             scene_cuts.append(int(round(scene_end * 1000)))
-        hard_end = min(scene_end, max(target_end, next_start - _DUB_GAP_SECONDS))
-        sync_slot = max(target_end - start, hard_end - start)
-        target_duration, hard_stop = _scene_speech_slot(text, start, target_end, raw_duration, scene_end)
-        _, applied_speed = _fit_dub_segment_sync(
-            raw_wav, fit_wav, raw_duration, sync_slot, log_cb=log_cb, allow_speedup=allow_speedup,
-            speech_window=speech_window,
-        )
         placements.append((fit_wav, start))
-        rendered_duration = max(0.05, probe_duration(fit_wav))
         _log(log_cb, f"->  Cum {index}: WAV {raw_duration:.2f}s | {applied_speed:.2f}x -> {rendered_duration:.2f}s | slot {sync_slot:.2f}s")
         if rendered_duration > hard_stop:
             _log(log_cb, f"! Cum {index} vuot canh {rendered_duration - hard_stop:.2f}s; giu tron loi de chinh them tren Timeline.")
@@ -872,6 +1085,7 @@ def render_dubbed_outputs(
             except Exception as exc:  # bản dở chỉ để xem trước: không được làm hỏng lượt lồng tiếng
                 _log(log_cb, f"! Khong ghi/bao duoc ban timeline do (bo qua): {exc}")
 
+    pool.shutdown(wait=True, cancel_futures=True)
     if not placements:
         raise RuntimeError("TTS backend khong tao duoc doan audio nao.")
 
@@ -879,7 +1093,7 @@ def render_dubbed_outputs(
     if lag_summary:
         _log(log_cb, lag_summary)
 
-    total_duration = max(video_duration, max(start + probe_duration(path) for path, start in placements))
+    total_duration = max(video_duration, max(start + _wav_duration(path) for path, start in placements))
     dub_track = out_dir / "audio_long_tieng.wav"
     dubbed_video = out_dir / output_video_name
     _log(log_cb, "->  Dang ghep track long tieng...")
