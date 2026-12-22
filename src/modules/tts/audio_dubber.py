@@ -24,7 +24,7 @@ from ..transcription.srt_generator import write_srt
 from .voicestudio_engine import DEFAULT_API_BASE, synthesize_speech as synthesize_voicestudio_speech
 from ...utils.timeline_locator import PARTIAL_FILENAME
 from ...timeline.live_edits import apply_edits, load_edits
-from ...timeline.speech_bounds import speech_trim_ms
+from ...timeline.speech_bounds import align_starts_to_voice, speech_trim_ms, voice_onsets_ms
 
 _CLUSTER_MAX_GAP_SECONDS = 0.35
 _CLUSTER_MAX_DURATION_SECONDS = 14.0
@@ -802,7 +802,7 @@ DEFAULT_PARTIAL_EVERY = 50
 
 def _subtitle_entry(index: int, seg: dict, clip_id: Optional[int]) -> dict:
     """Một phụ đề S1 của timeline; cửa sổ thời gian lấy từ câu gốc, không phụ thuộc vị trí clip giọng."""
-    target_start = float(seg["start"])
+    target_start = float(seg.get("sub_start", seg["start"]))
     target_end = max(target_start + 0.1, float(seg["end"]))
     t_start_ms = max(0, int(round(target_start * 1000)))
     t_end_ms = max(t_start_ms + 40, int(round(target_end * 1000)))
@@ -930,6 +930,10 @@ def render_dubbed_outputs(
     else:
         clusters = _segments_as_clusters(deduplicated)
         _log(log_cb, f"->  Giu nguyen {len(clusters)} cau, khong gop khi long tieng...")
+    onsets = voice_onsets_ms(out_dir / "audio_giong_noi.wav")
+    clusters = align_starts_to_voice(clusters, onsets)
+    moved = sum(c["start"] != c["sub_start"] for c in clusters)
+    _log(log_cb, f"->  Khop dau cau theo giong goc: {moved}/{len(clusters)} cau")
     video_duration = probe_duration(video_path)
     placements: list[tuple[Path, float]] = []
     timeline_clips: list[dict] = []
@@ -1056,17 +1060,11 @@ def render_dubbed_outputs(
         if trim_out_ms:
             clip_entry["trim_out_ms"] = trim_out_ms
         timeline_clips.append(clip_entry)
-        sub_end_ms = max(t_start_ms + 100, t_end_ms)
-        timeline_subtitles.append({
-            "id": index,
-            "start_ms": t_start_ms,
-            "end_ms": sub_end_ms,
-            "text": text,
-            "clip_id": index,
-        })
+        subtitle = _subtitle_entry(index, seg, index)
+        timeline_subtitles.append(subtitle)
         srt_entries.append({
-            "start": round(t_start_ms / 1000.0, 3),
-            "end": round(sub_end_ms / 1000.0, 3),
+            "start": round(subtitle["start_ms"] / 1000.0, 3),
+            "end": round(subtitle["end_ms"] / 1000.0, 3),
             "text": text,
         })
 
