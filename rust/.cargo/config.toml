@@ -1,0 +1,3 @@
+# Dữ liệu build nằm ở ổ E theo luật lưu trữ của máy.
+[build]
+target-dir = "E:/dubbing-extractor/rust-target"
