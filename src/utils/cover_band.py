@@ -86,6 +86,8 @@ def cover_settings_from_meta(meta) -> dict:
         "top_box_pct": top_box,
         "top_box_text": text if isinstance(text, str) else "",
         "logo_boxes": _logo_boxes(meta.get("logo_boxes")),
+        "logo_ai": meta.get("logo_ai") is True,
+        "moving_logo": meta.get("moving_logo") is True,
     }
 
 

@@ -59,6 +59,8 @@ def build_options(values: dict[str, Any]) -> dict[str, Any]:
         "top_box_pct": top_box_from_values(values),
         "top_box_text": values.get("top_box_text", ""),
         "auto_logo_cover": bool(values.get("auto_logo_cover", True)),
+        "logo_ai_inpaint": bool(values.get("logo_ai_inpaint", True)),
+        "logo_remove_ai_label": bool(values.get("logo_remove_ai_label", False)),
         "burn_sub": values["burn_sub"], "enable_dub": values["enable_dub"],
         "stop_after_translate": should_stop_for_review(values["enable_dub"], values.get("review_before_dub", False)),
         "isolate_vocals": bool(values.get("isolate_vocals", True)),
@@ -392,7 +394,7 @@ class StudioWindow(QMainWindow):
         )]
         signals += [w.toggled for w in (
             self.burn, self.isolate_vocals, self.dub, self.review_before_dub, self.ai_enabled, self.allow_google,
-            self.top_box_check, self.auto_logo_check, self.vs_autostart, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
+            self.top_box_check, self.auto_logo_check, self.logo_ai_check, self.ai_label_check, self.vs_autostart, editor.snap_chk, editor.ripple_chk, editor.show_sub_chk,
         )]
         signals += [w.currentIndexChanged for w in (self.model, self.cover, self.sub_source)]
         signals += [w.textChanged for w in (self.source, self.ai_base_url, self.ai_model, self.ai_api_key, self.voice_text, self.top_box_text)]
@@ -442,6 +444,8 @@ class StudioWindow(QMainWindow):
         }
         values.update(self._top_box_values())
         values["auto_logo_cover"] = self.auto_logo_check.isChecked()
+        values["logo_ai_inpaint"] = self.logo_ai_check.isChecked()
+        values["logo_remove_ai_label"] = self.ai_label_check.isChecked()
         self.config.update(values)
         save_app_config(values)
 
@@ -842,9 +846,25 @@ class StudioWindow(QMainWindow):
 
         self.auto_logo_check = QCheckBox("Tự dò và che logo/watermark ở góc video")
         self.auto_logo_check.setToolTip(
-            "Trước khi che sub, app dò logo/watermark đứng yên ở 4 góc video và xoá mờ (delogo) suốt video.\n"
+            "Trước khi che sub, app dò logo/watermark đứng yên ở 4 góc video và xoá suốt video.\n"
             "Kết quả ghi trong Nhật ký; nếu sót logo thì bật thêm ô đen bên dưới.")
         self.auto_logo_check.setChecked(bool(self.config.get("auto_logo_cover", True)))
+        self.logo_ai_check = QCheckBox("Xoá logo bằng AI (đẹp hơn, chậm hơn)")
+        self.logo_ai_check.setToolTip(
+            "AI vẽ lại phần nền sau logo thay vì làm nhoè, xoá cả tên kênh mờ trôi quanh khung hình.\n"
+            "Chạy lúc xuất video, phim 2 tiếng có thể thêm hơn 1 giờ cho mỗi logo.\n"
+            "Chỉ dùng cho video của bạn hoặc đã được chủ kênh đồng ý.\n"
+            "Tắt đi thì dùng cách làm nhoè cũ (nhanh). Máy không chạy được AI thì app tự dùng cách cũ.")
+        self.logo_ai_check.setChecked(bool(self.config.get("logo_ai_inpaint", True)))
+        self.logo_ai_check.setEnabled(self.auto_logo_check.isChecked())
+        self.auto_logo_check.toggled.connect(self.logo_ai_check.setEnabled)
+        self.ai_label_check = QCheckBox("Xoá cả nhãn \"nội dung AI\" ở góc video")
+        self.ai_label_check.setToolTip(
+            "Mặc định app chừa lại dòng công bố nội dung AI/hư cấu của phim gốc.\n"
+            "Nếu xoá, hãy bật khai báo nội dung tổng hợp/đã chỉnh sửa khi đăng YouTube, TikTok.")
+        self.ai_label_check.setChecked(bool(self.config.get("logo_remove_ai_label", False)))
+        self.ai_label_check.setEnabled(self.auto_logo_check.isChecked())
+        self.auto_logo_check.toggled.connect(self.ai_label_check.setEnabled)
         self.top_box_check = QCheckBox("Bôi đen mép trên (che logo)")
         self.top_box_check.setToolTip(
             "Tô đen một ô sát mép trên suốt cả video. Thu hẹp 'Rộng' và tăng 'Cách trái' để chỉ che góc có logo.\n"
@@ -870,6 +890,8 @@ class StudioWindow(QMainWindow):
         self.top_box_check.toggled.connect(
             lambda on: [widget.setEnabled(on) for widget in (*top_spins, self.top_box_text)])
         layout.addWidget(self.auto_logo_check)
+        layout.addWidget(self.logo_ai_check)
+        layout.addWidget(self.ai_label_check)
         layout.addWidget(self.top_box_check)
         layout.addLayout(top_form)
         self.open_preview_button = QPushButton("Xem vùng che")
@@ -1086,6 +1108,8 @@ class StudioWindow(QMainWindow):
         }
         values.update(self._top_box_values())
         values["auto_logo_cover"] = self.auto_logo_check.isChecked()
+        values["logo_ai_inpaint"] = self.logo_ai_check.isChecked()
+        values["logo_remove_ai_label"] = self.ai_label_check.isChecked()
         return values
 
     def _publish_live_options(self) -> None:

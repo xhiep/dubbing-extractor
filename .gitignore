@@ -44,3 +44,6 @@ bin/
 
 # Thu muc cong cu cai rieng tren may (vd. ProPainter cu), khong commit
 tools/
+
+# Model AI (dữ liệu ở ổ E)
+models/

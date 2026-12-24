@@ -10,6 +10,7 @@ Hộp trả về theo tỉ lệ khung (0..1) để dùng được cho mọi đ�
 from __future__ import annotations
 
 import logging
+import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -36,6 +37,10 @@ _PAD = 0.012                   # nới hộp ra một chút để che hết vi�
 # Vùng giữa khung mà cũng "tĩnh + có cạnh" nhiều thế này thì cả video gần như đứng yên (ảnh tĩnh,
 # slide): không phân biệt được logo với nội dung, nên không che gì.
 _STATIC_CENTER_MAX = 0.15
+
+# Nhãn công bố nội dung AI / hư cấu ("AI虚构剧情，角色均为成年人", "内容由AI生成"): báo cho người xem, không phải logo.
+_DISCLOSURE = re.compile(r"虚构|成年|请勿模仿|人工智能|AI\s*(?:生成|合成|制作|创作|辅助)", re.IGNORECASE)
+_GROW_STEP = 8  # nới hộp qua khoảng hở giữa hai chữ (pixel khung phân tích)
 
 LogoBox = tuple[float, float, float, float]  # (x, y, w, h) theo tỉ lệ khung
 
@@ -131,11 +136,55 @@ def boxes_from_mask(mask: np.ndarray, exclude_rows: Optional[tuple[float, float]
     return boxes
 
 
+def grow_boxes(boxes: Sequence[LogoBox], frames: np.ndarray) -> list[LogoBox]:
+    """Nới hộp sang hai bên cho đủ dòng chữ: chữ mảnh ở đầu/cuối logo hay bị lọt khỏi lưới dò."""
+    import cv2
+
+    _count, h, w = frames.shape
+    diff = np.stack([f - cv2.blur(f, (21, 21)) for f in frames.astype(np.float32)])
+    steady = ((diff > 10).mean(axis=0) >= 0.75) | ((diff < -10).mean(axis=0) >= 0.75)
+    grown: list[LogoBox] = []
+    for x, y, bw, bh in boxes:
+        left, right = int(x * w), int(round((x + bw) * w))
+        text = steady[int(y * h):int(round((y + bh) * h))].sum(axis=0) >= 2
+        x0, x1 = left, right
+        while (near := np.flatnonzero(text[max(0, x0 - _GROW_STEP):x0])).size:
+            x0 = max(0, x0 - _GROW_STEP) + int(near[0])
+        while (near := np.flatnonzero(text[x1:x1 + _GROW_STEP])).size:
+            x1 += int(near[-1]) + 1
+        fx0 = max(0.0, x0 / w - _PAD) if x0 < left else x
+        fx1 = min(1.0, x1 / w + _PAD) if x1 > right else x + bw
+        grown.append(tuple(float(round(v, 4)) for v in (fx0, y, fx1 - fx0, bh)))
+    return grown
+
+
+def is_disclosure_text(texts: Sequence[str]) -> bool:
+    """Chữ đọc được trong hộp là nhãn công bố nội dung AI/hư cấu chứ không phải logo."""
+    return bool(_DISCLOSURE.search("".join(texts)))
+
+
+def _is_disclosure(video: Path, box: LogoBox, dims: tuple[int, int], duration: float) -> bool:
+    """Đọc chữ trong hộp ở vài khung; không đọc được (thiếu OCR) thì coi là logo như trước."""
+    x, y, w, h = logo_boxes_to_pixels([box], *dims)[0]
+    try:
+        from ..transcription.subtitle_ocr import _default_engine
+        engine = _default_engine(4)
+        texts: list[str] = []
+        for frame in _sample_frames(video, 4, *dims, duration):
+            result = engine(np.repeat(frame[y:y + h, x:x + w, None], 3, axis=2))[0]
+            texts += [str(item[1]) for item in result or []]
+    except Exception as exc:  # OCR chỉ để tránh xoá nhầm nhãn, lỗi thì không chặn việc dò logo
+        logger.warning("Logo text check failed: %s", exc)
+        return False
+    return is_disclosure_text(texts)
+
+
 def detect_logo_boxes(
     video: Path,
     exclude_rows: Optional[tuple[float, float]] = None,
     log_cb: Optional[Callable[[str], None]] = None,
     sample_count: int = _SAMPLE_COUNT,
+    keep_disclosure: bool = True,
 ) -> list[LogoBox]:
     """Dò logo đứng yên ở bốn góc video.
 
@@ -144,6 +193,7 @@ def detect_logo_boxes(
         exclude_rows: (trên, dưới) theo tỉ lệ chiều cao, vùng bỏ qua (dải che sub gốc)
         log_cb: Callback ghi log
         sample_count: Số khung lấy mẫu
+        keep_disclosure: Chừa lại nhãn công bố nội dung AI/hư cấu, không coi là logo
 
     Returns:
         Danh sách hộp ``(x, y, w, h)`` theo tỉ lệ khung; rỗng nếu không thấy logo.
@@ -152,12 +202,19 @@ def detect_logo_boxes(
     src_w, src_h = get_dims(video)
     width = _ANALYSIS_WIDTH
     height = max(2, int(round(src_h * width / max(1, src_w) / 2)) * 2)
-    frames = _sample_frames(video, sample_count, width, height, probe_duration(video))
+    duration = probe_duration(video)
+    frames = _sample_frames(video, sample_count, width, height, duration)
     if len(frames) < 5:
         if log_cb:
             log_cb("⚠  Không đọc đủ khung hình để dò logo; bỏ qua bước che logo.")
         return []
-    boxes = boxes_from_mask(static_edge_mask(frames), exclude_rows)
+    boxes = []
+    for box in grow_boxes(boxes_from_mask(static_edge_mask(frames), exclude_rows), frames):
+        if keep_disclosure and _is_disclosure(video, box, (src_w, src_h), duration):
+            if log_cb:
+                log_cb("->  Giữ nguyên nhãn công bố nội dung AI/hư cấu ở góc video (không phải logo).")
+        else:
+            boxes.append(box)
     if log_cb:
         if boxes:
             desc = ", ".join(f"x={b[0]:.0%} y={b[1]:.0%} rộng={b[2]:.0%} cao={b[3]:.0%}" for b in boxes)

@@ -21,6 +21,7 @@ from ..utils.render_preview import keep_original_video, ORIGINAL_STEM
 from .transcription.combined import recognize
 from ..utils.cover_band import DEFAULT_BAND_BOTTOM_PCT, DEFAULT_BAND_HEIGHT_PCT, band_from_percent, top_box_from_percent
 from .video_processing.logo_detector import detect_logo_boxes, logo_boxes_to_pixels
+from .video_processing.moving_logo import find_moving_logo
 from .transcription.translation_review import write_review_report
 from .video_processing.subtitle_burner import burn_subtitle
 from .tts.audio_dubber import render_dubbed_outputs
@@ -47,7 +48,7 @@ LIVE_STAGE_KEYS = {
     "translate": ("subtitle_offset_sec", "subtitle_timing_scale", "video_speed"),
     "review": ("stop_after_translate",),
     "cover": ("cover_mode", "blur_power", "band_bottom_pct", "band_height_pct", "top_box_pct", "top_box_text",
-              "auto_logo_cover",
+              "auto_logo_cover", "logo_ai_inpaint", "logo_remove_ai_label",
               "burn_sub", "enable_dub", "srt_max_chars_per_line", "subtitle_font_scale", "subtitle_font_size",
               "subtitle_margin_px"),
     "dub": ("dub_preset_voice",),
@@ -405,6 +406,8 @@ def step4_cover(
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
     logo_boxes: Optional[list] = None,
+    logo_ai: bool = False,
+    moving_logo: bool = False,
 ) -> Dict[str, Any]:
     """Cover original subtitles and render clean video.
 
@@ -423,6 +426,8 @@ def step4_cover(
         top_box_pct: (left%, width%, height%) black box at the top edge, or None
         top_box_text: Text drawn on that box; blank for a plain box
         logo_boxes: Logo boxes (x, y, w, h) as fractions of the frame, removed with delogo
+        logo_ai: Repaint logos with LaMa instead of delogo
+        moving_logo: The film has a faint channel name drifting around; repaint it too (needs logo_ai)
 
     Returns:
         Dictionary containing:
@@ -458,6 +463,7 @@ def step4_cover(
         top_box=top_box,
         top_box_text=top_box_text,
         logo_boxes=logo_boxes_to_pixels(logo_boxes or [], w, h),
+        logo_ai=logo_ai, moving_logo=moving_logo,
     )
     keep_original_video(raw_video_path, out_dir_path)
 
@@ -537,6 +543,8 @@ def step5_export(
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
     logo_boxes: Optional[list] = None,
+    logo_ai: bool = False,
+    moving_logo: bool = False,
 ) -> Optional[str]:
     """Export SRT subtitle file, script, bilingual reference, and render metadata.
 
@@ -565,6 +573,8 @@ def step5_export(
         top_box_pct: (left%, width%, height%) black box at the top edge, or None
         top_box_text: Text drawn on that box; blank for a plain box
         logo_boxes: Logo boxes (x, y, w, h) as fractions of the frame, covered at export
+        logo_ai: Repaint logos with LaMa at export
+        moving_logo: The film has a drifting channel name to repaint at export
 
     Returns:
         Path to SRT file if successful, None if no segments to export
@@ -608,6 +618,8 @@ def step5_export(
                 "top_box_pct": None if top_box_pct is None else list(top_box_pct),
                 "top_box_text": top_box_text,
                 "logo_boxes": [list(box) for box in (logo_boxes or [])],
+                "logo_ai": logo_ai,
+                "moving_logo": moving_logo,
                 # True: video nền chưa che, bước Xuất của tab Biên tập phải che.
                 "cover_at_export": cover_meta.get("cover_at_export") is True,
             },
@@ -793,6 +805,18 @@ def _log_translation_review(segs_vi: list, out_dir: str, _log: Callable[[str], N
         _log(f"   ... và {len(issues) - 10} vấn đề khác trong {report.name}")
 
 
+def _has_moving_logo(raw_video: str, enabled: bool, log_cb: Optional[Callable[[str], None]] = None) -> bool:
+    """Phim có dòng chữ mờ trôi quanh khung hình không; lỗi dò không chặn cả pipeline."""
+    if not enabled:
+        return False
+    try:
+        return bool(find_moving_logo(Path(raw_video), log_cb)[1])
+    except Exception as exc:  # OCR/ffmpeg đủ loại lỗi, bước này chỉ là phần thêm
+        logger.warning("Moving logo detection failed: %s", exc)
+        _make_log(log_cb)(f"⚠  Không dò được chữ trôi ({exc}); hãy tự xem video.")
+        return False
+
+
 def _find_logos(
     raw_video: str,
     enabled: bool,
@@ -800,6 +824,7 @@ def _find_logos(
     band_bottom_pct: float,
     band_height_pct: float,
     log_cb: Optional[Callable[[str], None]] = None,
+    keep_disclosure: bool = True,
 ) -> list:
     """Dò logo/watermark cố định ở góc video (luật: có logo thì phải che).
 
@@ -816,7 +841,8 @@ def _find_logos(
         if cover_mode != "none" and h:
             top_y, bottom_y = band_from_percent(h, band_bottom_pct, band_height_pct)
             exclude = (top_y / h, bottom_y / h)
-        return [list(box) for box in detect_logo_boxes(Path(raw_video), exclude_rows=exclude, log_cb=log_cb)]
+        return [list(box) for box in detect_logo_boxes(Path(raw_video), exclude_rows=exclude, log_cb=log_cb,
+                                                           keep_disclosure=keep_disclosure)]
     except (OSError, RuntimeError, ValueError) as exc:
         logger.warning("Logo detection failed: %s", exc)
         _log(f"⚠  Không dò được logo ({exc}); hãy tự xem video và bật ô che logo nếu cần.")
@@ -854,6 +880,8 @@ def process_video(
     top_box_pct: Optional[tuple] = None,
     top_box_text: str = "",
     auto_logo_cover: bool = True,
+    logo_ai_inpaint: bool = True,
+    logo_remove_ai_label: bool = False,
     partial_cb: Optional[Callable[[Path, int, int], None]] = None,
     options_cb: Optional[Callable[[str], dict]] = None,
     preview_cb: Optional[Callable[[Path], None]] = None,
@@ -993,13 +1021,17 @@ def process_video(
             top_box_pct = live.get("top_box_pct", top_box_pct)
             top_box_text = live.get("top_box_text", top_box_text)
             auto_logo_cover = live.get("auto_logo_cover", auto_logo_cover)
+            logo_ai_inpaint = live.get("logo_ai_inpaint", logo_ai_inpaint)
+            logo_remove_ai_label = live.get("logo_remove_ai_label", logo_remove_ai_label)
             burn_sub = live.get("burn_sub", burn_sub)
             enable_dub = live.get("enable_dub", enable_dub)
             srt_max_chars_per_line = live.get("srt_max_chars_per_line", srt_max_chars_per_line)
             subtitle_font_scale = live.get("subtitle_font_scale", subtitle_font_scale)
             subtitle_font_size = live.get("subtitle_font_size", subtitle_font_size)
             subtitle_margin_px = live.get("subtitle_margin_px", subtitle_margin_px)
-            logo_boxes = _find_logos(raw_video, auto_logo_cover, cover_mode, band_bottom_pct, band_height_pct, log_cb)
+            logo_boxes = _find_logos(raw_video, auto_logo_cover, cover_mode, band_bottom_pct, band_height_pct, log_cb,
+                                     keep_disclosure=not logo_remove_ai_label)
+            moving_logo = _has_moving_logo(raw_video, auto_logo_cover and logo_ai_inpaint, log_cb)
             if enable_dub:
                 result4 = step4_defer_cover(
                     raw_video, out_dir, cover_mode,
@@ -1012,7 +1044,7 @@ def process_video(
                     blur_power=blur_power, video_speed=video_speed, log_cb=log_cb,
                     band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
                     top_box_pct=top_box_pct, top_box_text=top_box_text,
-                    logo_boxes=logo_boxes,
+                    logo_boxes=logo_boxes, logo_ai=logo_ai_inpaint, moving_logo=moving_logo,
                 )
             final_video, cover_meta = result4["final_video"], result4["cover_meta"]
             # U11: điểm khoá — chỉnh sửa phụ đề ở tab Biên tập đi vào segs_vi trước khi xuất SRT và lồng tiếng.
@@ -1026,7 +1058,7 @@ def process_video(
                 video_speed=video_speed, cover_mode=cover_mode, log_cb=log_cb,
                 band_bottom_pct=band_bottom_pct, band_height_pct=band_height_pct,
                 top_box_pct=top_box_pct, top_box_text=top_box_text,
-                logo_boxes=logo_boxes,
+                logo_boxes=logo_boxes, logo_ai=logo_ai_inpaint, moving_logo=moving_logo,
             )
             state.update(segs_vi=segs_vi, final_video=final_video, cover_meta=cover_meta, srt_path=srt_path, current_step=4)
             _save_checkpoint(source_input, state)

@@ -8,6 +8,8 @@ from typing import Optional, Callable, Tuple, List, Dict, Any, Sequence
 logger = logging.getLogger(__name__)
 
 from .ffmpeg_wrapper import ffmpeg_cmd
+from .logo_inpaint import LogoPatch, make_logo_patches
+from .moving_logo import make_moving_patch
 from ...utils.top_box_text import render_top_box_text
 
 def _has_nvenc() -> bool:
@@ -74,17 +76,24 @@ def build_cover_chains(
     top_box: Optional[Tuple[int, int, int, int]],
     has_text_image: bool,
     logo_boxes: Sequence[Tuple[int, int, int, int]] = (),
+    logo_patches: Sequence[LogoPatch] = (),
 ) -> Tuple[List[str], str]:
     """Các đoạn filter_complex che sub gốc / ô đen, dùng chung cho video xuất và 'Khung thật'.
 
     ``band`` đã qua :func:`clamp_band`; ảnh chữ trên ô đen (nếu có) là input số 1.
     ``logo_boxes`` là các hộp pixel ``(x, y, w, h)`` (không chạm mép khung) xoá bằng ``delogo``.
+    ``logo_patches`` là miếng vá AI đã xoá logo, là các input đứng sau ảnh chữ (hộp đã vá thì không đưa vào ``logo_boxes``).
     Trả ``(các đoạn, nhãn đầu ra)``; không có gì để che thì ``([], "[0:v]")``.
     """
     chains: List[str] = []
     current = "[0:v]"
     # Xoá logo trước, để dải che sub gốc luôn là lớp cuối (delogo nội suy từ viền, không được làm sáng dải che).
-    for index, (x, y, box_w, box_h) in enumerate(logo_boxes or ()):
+    for index, patch in enumerate(logo_patches):
+        source = index + (2 if has_text_image else 1)
+        chains.append(f"[{source}:v]setpts=PTS-{patch.half_frame:.6f}/TB[vpatch{index}]")
+        chains.append(f"{current}[vpatch{index}]overlay={patch.x}:{patch.y}[vlogo{index}]")
+        current = f"[vlogo{index}]"
+    for index, (x, y, box_w, box_h) in enumerate(logo_boxes or (), len(logo_patches)):
         chains.append(f"{current}delogo=x={x}:y={y}:w={box_w}:h={box_h}[vlogo{index}]")
         current = f"[vlogo{index}]"
     if mode != "none" and band is not None:
@@ -182,6 +191,8 @@ def render_clean_video(
     top_box: Optional[Tuple[int, int, int, int]] = None,
     top_box_text: str = "",
     logo_boxes: Sequence[Tuple[int, int, int, int]] = (),
+    logo_ai: bool = False,
+    moving_logo: bool = False,
 ) -> Dict[str, Any]:
     """Render video with subtitle covering.
     
@@ -193,6 +204,8 @@ def render_clean_video(
         top_box: (x, y, w, h) painted black for the whole video (logo cover), or None
         top_box_text: Call-to-action drawn on top_box; blank for a plain box
         logo_boxes: Pixel boxes (x, y, w, h) of logos/watermarks removed with ``delogo``
+        logo_ai: Repaint the logos with LaMa instead; falls back to ``delogo`` when it cannot run
+        moving_logo: Also repaint a faint channel name drifting around the frame (needs ``logo_ai``)
         log_cb: Logging callback
     
     Returns:
@@ -219,7 +232,8 @@ def render_clean_video(
 
     speed = max(0.25, min(4.0, float(video_speed or 1.0)))
     logo_boxes = list(logo_boxes or ())
-    nothing_else = top_box is None and not logo_boxes
+    moving_logo = moving_logo and logo_ai
+    nothing_else = top_box is None and not logo_boxes and not moving_logo
 
     if mode == "none" and nothing_else and abs(speed - 1.0) <= 0.001:
         _log(f"->  {w}x{h} ({orient}) | Giu nguyen sub goc, khong che.")
@@ -256,6 +270,25 @@ def render_clean_video(
         meta["logo_boxes"] = [list(box) for box in logo_boxes]
         _log(f"->  Che {len(logo_boxes)} logo/watermark: " + ", ".join(f"x={b[0]} y={b[1]} {b[2]}x{b[3]}" for b in logo_boxes))
 
+    logo_patches: list[LogoPatch] = []
+    delogo_boxes = logo_boxes
+    if logo_boxes and logo_ai:
+        try:
+            logo_patches = make_logo_patches(src, logo_boxes, dst.parent, log_cb)
+            delogo_boxes = []
+        except (RuntimeError, OSError) as e:
+            _log(f"⚠  Khong xoa logo bang AI duoc ({str(e)[:200]}); dung delogo thay the.")
+        meta["logo_ai"] = bool(logo_patches)
+    if moving_logo:
+        try:
+            moving_patch = make_moving_patch(src, dst.parent, log_cb, logo_patches)
+            if moving_patch is not None:
+                logo_patches.append(moving_patch)
+            meta["logo_ai"] = meta.get("logo_ai", True)
+        except (RuntimeError, OSError) as e:
+            _log(f"⚠  Khong xoa duoc chu troi ({str(e)[:200]}); chu nay con trong video.")
+            meta["logo_ai"] = False
+
     text_image = None
     if top_box is not None and top_box_text.strip():
         text_image = render_top_box_text(top_box_text, top_box[2], top_box[3], dst.parent / "_top_box_text.png")
@@ -274,7 +307,7 @@ def render_clean_video(
         sped_up = abs(speed - 1.0) > 0.001
         chains, current = build_cover_chains(
             effective_mode, (top_y, bottom_y), power, top_box, text_image is not None,
-            logo_boxes=logo_boxes,
+            logo_boxes=delogo_boxes, logo_patches=logo_patches,
         )
         if sped_up:
             chains.append(f"{current}setpts=PTS/{speed:.6f}[vout];[0:a]{_atempo_chain(speed)}[aout]")
@@ -284,6 +317,7 @@ def render_clean_video(
             ffmpeg_cmd(), "-y",
             "-i", str(src),
             *(["-i", str(text_image)] if text_image is not None else []),
+            *(arg for patch in logo_patches for arg in ("-i", str(patch.path))),
             "-filter_complex", filter_complex,
             "-map", output_label,
             "-map", "[aout]" if sped_up else "0:a?",

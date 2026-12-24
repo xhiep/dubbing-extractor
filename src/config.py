@@ -63,6 +63,8 @@ APP_CONFIG_DEFAULTS = {
     "cover_band_bottom_pct": 5.0,
     "cover_band_height_pct": 14.0,
     "auto_logo_cover": True,
+    "logo_ai_inpaint": True,
+    "logo_remove_ai_label": False,
     "top_box_enabled": False,
     "top_box_left_pct": 0.0,
     "top_box_width_pct": 100.0,

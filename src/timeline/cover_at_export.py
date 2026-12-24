@@ -40,6 +40,7 @@ def logo_geometry(settings: dict, width: int, height: int) -> list[tuple[int, in
 
 def _cache_key(video: Path, dims: tuple[int, int], settings: dict, band, top_box, logos=()) -> dict:
     stat = video.stat()
+    moving = settings["moving_logo"] and settings["logo_ai"]
     return {
         "version": _CACHE_VERSION,
         "src": str(video.resolve()),
@@ -53,6 +54,8 @@ def _cache_key(video: Path, dims: tuple[int, int], settings: dict, band, top_box
         "top_box": list(top_box) if top_box is not None else None,
         "top_box_text": settings["top_box_text"],
         "logo_boxes": [list(box) for box in logos],
+        **({"logo_ai": True} if settings["logo_ai"] and (logos or moving) else {}),
+        **({"moving_logo": True} if moving else {}),
     }
 
 
@@ -87,7 +90,7 @@ def ensure_covered_video(
     width, height = dims(video_path)
     mode, band, top_box = cover_geometry(settings, width, height)
     logos = logo_geometry(settings, width, height)
-    if band is None and top_box is None and not logos:
+    if band is None and top_box is None and not logos and not (settings["moving_logo"] and settings["logo_ai"]):
         return video_path
 
     covered, cache_file, part = out_dir / COVERED_NAME, out_dir / CACHE_NAME, out_dir / _PART_NAME
@@ -103,11 +106,11 @@ def ensure_covered_video(
     if log_cb:
         log_cb("Che sub gốc lúc xuất (video nền chưa che)…")
     try:
-        render(
+        rendered = render(
             video_path, part, mode, band, log_cb,
             blur_power=settings["blur_power"], video_speed=1.0,
             top_box=top_box, top_box_text=settings["top_box_text"],
-            logo_boxes=logos,
+            logo_boxes=logos, logo_ai=settings["logo_ai"], moving_logo=settings["moving_logo"],
         )
         if not part.exists() or part.stat().st_size == 0:
             raise RuntimeError("Che sub gốc lúc xuất không tạo ra video.")
@@ -116,5 +119,8 @@ def ensure_covered_video(
         part.unlink(missing_ok=True)
         covered.unlink(missing_ok=True)
         raise
+    # AI lỗi nên phải dùng delogo: không ghi khoá, để lần xuất sau thử lại AI.
+    if key.get("logo_ai") and not (rendered or {}).get("logo_ai"):
+        return covered
     cache_file.write_text(json.dumps(key, ensure_ascii=False), encoding="utf-8")
     return covered
