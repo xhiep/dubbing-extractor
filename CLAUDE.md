@@ -17,7 +17,7 @@ Chỉ dùng Rust (người dùng đặt 25/12/2026). App Python đã gỡ, còn 
 
 ## Lưu ý
 - Comment tiếng Việt OK, tên biến/hàm tiếng Anh.
-- Không sửa trực tiếp `config.json`, `cookies.txt`, `bin/`, `output/`; `venv/` và `.cache/` còn phiên Ví Mỏng dùng, chưa xoá.
+- Không sửa trực tiếp `config.json`, `cookies.txt`, `bin/`, `output/`.
 - Không dùng Google Dịch.
 - VoiceStudio là chương trình ngoài, tự mang Python của nó.
 - Mirror Bilibili trả 403 khi xin cả file không có `Range`; tải từng mảnh 10 MiB thì được.

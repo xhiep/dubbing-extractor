@@ -27,7 +27,8 @@ fn record() -> Option<Value> {
 /// Địa chỉ trong cài đặt; VoiceStudio đang chạy ở cổng khác thì dùng cổng thật.
 pub fn base(c: &Config) -> String {
     let b = c.s("dub_remote_api_base").to_string();
-    match record().and_then(|r| r["url"].as_str().map(String::from)) { Some(u) if u != b && local(&b) && state(&b) != State::Online && state(&u) == State::Online => u, _ => if b.is_empty() { BASE.into() } else { b } }
+    match record().and_then(|r| r["url"].as_str().map(String::from)) { Some(u) if u != b && local(&b) && state(&b) != State::Online && state(&u) == State::Online => u, // chưa chạy thì nó sẽ mở ở cổng mặc định, không phải cổng cũ ghi trong cài đặt
+        _ => if b.is_empty() || (local(&b) && state(&b) == State::Offline) { BASE.into() } else { b } }
 }
 /// Bản Python chỉ lồng tiếng qua cổng 3900; giữ y để giọng đã tạo vẫn dùng lại được.
 pub fn dub_base(b: &str) -> &str { if b.contains("3900") { b } else { BASE } }
