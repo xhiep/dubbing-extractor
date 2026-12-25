@@ -1,14 +1,10 @@
-//! Chạy cùng đầu vào qua bản Python (`tests/goc.py`) và bản Rust rồi so kết quả từng giá trị.
+//! So bản Rust với kết quả bản Python đã ghi lại trong `goc.json` (app Python đã bỏ, không sinh lại được).
 use dub_core::{edit, model::Project, review};
 use serde_json::{json, Value};
-use std::process::Command;
 
 #[test]
 fn khop_ban_python() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = Command::new(root.join("venv/Scripts/python.exe")).arg("rust/core/tests/goc.py").current_dir(&root).env("PYTHONUTF8", "1").output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let cases: Vec<Value> = serde_json::from_slice(&out.stdout).unwrap();
+    let cases: Vec<Value> = serde_json::from_str(include_str!("goc.json")).unwrap();
     let mut n = std::collections::BTreeMap::new();
     for c in &cases {
         let (f, a, want) = (c["f"].as_str().unwrap(), &c["a"], &c["r"]);

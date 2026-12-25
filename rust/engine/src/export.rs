@@ -57,24 +57,25 @@ fn fit(c: &Clip, dir: &Path) -> R<(PathBuf, f64)> {
 pub struct Mix { pub source: f64, pub music: f64, pub dub: f64, pub duck: bool }
 /// Ghép giọng lồng với giọng gốc + nhạc đã tách (hoặc tiếng gốc của video khi chưa tách).
 pub fn mux(video: &Path, track: &Path, out: &Path, vocals: Option<&Path>, music: Option<&Path>, m: &Mix, total: f64) -> R<()> {
-    let (src, mus, dub) = (m.source.clamp(0.0, 1.0), m.music.clamp(0.0, 4.0), m.dub.max(0.0)); let end = format!("apad,atrim=0:{:.6}[aout]", total.max(0.1));
+    let (src, mus, dub) = (m.source.clamp(0.0, 1.0), m.music.clamp(0.0, 4.0), m.dub.max(0.0)); let wide = "[1:a]pan=stereo|c0=c0|c1=c0,aresample=48000[dub48];"; let end = format!("apad,atrim=0:{:.6}[aout]", total.max(0.1));
+    // giọng lồng là 24 kHz một kênh; amix lấy theo đầu vào thứ nhất nên phải nâng trước, nếu không nhạc bị hạ theo
     let mut c = ffmpeg(); c.arg("-y").arg("-i").arg(video).arg("-i").arg(track); let f;
     if vocals.is_none() && music.is_none() && av(video).2 {
         let vol = |v: f64| if (v - 1.0).abs() < 0.001 { "anull".to_string() } else { format!("volume={v:.3}") };
-        f = if m.duck && src > 0.0 { format!("[0:a]volume={src:.3}[orig];[1:a]volume={dub:.3},asplit=2[dub_sc][dub_mix];[orig][dub_sc]sidechaincompress=threshold=0.02:ratio=6:attack=40:release=250[ducked];[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{end}") }
-            else { format!("[0:a]{}[orig];[1:a]{}[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]", vol(src), vol(dub)) };
+        f = if m.duck && src > 0.0 { format!("[0:a]volume={src:.3}[orig];[dub48]volume={dub:.3},asplit=2[dub_sc][dub_mix];[orig][dub_sc]sidechaincompress=threshold=0.02:ratio=6:attack=40:release=250[ducked];[ducked][dub_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,{end}") }
+            else { format!("[0:a]{}[orig];[dub48]{}[dub];[orig][dub]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[aout]", vol(src), vol(dub)) };
     } else {
         // (tệp, âm lượng, ngưỡng nén khi có giọng lồng)
         let stems: Vec<_> = [(vocals, src, "threshold=0.02:ratio=6:attack=40:release=250"), (music, mus, "threshold=0.03:ratio=2.2:attack=60:release=300")].into_iter().filter_map(|(p, v, s)| p.filter(|_| v > 0.0).map(|p| (p, v, s))).collect();
-        if stems.is_empty() { f = format!("[1:a]volume={dub:.3},{end}"); }
+        if stems.is_empty() { f = format!("[dub48]volume={dub:.3},{end}"); }
         else {
-            let mut v = vec![if m.duck { format!("[1:a]volume={dub:.3},asplit={}[dub_mix]{}", stems.len() + 1, (0..stems.len()).map(|i| format!("[sc{i}]")).collect::<String>()) } else { format!("[1:a]volume={dub:.3}[dub_mix]") }]; let mut labels = "[dub_mix]".to_string();
+            let mut v = vec![if m.duck { format!("[dub48]volume={dub:.3},asplit={}[dub_mix]{}", stems.len() + 1, (0..stems.len()).map(|i| format!("[sc{i}]")).collect::<String>()) } else { format!("[dub48]volume={dub:.3}[dub_mix]") }]; let mut labels = "[dub_mix]".to_string();
             for (i, (p, vol, comp)) in stems.iter().enumerate() { c.arg("-i").arg(p); v.push(if m.duck { format!("[{}:a]volume={vol:.3}[r{i}];[r{i}][sc{i}]sidechaincompress={comp}[o{i}]", i + 2) } else { format!("[{}:a]volume={vol:.3}[o{i}]", i + 2) }); labels += &format!("[o{i}]"); }
             // chặn rè khi nhạc và giọng cộng lại vượt 0 dBFS
             v.push(format!("{labels}amix=inputs={}:duration=first:dropout_transition=0:normalize=0,alimiter=limit=0.95:attack=5:release=50:level=disabled,{end}", stems.len() + 1)); f = v.join(";");
         }
     }
-    c.args(["-filter_complex", &f, "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy"]).args(AAC).arg(out); run(c, "FFmpeg lỗi khi trộn tiếng").map(|_| ())
+    c.args(["-filter_complex", &format!("{wide}{f}"), "-map", "0:v:0", "-map", "[aout]", "-c:v", "copy"]).args(AAC).arg(out); run(c, "FFmpeg lỗi khi trộn tiếng").map(|_| ())
 }
 
 pub struct SubStyle { pub scale: f64, pub size: i64, pub margin: i64 }
@@ -145,5 +146,6 @@ pub fn export(dir: &Path, burn_sub: bool, st: &SubStyle) -> R<PathBuf> {
     }
     let mut last = out.clone();
     if burn_sub && !subs.is_empty() { last = dir.join("video_sub_viet_long_tieng_chinh_sua.mp4"); burn(&out, &srt, &last, meta["subtitle_top_y"].as_i64(), meta["subtitle_bottom_y"].as_i64(), st)?; }
-    check_sheet(&last, check_times(&subs, 6), &dir.join("kiem_tra_khung.jpg")); Ok(last)
+    check_sheet(&last, check_times(&subs, 6), &dir.join("kiem_tra_khung.jpg"));
+    match crate::check::sync(dir) { Ok((s, _)) => log(format!("Kiểm tra khớp tiếng (qa_sync.txt):\n{s}")), Err(e) => log(format!("⚠  Không kiểm tra khớp tiếng được: {e}")) } Ok(last)
 }

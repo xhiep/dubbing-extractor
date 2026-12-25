@@ -71,7 +71,8 @@ fn crop_around(b: Rect, w: i64, h: i64) -> [usize; 4] {
 fn logo_mask(g: &[Buf], w: usize, h: usize, b: Rect, [cx, cy, cw, ch]: [usize; 4]) -> Buf {
     let k = (w as f64 / 1080.0).max(0.5); let size = (30.0 * k) as usize * 2 + 1; let (bx, by, bw, bh) = (b.0 as usize, b.1 as usize, b.2 as usize, b.3 as usize); let inside = |i: usize| { let (x, y) = (i % cw + cx, i / cw + cy); x >= bx && x < bx + bw && y >= by && y < by + bh };
     let diff: Vec<Vec<f32>> = std::thread::scope(|s| g.iter().map(|f| s.spawn(move || { let m = blur(f, w, h, size); (0..cw * ch).map(|i| { let j = (i / cw + cy) * w + i % cw + cx; f[j] as f32 - m[j] }).collect() })).collect::<Vec<_>>().into_iter().filter_map(|t| t.join().ok()).collect());
-    let hot: Buf = (0..cw * ch).map(|i| (inside(i) && median(&mut diff.iter().map(|d| d[i]).collect::<Vec<_>>()).abs() > 14.0) as u8).collect(); let m = dilate(&hot, cw, ch, (6.0 * k) as usize * 2 + 1);
+    // xét cả phim và từng phần ba: nhãn đổi giữa phim thì mỗi nhãn chỉ rõ trong đoạn của nó
+    let strong = |d: &[Vec<f32>], i: usize| median(&mut d.iter().map(|d| d[i]).collect::<Vec<_>>()).abs() > 14.0; let hot: Buf = (0..cw * ch).map(|i| (inside(i) && (strong(&diff, i) || diff.chunks(diff.len().div_ceil(3)).filter(|d| d.len() >= 8).any(|d| strong(d, i)))) as u8).collect(); let m = dilate(&hot, cw, ch, (6.0 * k) as usize * 2 + 1);
     // không tách được nét chữ (logo quá mờ): vẽ lại cả hộp
     let on = (0..cw * ch).filter(|i| inside(*i) && m[*i] > 0).count(); if on as f64 >= 0.05 * (bw * bh) as f64 { m } else { (0..cw * ch).map(|i| inside(i) as u8).collect() }
 }
@@ -100,7 +101,7 @@ fn keep(part: PathBuf, dst: &Path, r: R<()>) -> R<()> { let r = r.and_then(|_| s
 /// Miếng vá đã xoá logo cho từng hộp pixel; dùng lại bản cũ nếu video và hộp không đổi.
 fn logos(v: &Path, boxes: &[Rect], dir: &Path) -> R<Vec<Patch>> {
     let ((w, h), fps, st) = (media::dims(v), rate(v)?, stamp(v)?); let (mut out, mut todo) = (vec![], vec![]);
-    for b in boxes { let c = crop_around(*b, w, h); let p = dir.join(format!("logo_ai_{}.mp4", sha(format!("[1, {st}, [{}, {}, {}, {}]]", b.0, b.1, b.2, b.3)))); if !p.exists() { todo.push((*b, c, p.clone())); } out.push(Patch { path: p, x: c[0] as i64, y: c[1] as i64, half: 0.5 * fps.1 as f64 / fps.0 as f64 }); }
+    for b in boxes { let c = crop_around(*b, w, h); let p = dir.join(format!("logo_ai_{}.mp4", sha(format!("[2, {st}, [{}, {}, {}, {}]]", b.0, b.1, b.2, b.3)))); if !p.exists() { todo.push((*b, c, p.clone())); } out.push(Patch { path: p, x: c[0] as i64, y: c[1] as i64, half: 0.5 * fps.1 as f64 / fps.0 as f64 }); }
     if todo.is_empty() { log("->  Dùng lại phần xoá logo AI đã làm (video và logo không đổi)."); return Ok(out); }
     let total = media::duration(v); log(format!("->  Xoá {} logo bằng AI (LaMa, phim dài mất khá lâu)...", todo.len())); let g = logo::sample(v, 40, w as usize, h as usize, total)?; if g.len() < 5 { return Err("không đọc đủ khung hình để tách nét logo".into()); }
     let masks: Vec<Buf> = todo.iter().map(|t| logo_mask(&g, w as usize, h as usize, t.0, t.1)).collect(); drop(g); let _turn = gpu_turn("xoá logo", ((total / 80.0) as usize).max(1));
@@ -159,16 +160,24 @@ fn template(frames: &[Buf], s: &[Seen], w: usize, h: usize) -> R<Tpl> {
     for _ in 0..3 { for (f, p) in small.iter().zip(&mut at) { if let Some((_, x, y)) = around(f, sw, sh, &t, p.0, p.1, 10) { *p = (x, y); } } let v: Vec<Vec<f32>> = small.iter().zip(&at).map(|(f, p)| cut(f, sw, p.0, p.1, tw, th)).collect(); t.d = (0..tw * th).map(|i| median(&mut v.iter().map(|v| v[i]).collect::<Vec<_>>())).collect(); } Ok(t)
 }
 type Spot = Option<(f64, f64)>;
-fn far(a: (f64, f64), b: (f64, f64), n: usize, step: f64) -> bool { (a.0 - b.0).abs().max((a.1 - b.1).abs()) > 200.0 * n as f64 * step + 6.0 }
-/// Điểm chắc chắn trên đường đi; chữ trôi chậm nên điểm nhảy xa khỏi cả hai bên là khớp nhầm.
+fn apart(a: (f64, f64), b: (f64, f64)) -> f64 { (a.0 - b.0).abs().max((a.1 - b.1).abs()) }
+/// Chuỗi điểm chắc chắn liền mạch dài nhất. Chữ trôi chậm nên một cụm khớp nhầm ở chỗ khác không đủ dài để bù hai lần nhảy;
+/// chữ thật sự đổi chỗ thì ở lại lâu nên vẫn được nhận.
 fn sure(best: &[(f32, usize, usize)], step: f64) -> Vec<Spot> {
-    let mut p: Vec<Spot> = best.iter().map(|b| (b.0 >= SURE).then_some((b.1 as f64, b.2 as f64))).collect(); let s: Vec<usize> = (0..p.len()).filter(|i| p[*i].is_some()).collect();
-    for w in s.windows(3) { let Some(at) = p[w[1]] else { continue }; let v: Vec<bool> = [w[0], w[2]].iter().filter_map(|k| Some(far(at, p[*k]?, w[1].abs_diff(*k), step))).collect(); if !v.is_empty() && v.iter().all(|x| *x) { p[w[1]] = None; } } p
+    let jump = 2.0 / step; let s: Vec<(usize, (f64, f64))> = best.iter().enumerate().filter(|b| b.1.0 >= SURE).map(|(i, b)| (i, (b.1 as f64, b.2 as f64))).collect();
+    // tốc độ của chính dòng chữ (điểm/giây), nới 8 lần
+    let mut v: Vec<f32> = s.windows(2).map(|w| (apart(w[0].1, w[1].1) / ((w[1].0 - w[0].0) as f64 * step)) as f32).collect(); let fast = if v.is_empty() { 200.0 } else { (median(&mut v) as f64 * 8.0).clamp(20.0, 200.0) };
+    let (mut sum, mut from, mut top) = (vec![1.0; s.len()], vec![None; s.len()], 0);
+    for i in 0..s.len() {
+        for j in (i.saturating_sub(60)..i).chain((i > 60).then_some(top)) { let v = sum[j] + 1.0 - if apart(s[i].1, s[j].1) > fast * (s[i].0 - s[j].0) as f64 * step + 6.0 { jump } else { 0.0 }; if v > sum[i] { sum[i] = v; from[i] = Some(j); } }
+        if sum[i] > sum[top] { top = i; }
+    }
+    let mut p = vec![None; best.len()]; let mut at = (!s.is_empty()).then_some(top); while let Some(i) = at { p[s[i].0] = Some(s[i].1); at = from[i]; } p
 }
-/// Chỗ đoán cho các mốc nằm giữa hai điểm chắc chắn cách nhau không quá 12 giây.
+/// Chỗ đoán cho các mốc nằm giữa hai điểm chắc chắn cách nhau không quá 12 giây, hoặc 90 giây nếu chữ gần như đứng yên.
 fn guesses(p: &[Spot], step: f64) -> Vec<Spot> {
     let mut g = vec![None; p.len()]; let s: Vec<(usize, (f64, f64))> = p.iter().enumerate().filter_map(|(i, x)| Some((i, (*x)?))).collect();
-    for w in s.windows(2) { let ((a, p), (b, q)) = (w[0], w[1]); if (b - a) as f64 * step > 12.0 { continue; } for (i, g) in g.iter_mut().enumerate().take(b).skip(a + 1) { let k = (i - a) as f64 / (b - a) as f64; *g = Some((p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k)); } } g
+    for w in s.windows(2) { let ((a, p), (b, q)) = (w[0], w[1]); let gap = (b - a) as f64 * step; if gap > 12.0 && (gap > 90.0 || (p.0 - q.0).hypot(p.1 - q.1) > 60.0) { continue; } for (i, g) in g.iter_mut().enumerate().take(b).skip(a + 1) { let k = (i - a) as f64 / (b - a) as f64; *g = Some((p.0 + (q.0 - p.0) * k, p.1 + (q.1 - p.1) * k)); } } g
 }
 /// Mất dấu hẳn thì vẫn đi tiếp theo hướng cũ 4 giây (chữ lẫn vào logo hay nền sáng).
 fn coast(p: &mut [Spot], step: f64) {
@@ -233,7 +242,7 @@ fn overlay(v: &Path, path: &[Spot], (mask, mw, mh, g): &(Buf, usize, usize, usiz
 }
 /// Lớp phủ đã xoá dòng chữ trôi, dán sau `under`; None nếu phim không có.
 fn moving(v: &Path, dir: &Path, under: &[Patch]) -> R<Option<Patch>> {
-    let ((w, h), fps, st) = (media::dims(v), rate(v)?, stamp(v)?); let names: Vec<String> = under.iter().map(|p| format!("\"{}\"", p.path.file_name().unwrap_or_default().to_string_lossy())).collect(); let path = dir.join(format!("logo_ai_troi_{}.mkv", sha(format!("[3, {st}, [{}]]", names.join(", "))))); let patch = Patch { path: path.clone(), x: 0, y: 0, half: 0.5 * fps.1 as f64 / fps.0 as f64 };
+    let ((w, h), fps, st) = (media::dims(v), rate(v)?, stamp(v)?); let names: Vec<String> = under.iter().map(|p| format!("\"{}\"", p.path.file_name().unwrap_or_default().to_string_lossy())).collect(); let path = dir.join(format!("logo_ai_troi_{}.mkv", sha(format!("[4, {st}, [{}]]", names.join(", "))))); let patch = Patch { path: path.clone(), x: 0, y: 0, half: 0.5 * fps.1 as f64 / fps.0 as f64 };
     if path.exists() { log("->  Dùng lại phần xoá chữ trôi đã làm (video không đổi)."); return Ok(Some(patch)); } if w % 2 != 0 || h % 2 != 0 { return Err("khung hình lẻ, không xoá chữ trôi được".into()); }
     let (f, found, fixed) = logo::find_moving(v)?; if found.is_empty() { return Ok(None); } let k = TRACK_W as f64 / w as f64; let t = template(&f, &found, w as usize, h as usize)?; drop(f);
     log("->  Bám theo chữ trôi cả phim..."); let every = (even(fps.0 as f64 / fps.1 as f64 / 4.0) as usize).max(1); let sh = (even(h as f64 * k / 2.0) * 2) as usize; let mut spots: Vec<(usize, usize)> = fixed.iter().map(|s| ((s.2[0] as f64 * k) as usize, (s.2[1] as f64 * k) as usize)).collect(); spots.sort_unstable(); spots.dedup();
@@ -257,6 +266,11 @@ mod tests {
     #[test] fn duong_di() {
         let at = |x: usize| (0.9, x, 10); let mut b = vec![at(0), at(10), (0.9, 900, 400), at(30), (0.1, 0, 0), at(50)]; let p = sure(&b, 0.25); assert_eq!(p[2], None); let g = guesses(&p, 0.25); assert_eq!((g[2], g[4]), (Some((20.0, 10.0)), Some((40.0, 10.0))));
         b.extend([(0.0, 0, 0); 30]); let mut p = sure(&b, 0.25); coast(&mut p, 0.25); assert_eq!((p[6], p[21].is_some(), p[22]), (Some((60.0, 10.0)), true, None));
+    }
+    #[test] fn cum_khop_nham() {
+        // 5 điểm khớp nhầm liền nhau bị bỏ, chữ đổi chỗ hẳn thì theo
+        let mut b: Vec<(f32, usize, usize)> = (0..40).map(|i| (0.9, 100, 300 + i)).collect(); for (i, x) in b.iter_mut().enumerate().skip(20).take(5) { *x = (0.9, 800 + i, 90); } b.extend((0..40).map(|i| (0.9, 700, 50 + i)));
+        let p = sure(&b, 0.25); assert!(p[20..25].iter().all(|x| x.is_none())); assert_eq!((p[25], p[60]), (Some((100.0, 325.0)), Some((700.0, 70.0)))); assert_eq!(guesses(&p, 0.25)[22], Some((100.0, 322.0)));
     }
     #[test] fn canh_tinh_lay_trung_vi() {
         let f = |v: u8| vec![vec![50, 50, 50, v, v, v]]; let (tx, rx) = mpsc::channel(); for v in [1, 9, 2, 8, 3, 7] { tx.send((vec![vec![50; 6]], f(v))).unwrap(); } drop(tx); let mut o = vec![]; write_smooth(rx, &[0, 1], &mut o).unwrap(); assert_eq!(o.chunks(6).map(|c| c[3]).collect::<Vec<_>>(), [1, 9, 3, 7, 3, 7]);

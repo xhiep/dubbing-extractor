@@ -1,6 +1,6 @@
 //! Điều phối cả phim: tải → nhận dạng → dịch → che → lồng tiếng, lưu điểm dừng sau mỗi bước (bản gốc: modules/workflow.py, manual_translation.py).
 use crate::export::{burn, meta, write_srt, Seg, SubStyle};
-use crate::{download, dub, listen, logo, media::*, proc::*, translate as tr, voice};
+use crate::{check, download, dub, listen, logo, media::*, proc::*, translate as tr, voice};
 use dub_core::config::Config;
 use dub_core::jobs::CHECKPOINT;
 use dub_core::review::{ensure_sentence_end, format_time};
@@ -87,6 +87,23 @@ fn write_texts(dir: &Path, name: &str, v: &[Value], c: &Config) -> R<PathBuf> {
     log("✓  Đã ghi phụ đề, kịch bản và bản song ngữ"); Ok(srt)
 }
 
+/// Lồng tiếng, rút gọn câu đọc không kịp rồi lồng lại (tối đa 3 vòng), cuối cùng đặt mức trộn. `again`: đã có timeline, vào thẳng vòng sửa.
+pub fn dub_fit(st: &mut Value, dir: &Path, video: &Path, c: &Config, again: bool) -> R<()> {
+    let t = dir.join(check::TIMELINE); let go = |st: &Value| dub::dub(video, &arr(&st["segs_vi"]).iter().map(seg).collect::<Vec<_>>(), dir, c); if !again { go(st)?; }
+    for k in 1..=3 {
+        let late = check::late(&Project::load(&t)?); if late.is_empty() { break; }
+        let ai = match tr::Ai::load(c) { Ok(a) => a, Err(e) => { log(format!("⚠  {} câu đọc không kịp nhưng không rút gọn được: {e}", late.len())); break } };
+        log(format!("->  Vòng {k}: {} câu đọc không kịp, nhờ AI rút gọn...", late.len())); let mut v = arr(&st["segs_vi"]); let n = tr::shorten(&ai, &mut v, &late); log(format!("->  Đã rút gọn {n} câu")); if n == 0 { break; }
+        st["segs_vi"] = json!(v); save(st)?; write_texts(dir, st["title"].as_str().unwrap_or(""), &v, c)?; go(st)?;
+    }
+    let mut p = Project::load(&t)?; let n = check::late(&p).len(); if n > 0 { log(format!("⚠  Còn {n} câu đọc không kịp, xem trong Biên tập.")); } check::levels(dir, &mut p); p.save(&t)
+}
+/// Sửa câu trễ của phim đã lồng tiếng xong.
+pub fn refit(dir: &Path) -> R<()> {
+    let s = std::fs::read_to_string(dir.join(CHECKPOINT)).map_err(|e| format!("Không đọc được {CHECKPOINT}: {e}"))?; let mut st: Value = serde_json::from_str(&s).map_err(|e| format!("{CHECKPOINT} hỏng: {e}"))?;
+    let v = path(&st["final_video"]); dub_fit(&mut st, dir, &v, &config(), true)
+}
+
 pub fn process(source: &str, resume: bool) -> R<PathBuf> {
     let c = config(); let mut st = find(source).map_or(json!({}), recheck); let dubbed = |c: &Config| c.b("enable_dub");
     if step(&st) >= 4 && !dubbed(&c) && st["cover_meta"]["cover_at_export"] == true { log("⚠  Lượt trước để dành việc che sub gốc tới lúc Xuất; lượt này không lồng tiếng nên làm lại từ bước 4."); st["current_step"] = json!(3); }
@@ -121,7 +138,7 @@ pub fn process(source: &str, resume: bool) -> R<PathBuf> {
         st["segs_vi"] = json!(v); st["final_video"] = json!(last); st["srt_path"] = json!(srt); st["cover_meta"] = m; st["current_step"] = json!(4); save(&st)?; preview(&dir, &last, &st["segs_vi"]);
     }
     let (c, last) = (config(), path(&st["final_video"]));
-    if dubbed(&c) { title(7, "LỒNG TIẾNG TIẾNG VIỆT"); dub::dub(&last, &arr(&st["segs_vi"]).iter().map(seg).collect::<Vec<_>>(), &dir, &c)?; log("→  Chưa tạo tệp video. Mở Biên tập nghe lại rồi bấm Xuất."); }
+    if dubbed(&c) { title(7, "LỒNG TIẾNG TIẾNG VIỆT"); dub_fit(&mut st, &dir, &last, &c, false)?; log("→  Chưa tạo tệp video. Mở Biên tập nghe lại rồi bấm Xuất."); }
     else { if c.b("burn_sub") { title(6, "GHI PHỤ ĐỀ TIẾNG VIỆT VÀO VIDEO"); let m = meta(&dir); burn(&last, &path(&st["srt_path"]), &dir.join("video_sub_viet.mp4"), m["subtitle_top_y"].as_i64(), m["subtitle_bottom_y"].as_i64(), &style(&c))?; } let _ = std::fs::remove_file(dir.join(PARTIAL)); }
     st["current_step"] = json!(5); save(&st)?; let _ = std::fs::remove_dir_all(output().join("_temp")); log("✓  HOÀN TẤT!"); Ok(dir)
 }

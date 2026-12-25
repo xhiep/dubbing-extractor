@@ -1,8 +1,11 @@
 //! Bộ xử lý của app lồng tiếng. Dòng đầu stdin là một lệnh JSON, mỗi dòng stdout là một sự kiện JSON
 //! ("log", "partial", rồi đúng một "done" hoặc "failed"). Đóng stdin là dừng êm.
+mod check;
+mod cli;
 mod download;
 mod dub;
 mod export;
+mod find;
 mod flow;
 mod hear;
 mod inpaint;
@@ -12,15 +15,26 @@ mod media;
 mod net;
 mod ocr;
 mod proc;
+mod thumb;
 mod topbox;
 mod translate;
 mod voice;
 mod wave;
+mod yt;
 use proc::*;
 use serde_json::{json, Value};
 use std::path::Path;
 
+/// VoiceStudio do app mở sống lâu hơn bộ xử lý; nó thừa kế đường ống của ta thì bên đọc không bao giờ thấy ta đã thoát.
+fn keep_pipes_private() {
+    use std::os::windows::io::AsRawHandle;
+    extern "system" { fn SetHandleInformation(h: *mut std::ffi::c_void, mask: u32, flags: u32) -> i32; }
+    // SAFETY: handle chuẩn của chính tiến trình này; hàm chỉ tắt cờ HANDLE_FLAG_INHERIT (1).
+    for h in [std::io::stdin().as_raw_handle(), std::io::stdout().as_raw_handle(), std::io::stderr().as_raw_handle()] { unsafe { SetHandleInformation(h, 1, 0); } }
+}
 fn main() {
+    keep_pipes_private();
+    let a: Vec<String> = std::env::args().skip(1).collect(); if !a.is_empty() { std::process::exit(cli::main(&a)); }
     let mut l = String::new(); let _ = std::io::stdin().read_line(&mut l);
     let c: Value = match serde_json::from_str(&l) { Ok(c) => c, Err(e) => { emit(json!({"ev": "failed", "text": format!("Lệnh hỏng: {e}")})); std::process::exit(1) } };
     root(); watch_stdin();

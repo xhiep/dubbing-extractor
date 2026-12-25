@@ -20,7 +20,7 @@ impl Wav {
     }
     pub fn secs(&self) -> f64 { self.frames as f64 / self.rate as f64 }
     /// Đọc tối đa `n` khung tiếp theo, trộn về một kênh.
-    fn mono(&mut self, n: usize) -> Vec<f32> {
+    pub fn mono(&mut self, n: usize) -> Vec<f32> {
         let w = self.bits / 8 * self.ch; let n = n.min(self.frames); self.frames -= n; let mut b = vec![0; n * w]; if self.r.read_exact(&mut b).is_err() { return vec![]; }
         let one = |c: &[u8]| if c.len() == 2 { i16::from_le_bytes([c[0], c[1]]) as f32 / 32768.0 } else { i32::from_le_bytes([c[0], c[1], c[2], c[3]]) as f32 / 2147483648.0 };
         b.chunks_exact(w).map(|f| f.chunks_exact(self.bits / 8).map(one).sum::<f32>() / self.ch as f32).collect()

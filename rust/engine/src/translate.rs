@@ -16,6 +16,9 @@ pub fn has_words(v: &Value) -> bool { v["text"].as_str().is_some_and(|t| t.chars
 pub fn txt(v: &Value) -> &str { v["text"].as_str().unwrap_or("").trim() }
 fn n(v: &Value, k: &str) -> f64 { v[k].as_f64().unwrap_or(0.0) }
 
+/// Lý do dịch vụ AI từ chối, để người dùng biết phải sửa gì.
+fn why(r: &net::Reply) -> String { r.json().ok().and_then(|v| v["error"]["message"].as_str().map(String::from)).unwrap_or_else(|| r.text()).chars().take(300).collect() }
+
 pub struct Ai { url: String, key: String, model: String }
 impl Ai {
     pub fn load(c: &Config) -> R<Ai> {
@@ -27,7 +30,7 @@ impl Ai {
     fn once(&self, system: &str, user: &str) -> Result<String, (String, f64)> {
         let body = json!({"model": self.model, "temperature": 0.2, "stream": false, "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]});
         let r = net::request(&format!("{}/chat/completions", self.url), Some(&body), &self.key, 180).map_err(|e| (e, 0.0))?;
-        if r.status >= 400 { return Err((format!("HTTP {}", r.status), if matches!(r.status, 429 | 503) { r.retry.unwrap_or(0.0) } else { 0.0 })); }
+        if r.status >= 400 { return Err((format!("HTTP {}: {}", r.status, why(&r)), if matches!(r.status, 429 | 503) { r.retry.unwrap_or(0.0) } else { 0.0 })); }
         if r.kind.to_lowercase().contains("text/event-stream") { return Err(("dịch vụ AI trả về dạng luồng thay vì JSON".into(), 0.0)); }
         let v = r.json().map_err(|e| (e, 0.0))?; let c = &v["choices"][0];
         if c["finish_reason"] == "length" { log("! AI trả lời bị cắt vì chạm giới hạn độ dài."); }
@@ -37,6 +40,27 @@ impl Ai {
         let mut k = 0;
         loop { match self.once(system, user) { Ok(s) => return Ok(s), Err((e, _)) if k == retries => return Err(e), Err((_, ask)) => std::thread::sleep(Duration::from_secs_f64((2f64.powi(k as i32)).max(ask).min(60.0))) } k += 1; }
     }
+}
+
+/// Rút gọn những câu đọc không kịp: (chữ hiện tại, khoảng trống ms). Trả số câu đã ngắn lại; mẻ nào AI lỗi thì giữ câu cũ.
+pub fn shorten(ai: &Ai, segs: &mut [Value], late: &[(String, i64)]) -> usize {
+    let words = |s: &str| s.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| !w.is_empty()).count();
+    let rules = &PROMPT[PROMPT.find("XƯNG HÔ").unwrap_or(0)..PROMPT.find("Quy tắc bắt buộc").unwrap_or(PROMPT.len())];
+    let system = format!("Bạn rút gọn câu lồng tiếng tiếng Việt cho vừa thời lượng. {rules}\nMỗi mục có: câu gốc, bản dịch hiện tại, và 'toi_da' là số tiếng (âm tiết) tối đa. Viết lại bản dịch NGẮN HƠN, không vượt toi_da, giữ ý chính và đúng xưng hô của bản hiện tại, câu phải trọn ngữ pháp, kết thúc bằng . ! hoặc ?, không dùng dấu ba chấm. Chỉ trả JSON: {{\"items\":[{{\"id\":0,\"text\":\"...\"}}]}}");
+    let todo: Vec<(usize, usize)> = late.iter().filter_map(|(t, room)| {
+        let i = segs.iter().position(|s| txt(s).split_whitespace().eq(t.split_whitespace()))?; let max = (*room as f64 / 1000.0 * 4.6) as usize; let now = words(t); Some((i, if now <= max { now.saturating_sub(2) } else { max }.max(2)))
+    }).collect();
+    let mut n = 0;
+    for part in todo.chunks(40) {
+        let ask: Vec<Value> = part.iter().enumerate().map(|(k, (i, max))| json!({"id": k, "goc": segs[*i]["original"], "hien_tai": txt(&segs[*i]), "toi_da": max})).collect();
+        let got = ai.chat(&system, &json!(ask).to_string(), 2).and_then(|r| serde_json::from_str::<Value>(r.find('{').zip(r.rfind('}')).filter(|(a, b)| a < b).map_or("", |(a, b)| &r[a..=b])).map_err(|e| format!("AI trả lời hỏng: {e}")));
+        let got = match got { Ok(v) => v, Err(e) => { log(format!("! Rút gọn một mẻ {} câu lỗi: {e}", part.len())); continue; } };
+        for x in got["items"].as_array().into_iter().flatten() {
+            let (Some((i, _)), Some(t)) = (x["id"].as_u64().and_then(|k| part.get(k as usize)), x["text"].as_str().map(str::trim)) else { continue };
+            if words(t) > 0 && !t.contains("...") && !t.contains('…') && !cjk(t) && words(t) < words(txt(&segs[*i])) { segs[*i]["text"] = json!(ensure_sentence_end(t)); n += 1; }
+        }
+    }
+    n
 }
 
 /// Lời nhắc cho AI: mỗi câu một khối, từ gốc được đánh số, kèm số tiếng tối đa để máy đọc kịp.
@@ -71,6 +95,14 @@ fn group(ai: &Ai, segs: &[Value], ctx: &Ctx, global: &str, depth: u32) -> R<Vec<
     if !user.is_empty() { user += "[NỘI DUNG CẦN DỊCH]\n"; } user += &source(segs);
     let got = parse(&ai.chat(PROMPT, &user, 2)?, segs.len());
     if let Ok(v) = &got { if v.iter().all(Option::is_some) { return Ok(v.iter().flatten().cloned().collect()); } }
+    if let Ok(v) = &got {
+        let miss: Vec<usize> = (0..v.len()).filter(|i| v[*i].is_none()).collect();
+        if miss.len() < v.len() && depth < SPLIT_DEPTH {
+            log(format!("! AI bỏ sót {}/{} câu; hỏi lại riêng các câu đó.", miss.len(), v.len()));
+            let again = group(ai, &miss.iter().map(|i| segs[*i].clone()).collect::<Vec<_>>(), ctx, global, (depth + 1).max(SPLIT_DEPTH - 1))?;
+            let mut out: Vec<Value> = v.iter().map(|x| x.clone().unwrap_or_default()).collect(); for (i, x) in miss.into_iter().zip(again) { out[i] = x; } return Ok(out);
+        }
+    }
     if segs.len() < 2 || depth >= SPLIT_DEPTH {
         return Ok(got.map_err(|e| format!("AI trả lời không dùng được: {e}"))?.into_iter().zip(segs).map(|(v, s)| v.unwrap_or_else(|| { log(format!("! AI bỏ qua câu: {} -> bỏ câu này", txt(s).chars().take(40).collect::<String>())); json!([]) })).collect());
     }
@@ -160,6 +192,25 @@ pub fn review(segs: &[Value], dir: &std::path::Path) {
 mod tests {
     use super::*;
     #[test] fn chia_nhom() { let t = vec!["a"; 120]; assert_eq!(packs(&t), [50, 50, 20]); let l = "x".repeat(5000); assert_eq!(packs(&[&l, &l]), [1, 1]); }
+    #[test] fn ly_do_tu_choi() {
+        let r = |b: &str| net::Reply { status: 422, body: b.into(), kind: String::new(), retry: None, url: String::new() };
+        assert_eq!(why(&r(r#"{"error":{"message":"Missing projectId"}}"#)), "Missing projectId"); assert_eq!(why(&r("hỏng")), "hỏng");
+    }
+    /// Dịch vụ AI giả: lần lượt trả các câu trả lời này, đếm số đoạn được hỏi mỗi lần.
+    #[test] fn chi_hoi_lai_cau_sot() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}", l.local_addr().unwrap());
+        let h = std::thread::spawn(move || [vec![(0, "Một"), (2, "Ba")], vec![(0, "Hai")]].into_iter().map(|a| {
+            let (s, _) = l.accept().unwrap(); let mut r = BufReader::new(s); let mut n = 0; loop { let mut x = String::new(); r.read_line(&mut x).unwrap(); if x.trim().is_empty() { break; } if let Some(v) = x.to_lowercase().strip_prefix("content-length:") { n = v.trim().parse().unwrap(); } }
+            let mut b = vec![0; n]; r.read_exact(&mut b).unwrap(); let q: Value = serde_json::from_slice(&b).unwrap();
+            let c = json!({"segments": a.iter().map(|(i, t)| json!({"id": i, "sentences": [{"text": t}]})).collect::<Vec<_>>()}).to_string(); let o = json!({"choices": [{"message": {"content": c}}]}).to_string();
+            write!(r.get_mut(), "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{o}", o.len()).unwrap();
+            q["messages"][1]["content"].as_str().unwrap().matches("### SEGMENT").count()
+        }).collect::<Vec<_>>());
+        let segs: Vec<Value> = ["一", "二", "三"].iter().map(|t| json!({"text": t})).collect();
+        let v = group(&Ai { url, key: "x".into(), model: "x".into() }, &segs, &vec![], "", 0).unwrap();
+        assert_eq!(v.iter().map(joined).collect::<Vec<_>>(), ["Một.", "Hai.", "Ba."]); assert_eq!(h.join().unwrap(), [3, 1]);
+    }
     #[test] fn doc_tra_loi_ai() {
         let v = parse("```json\n{\"segments\":[{\"id\":1,\"sentences\":[{\"text\":\"Chào em\",\"src_word_start\":0,\"src_word_end\":0},{\"text\":\" \"}]},{\"id\":9,\"sentences\":[]}]}\n```", 2).unwrap();
         assert!(v[0].is_none()); assert_eq!(v[1].as_ref().unwrap()[0]["text"], "Chào em."); assert!(parse("hỏng", 1).is_err());

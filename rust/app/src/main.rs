@@ -36,9 +36,9 @@ pub struct App {
     /** mép trái, phải của cột nội dung */ col: (f32, f32), ctx: egui::Context, player: play::Player,
 }
 
-/// Thư mục dự án: chỗ có `main.py` phía trên file chạy, không thì chỗ đã build.
+/// Thư mục dự án: chỗ có `rust/engine` phía trên file chạy, không thì chỗ đã build.
 fn find_root() -> PathBuf {
-    let up = std::env::current_exe().ok().and_then(|e| e.ancestors().find(|d| d.join("main.py").is_file() && d.join("rust/engine").is_dir()).map(Path::to_path_buf));
+    let up = std::env::current_exe().ok().and_then(|e| e.ancestors().find(|d| d.join("rust/engine").is_dir()).map(Path::to_path_buf));
     std::env::var_os("DUB_ROOT").map(PathBuf::from).or(up).unwrap_or_else(|| { let p = Path::new(env!("CARGO_MANIFEST_DIR")); p.ancestors().nth(2).unwrap_or(p).to_path_buf() })
 }
 

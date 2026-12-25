@@ -52,15 +52,25 @@ fn grow(b: Vec<Frac>, f: &[Vec<u8>], w: usize, h: usize) -> Vec<Frac> {
         let x0 = if a < left { (a as f64 / w as f64 - PAD).max(0.0) } else { x }; let x1 = if z > right { (z as f64 / w as f64 + PAD).min(1.0) } else { x + bw }; [x0, y, x1 - x0, bh].map(|v| round_n(v, 4))
     }).collect()
 }
+/// Hộp logo của cả phim và của từng phần ba phim, gộp các hộp đè nhau: có phim đổi nhãn góc giữa chừng.
+/// shortcut: nhãn hiện dưới khoảng 1/5 phim vẫn lọt, muốn bắt thì chia nhiều đoạn hơn
+fn boxes(f: &[Vec<u8>], w: usize, h: usize, skip: Option<(f64, f64)>) -> Vec<Frac> {
+    let mut out: Vec<Frac> = vec![];
+    for g in std::iter::once(f).chain(f.chunks(f.len().div_ceil(3).max(1)).filter(|g| g.len() >= 8)) { for mut b in grow(corner_boxes(&still_edges(g, w, h), w, h, skip), g, w, h) {
+        while let Some(i) = out.iter().position(|o| o[0] < b[0] + b[2] && b[0] < o[0] + o[2] && o[1] < b[1] + b[3] && b[1] < o[1] + o[3]) { let o = out.swap_remove(i); let (x, y) = (o[0].min(b[0]), o[1].min(b[1])); b = [x, y, (o[0] + o[2]).max(b[0] + b[2]) - x, (o[1] + o[3]).max(b[1] + b[3]) - y].map(|v| round_n(v, 4)); }
+        out.push(b);
+    } }
+    out
+}
 /// Nhãn công bố nội dung AI/hư cấu là để báo cho người xem, không phải logo.
-fn disclosure(t: &str) -> bool { regex::Regex::new(r"(?i)虚构|成年|请勿模仿|人工智能|AI\s*(?:生成|合成|制作|创作|辅助)").expect("INFALLIBLE: mẫu cố định").is_match(t) }
+fn disclosure(t: &str) -> bool { regex::Regex::new(r"(?i)虚构|成年|请勿模仿|人工智能|AI\s*(?:生成|合成|制作|创作|辅助|演绎)").expect("INFALLIBLE: mẫu cố định").is_match(t) }
 
 /// Logo cần che, theo tỉ lệ khung.
 pub fn corners(v: &Path, c: &Config) -> R<Vec<Frac>> {
-    log("->  Dò logo/watermark ở góc video..."); let (sw, sh) = media::dims(v); let total = media::duration(v); let h = (round_i(sh as f64 * W as f64 / sw.max(1) as f64 / 2.0) * 2).max(2) as usize; let f = sample(v, 30, W, h, total)?; if f.len() < 5 { log("⚠  Không đọc đủ khung hình để dò logo; bỏ qua bước che logo."); return Ok(vec![]); }
-    let skip = (c.s("cover_mode") != "none").then(|| { let (a, b) = media::band(sh, c.f("cover_band_bottom_pct"), c.f("cover_band_height_pct")); (a as f64 / sh as f64, b as f64 / sh as f64) }); let mut b = grow(corner_boxes(&still_edges(&f, W, h), W, h, skip), &f, W, h);
+    log("->  Dò logo/watermark ở góc video..."); let (sw, sh) = media::dims(v); let total = media::duration(v); let h = (round_i(sh as f64 * W as f64 / sw.max(1) as f64 / 2.0) * 2).max(2) as usize; let f = sample(v, 36, W, h, total)?; if f.len() < 5 { log("⚠  Không đọc đủ khung hình để dò logo; bỏ qua bước che logo."); return Ok(vec![]); }
+    let skip = (c.s("cover_mode") != "none").then(|| { let (a, b) = media::band(sh, c.f("cover_band_bottom_pct"), c.f("cover_band_height_pct")); (a as f64 / sh as f64, b as f64 / sh as f64) }); let mut b = boxes(&f, W, h, skip);
     if !b.is_empty() && !c.b("logo_remove_ai_label") {
-        let f = sample(v, 4, sw as usize, sh as usize, total)?; let mut e = Engine::new()?; let mut keep = vec![];
+        let f = sample(v, 6, sw as usize, sh as usize, total)?; let mut e = Engine::new()?; let mut keep = vec![];
         for b in b { // hộp theo pixel, không chạm mép khung
             let (fw, fh) = (sw as f64, sh as f64); let p = [round_i(b[0] * fw).max(1), round_i(b[1] * fh).max(1), round_i((b[0] + b[2]) * fw).min(sw - 2), round_i((b[1] + b[3]) * fh).min(sh - 2)].map(|x| x as usize); let mut t = String::new();
             if p[2] > p[0] && p[3] > p[1] { for d in &f { for r in e.all(&Img::gray(sw as usize, sh as usize, d).crop(p[0], p[1], p[2], p[3]))? { t += &r.1; } } } if disclosure(&t) { log("->  Giữ nguyên nhãn công bố nội dung AI/hư cấu ở góc video (không phải logo)."); } else { keep.push(b); }
@@ -95,14 +105,19 @@ mod tests {
         let (w, h) = (480, 272); let f: Vec<Vec<u8>> = (0..10).map(|k| (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if (400..440).contains(&x) && (20..36).contains(&y) { if x / 4 % 2 == 0 { 250 } else { 120 } } else { (100 + k * 3) as u8 } }).collect()).collect();
         let m = still_edges(&f, w, h); let b = corner_boxes(&m, w, h, None); assert_eq!(b.len(), 1, "{b:?}"); let b = b[0]; assert!(b[0] < 400.0 / 480.0 && b[0] + b[2] > 440.0 / 480.0 && b[1] < 20.0 / 272.0 && b[1] + b[3] > 36.0 / 272.0, "{b:?}"); assert!(corner_boxes(&m, w, h, Some((0.0, 0.2))).is_empty());
     }
+    #[test] fn nhan_doi_giua_phim() {
+        // nửa đầu nhãn dài 330..460, nửa sau nhãn ngắn 390..460: hộp phải trùm cả hai
+        let (w, h) = (480, 272); let f: Vec<Vec<u8>> = (0..36).map(|k| (0..w * h).map(|i| { let (x, y) = (i % w, i / w); if (if k < 16 { 330 } else { 390 }..460).contains(&x) && (8..24).contains(&y) { if x / 4 % 2 == 0 { 250 } else { 120 } } else { (100 + k * 3 % 40) as u8 } }).collect()).collect();
+        let b = boxes(&f, w, h, None); assert_eq!(b.len(), 1, "{b:?}"); assert!(b[0][0] < 330.0 / 480.0 && b[0][0] + b[0][2] > 460.0 / 480.0, "{b:?}");
+    }
     #[test] fn mep_anh_doi_xung() { assert_eq!(blur(&[0, 3, 6, 9], 4, 1, 3), [2.0, 3.0, 6.0, 7.0]); }
     #[test] fn nhan_ai_va_chu_troi() {
-        assert!(disclosure("本片由AI 生成") && !disclosure("小明动画")); let s = |i: usize, x: usize, y: usize, t: &str| (i, t.to_string(), [x, y, x + 100, y + 20]);
+        assert!(disclosure("本片由AI 生成") && disclosure("AI演绎仅供娱乐") && !disclosure("小明动画")); let s = |i: usize, x: usize, y: usize, t: &str| (i, t.to_string(), [x, y, x + 100, y + 20]);
         let go = [s(0, 100, 100, "某某频道"), s(1, 500, 300, "某某频道"), s(2, 900, 600, "某某颊道"), s(3, 1200, 200, "某某频道")]; assert_eq!(moving_text(&go, 1920, 1080).0.len(), 4); let stay: Vec<Seen> = (0..6).map(|i| s(i, 100, 100, "某某频道")).collect(); { let (a, b) = moving_text(&stay, 1920, 1080); assert_eq!((a.len(), b.len()), (0, 6)); };
     }
-    /// Đo tay: LOGO_VIDEO=<phim> cargo test --release -- --ignored logo_that --nocapture
+    /// Đo tay (LOGO_NHAN=1: tính cả nhãn AI): LOGO_VIDEO=<phim> cargo test --release -- --ignored logo_that --nocapture
     #[test] #[ignore] fn logo_that() {
-        std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap(); let v = std::env::var("LOGO_VIDEO").unwrap(); let t = std::time::Instant::now(); let c = Config::load(Path::new("config.json"));
+        std::env::set_current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../..")).unwrap(); let v = std::env::var("LOGO_VIDEO").unwrap(); let t = std::time::Instant::now(); let mut c = Config::load(Path::new("config.json")); if std::env::var("LOGO_NHAN").is_ok() { c.set("logo_remove_ai_label", true); }
         println!("KQ {:?}", corners(Path::new(&v), &c).unwrap()); println!("KQ trôi {} {:.1}s", !find_moving(Path::new(&v)).unwrap().1.is_empty(), t.elapsed().as_secs_f64());
     }
 }

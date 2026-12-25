@@ -14,7 +14,9 @@ static STOP: AtomicBool = AtomicBool::new(false);
 static CHILDREN: Mutex<Vec<(u64, Child)>> = Mutex::new(vec![]);
 
 pub fn emit(v: Value) { let mut o = std::io::stdout().lock(); let _ = writeln!(o, "{v}"); let _ = o.flush(); }
-pub fn log(t: impl AsRef<str>) { emit(json!({"ev": "log", "text": t.as_ref()})); }
+/// Chạy bằng dòng lệnh: in chữ thường thay vì sự kiện JSON.
+pub static PLAIN: AtomicBool = AtomicBool::new(false);
+pub fn log(t: impl AsRef<str>) { if PLAIN.load(SeqCst) { let (_, _, _, h, m) = crate::voice::now(); println!("{h:02}:{m:02} {}", t.as_ref()); } else { emit(json!({"ev": "log", "text": t.as_ref()})); } }
 
 pub fn root() -> &'static Path {
     static R: OnceLock<PathBuf> = OnceLock::new();
