@@ -1,6 +1,6 @@
 # Chuyển app lồng tiếng sang Rust
 
-Đích: thay hẳn app Python. Giao diện theo app Auto Insertion (`E:\auto-insertion\rust-app`): `ui.rs`, `kinh.rs` chép từ đó.
+Xong 25/12/2026: app Python đã gỡ. Giao diện theo app Auto Insertion (`E:\auto-insertion\rust-app`): `ui.rs`, `kinh.rs` chép từ đó.
 
 | Phần | Trạng thái |
 |---|---|
@@ -19,8 +19,7 @@
 
 - Build: `bash rust/chay.sh build --release` → `E:\dubbing-extractor\rust-target\release\dubbing-studio.exe`.
 - Kiểm tra: `bash rust/chay.sh test --release`; chụp mọi màn hình: `bash rust/anh.sh`.
-- Hai app dùng chung `config.json` và `output/`; đừng mở cùng một phim ở cả hai cùng lúc.
-- `models/` là đường nối sang `E:\dubbing-extractor\models`, không nằm trong git. Tạo lại model: `rust/models/{whisper_ggml,hdemucs_onnx,lama_onnx}.py` (chạy bằng `venv` của app Python).
+- `models/` là đường nối sang `E:\dubbing-extractor\models`, không nằm trong git. Script Python từng dùng để tạo model cất ở `E:\dubbing-extractor\luu-tru\rust_models_py`.
 - Bẫy: đừng so tách nhạc với bản Python chạy GPU; torch trên RTX 5060 chia sai (cộng các phần lại sát tiếng gốc 13 dB, CPU 30 dB).
 - Bẫy: HDemucs trên DirectML phải tắt gộp đồ thị (`ep.dml.disable_graph_fusion`), không thì chạy êm mà ra tiếng sai hẳn; biến đổi phổ phải viết bằng nhân ma trận, tích chập ngược nhân 4096 làm hết bộ nhớ GPU.
 - `GPU_LOCK_NAME=<tên>`: nghe lời, tạo giọng, xoá logo tự xếp hàng theo `gpu-lock.md`.

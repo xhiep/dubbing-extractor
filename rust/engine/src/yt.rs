@@ -53,8 +53,10 @@ impl Yt {
         let mut st = json!({"privacyStatus": or("privacy", "private"), "selfDeclaredMadeForKids": m["made_for_kids"] == true, "embeddable": true}); if m["synthetic"] == true { st["containsSyntheticMedia"] = json!(true); }
         if !g("publish_at").is_empty() { st["privacyStatus"] = json!("private"); st["publishAt"] = m["publish_at"].clone(); }
         let body = json!({"snippet": {"title": title, "description": desc, "tags": m["tags"].as_array().cloned().unwrap_or_default(), "categoryId": or("category_id", "1"), "defaultLanguage": lang, "defaultAudioLanguage": lang}, "status": st});
-        let to = self.begin(&body, total)?;
-        log(format!("Bắt đầu tải lên: {} ({:.2} GB)", file.file_name().unwrap_or_default().to_string_lossy(), total as f64 / 1e9)); let id = self.push(&to, &mut f, total)?;
+        // phiên tải sống một tuần: lưu lại để lần sau chạy đúng lệnh này là tải tiếp
+        let mark = PathBuf::from(format!("{}.dang-tai.json", file.display())); let same = json!([total, body]); let old = read(&mark).ok().filter(|v| v["cua"] == same).map(|v| s(&v, "/to").to_string());
+        let resume = old.is_some(); let to = match old { Some(t) => { log("Có phiên tải dở, tải tiếp."); t } None => { let t = self.begin(&body, total)?; dub_core::write_atomic(&mark, &json!({"cua": same, "to": t}).to_string()).map_err(|e| format!("Không ghi được {}: {e}", mark.display()))?; t } };
+        log(format!("Bắt đầu tải lên: {} ({:.2} GB)", file.file_name().unwrap_or_default().to_string_lossy(), total as f64 / 1e9)); let id = self.push(&to, &mut f, total, resume).inspect_err(|e| if e.contains("HTTP 4") { let _ = std::fs::remove_file(&mark); })?; let _ = std::fs::remove_file(&mark);
         if id.is_empty() { return Err("YouTube nhận phim nhưng không trả mã video; kiểm tra trong Studio trước khi tải lại.".into()); } log(format!("Đã tải lên: https://youtu.be/{id}"));
         // phim đã lên rồi: việc phụ hỏng chỉ báo, không để người dùng tải lại cả phim
         let say = |what: &str, r: R<()>| log(match r { Ok(()) => format!("Đã {what}"), Err(e) => format!("⚠  Chưa {what} được: {e}") });
@@ -68,8 +70,8 @@ impl Yt {
         if r.status != 200 { return Err(format!("YouTube không nhận phim (HTTP {}): {}", r.status, why(&r))); } header(&h, "location").map(String::from).ok_or("YouTube không cho địa chỉ tải lên.".into())
     }
     /// Gửi phim từng đoạn; rớt mạng thì hỏi lại chỗ đã nhận rồi gửi tiếp. Trả mã video.
-    fn push(&mut self, to: &str, f: &mut std::fs::File, total: u64) -> R<String> {
-        let (mut at, mut fail, mut pct, mut ask) = (0u64, 0u32, 0, false);
+    fn push(&mut self, to: &str, f: &mut std::fs::File, total: u64, resume: bool) -> R<String> {
+        let (mut at, mut fail, mut pct, mut ask) = (0u64, 0u32, 0, resume);
         loop {
             // sau lỗi thì hỏi máy chủ đã nhận tới đâu rồi mới gửi tiếp
             let (range, buf) = if ask { (format!("bytes */{total}"), vec![]) } else { let mut b = vec![0; CHUNK.min(total - at) as usize]; f.seek(SeekFrom::Start(at)).and_then(|_| f.read_exact(&mut b)).map_err(|e| format!("Không đọc được phim: {e}"))?; (format!("bytes {at}-{}/{total}", at + b.len() as u64 - 1), b) };
@@ -78,11 +80,11 @@ impl Yt {
                 Ok((r, h)) if r.status == 308 => {
                     let now = received(header(&h, "range")); if now > at { fail = 0; } at = now; ask = false; let p = at * 100 / total; if p > pct { pct = p; log(format!("  tải lên {p}%")); } continue;
                 }
-                Ok((r, _)) if r.status == 401 && fail < 8 => { self.token = Yt::login()?.token; "token hết hạn, đã xin lại".into() }
+                Ok((r, _)) if r.status == 401 && fail < 20 => { self.token = Yt::login()?.token; "token hết hạn, đã xin lại".into() }
                 Ok((r, _)) if r.status < 500 && r.status != 429 => return Err(format!("YouTube dừng nhận phim (HTTP {}): {}", r.status, why(&r))),
                 Ok((r, _)) => format!("HTTP {}", r.status), Err(e) => e,
             };
-            fail += 1; if fail > 8 { return Err(format!("Tải lên hỏng sau 8 lần thử: {e}")); } log(format!("! {e}; thử lại lần {fail}")); ask = true; std::thread::sleep(Duration::from_secs(1 << fail));
+            fail += 1; if fail > 20 { return Err(format!("Tải lên hỏng sau 20 lần thử, chạy lại lệnh này để tải tiếp: {e}")); } log(format!("! {e}; thử lại lần {fail}")); ask = true; std::thread::sleep(Duration::from_secs(1 << fail.min(8)));
         }
     }
     fn captions(&self, id: &str, lang: &str, p: &Path) -> R<()> {
@@ -174,9 +176,7 @@ mod tests {
         let p = std::env::temp_dir().join(format!("tai_noi_{}", std::process::id())); std::fs::write(&p, b"0123456789").unwrap(); let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap(); let url = format!("http://{}/x", l.local_addr().unwrap());
         let srv = std::thread::spawn(move || { let mut seen = vec![]; for ans in ["HTTP/1.1 503 X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "HTTP/1.1 308 X\r\nRange: bytes=0-3\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 12\r\nConnection: close\r\n\r\n{\"id\":\"abc\"}"] {
             let (mut k, _) = l.accept().unwrap(); let mut t = vec![]; let mut b = [0u8; 4096]; loop { let n = k.read(&mut b).unwrap(); t.extend(&b[..n]); let q = String::from_utf8_lossy(&t).to_lowercase(); if let Some(i) = q.find("\r\n\r\n") { let need = q.split("content-length: ").nth(1).and_then(|x| x.lines().next()?.trim().parse::<usize>().ok()).unwrap_or(0); if n == 0 || t.len() >= i + 4 + need { seen.push((q.split("content-range: ").nth(1).unwrap().lines().next().unwrap().to_string(), String::from_utf8_lossy(&t[i + 4..]).into_owned())); break; } } } k.write_all(ans.as_bytes()).unwrap(); } seen });
-        let id = Yt { token: "x".into() }.push(&url, &mut std::fs::File::open(&p).unwrap(), 10).unwrap(); let _ = std::fs::remove_file(&p); let seen = srv.join().unwrap(); let s = |a: &str, b: &str| (a.to_string(), b.to_string());
+        let id = Yt { token: "x".into() }.push(&url, &mut std::fs::File::open(&p).unwrap(), 10, false).unwrap(); let _ = std::fs::remove_file(&p); let seen = srv.join().unwrap(); let s = |a: &str, b: &str| (a.to_string(), b.to_string());
         assert_eq!(id, "abc"); assert_eq!(seen, [s("bytes 0-9/10", "0123456789"), s("bytes */10", ""), s("bytes 4-9/10", "456789")]);
     }
-    /// Đo tay: mở phiên tải thật với YouTube nhưng không gửi phim, nên không có video nào được tạo.
-    #[test] #[ignore] fn mo_phien_that() { assert!(Yt::login().unwrap().begin(&json!({"snippet": {"title": "Kiem tra phien", "categoryId": "1"}, "status": {"privacyStatus": "private"}}), 1000).unwrap().starts_with("https://")); }
 }
